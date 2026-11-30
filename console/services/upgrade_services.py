@@ -952,7 +952,7 @@ class UpgradeService(object):
             target_template = get_upgrade_app_template(team, app_model_version, pc)
             if requires_managed_cleanup(target_template):
                 region = RegionConfig.objects.get(region_name=region_name)
-                app = group_service.get_app_by_id(team, region_name, app_id)
+                app = group_service.get_group_or_404(team, region_name, app_id)
                 self.upgrade(team, region, user, app, app_model_version, app_record)
                 app_records.append(AppUpgradeRecord.objects.get(ID=app_record.ID))
                 continue

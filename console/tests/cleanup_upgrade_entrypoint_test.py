@@ -23,7 +23,7 @@ class CleanupUpgradeEntrypointTests(unittest.TestCase):
             'Tenants':
             object,
             'group_service':
-            SimpleNamespace(get_rainbond_services=Mock(return_value=services), get_app_by_id=Mock(return_value=app)),
+            SimpleNamespace(get_rainbond_services=Mock(return_value=services), get_group_or_404=Mock(return_value=app)),
             'PropertiesChanges':
             Mock(return_value=SimpleNamespace(current_version='0.0.3')),
             'get_upgrade_app_template':
@@ -56,5 +56,6 @@ class CleanupUpgradeEntrypointTests(unittest.TestCase):
                 'update_versions': versions
             })
         manager.upgrade.assert_called_once_with(team, region, user, app, '0.0.3', record)
+        scope['group_service'].get_group_or_404.assert_called_once_with(team, 'region', 736)
         scope['upgrade_service'].send_upgrade_request.assert_not_called()
         self.assertEqual(result, [record])

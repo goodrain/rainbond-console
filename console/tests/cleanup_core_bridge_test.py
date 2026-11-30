@@ -217,7 +217,10 @@ class CleanupCoreForwardingTests(unittest.TestCase):
                         if isinstance(n, ast.ClassDef) and n.name == 'CleanupSystemCoreBridgeView')
         scope.update(CleanupCoreBridgeView=object, resolve_system_coordination_key=system_resolver)
         exec(compile(ast.fix_missing_locations(ast.Module(body=[subclass], type_ignores=[])), str(path), 'exec'), scope)
-        self.assertIs(scope['CleanupSystemCoreBridgeView']().resolve_key, system_resolver)
+        system_resolver.reset_mock()
+        with self.assertRaises(CleanupGatewayUnavailable):
+            scope['CleanupSystemCoreBridgeView']().resolve_key('e', 'r')
+        system_resolver.assert_called_once_with('e', 'r')
 
         import os
         system_key = os.urandom(64)

@@ -291,7 +291,7 @@ class RainbondPluginBackendView(JWTAuthApiView):
         if not self.is_enterprise_admin or not region_allowed:
             raise PermissionDenied("无权管理此集群的磁盘资源")
         try:
-            key = resolve_gateway_key(enterprise_id, region_name, kwargs.get("plugin_name"))
+            key = resolve_gateway_key(enterprise_id, region_name, str(kwargs.get("plugin_name") or ""))
             prepare_cleanup_request(request, region_name, kwargs.get("file_path", ""), self.is_enterprise_admin, region_allowed,
                                     key)
         except CleanupAccessDenied:

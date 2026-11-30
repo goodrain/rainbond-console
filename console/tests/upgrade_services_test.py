@@ -217,6 +217,7 @@ class OpenapiUpgradeGroupIdTests(TestCase):
 
         with patch.object(upgrade_services_module.group_service, "get_rainbond_services", return_value=services), \
                 patch.object(upgrade_services_module, "PropertiesChanges"), \
+                patch.object(upgrade_services_module, "get_upgrade_app_template", return_value={}), \
                 patch.object(self.service, "get_upgrade_info", return_value=({}, {})), \
                 patch.object(self.service, "get_or_create_upgrade_record",
                              return_value=created_record) as mock_get_or_create, \

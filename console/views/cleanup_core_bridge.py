@@ -15,7 +15,9 @@ from www.apiclient.regionapi import RegionInvokeApi
 
 
 class CleanupCoreBridgeView(APIView):
-    resolve_key = staticmethod(resolve_gateway_key)
+    @staticmethod
+    def resolve_key(enterprise_id: str, region_name: str) -> bytes:
+        return resolve_gateway_key(enterprise_id, region_name)
     authentication_classes = []
     permission_classes = [AllowAny]
     http_method_names = ['post']
@@ -86,9 +88,11 @@ class CleanupCoreBridgeView(APIView):
 class CleanupSystemCoreBridgeView(CleanupCoreBridgeView):
     """Separate URL and trust root for platform services surviving plugin removal."""
 
-    resolve_key = staticmethod(resolve_system_coordination_key)
+    @staticmethod
+    def resolve_key(enterprise_id: str, region_name: str) -> bytes:
+        return resolve_system_coordination_key(enterprise_id, region_name)
 
-    def verify_in_region(self, request, enterprise_id, region_name, raw):
+    def verify_in_region(self, request: Request, enterprise_id: str, region_name: str, raw: bytes) -> bool:
         from console.services.cleanup_system_coordination import verify_system_coordination_request
         return verify_system_coordination_request(request.get_full_path(), enterprise_id, region_name,
                                                   request.headers.get('X-Cleanup-Coordination-Time', ''),
