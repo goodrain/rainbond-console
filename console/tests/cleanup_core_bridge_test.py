@@ -7,8 +7,22 @@ from console.services.cleanup_core_bridge import decode_core_request, verify_cor
 
 
 class CleanupCoreBridgeTests(unittest.TestCase):
+    def test_parent_installation_can_initialize_when_a_standalone_disk_alias_is_retained(self):
+        from unittest.mock import patch
+        from console.services.cleanup_core_bridge import verify_base_plugin_request
+        key = b'public-parent-fixture-' * 3
+        path = '/console/cleanup/internal/coordination/e/r'
+        body = b'{"path":"/v2/cleanup/installations/reconcile","body":"{}"}'
+        message = '\n'.join(['cleanup-coordination-v1', 'POST', path, 'e', 'r', '100',
+                             hashlib.sha256(body).hexdigest()]).encode()
+        signature = hmac.new(key, message, hashlib.sha256).hexdigest()
+        with patch('console.services.cleanup_installation.resolve_gateway_key', return_value=key):
+            self.assertTrue(verify_base_plugin_request(path, 'e', 'r', '100', signature, body, now=100))
+            self.assertFalse(verify_base_plugin_request(path, 'e', 'other', '100', signature, body, now=100))
+
     def test_only_fixed_cleanup_operations_are_forwardable(self):
         for path in [
+                '/v2/cleanup/installations/reconcile',
                 '/v2/cleanup/managed-cache/inventory', '/v2/cleanup/managed-packages/prepare',
                 '/v2/cleanup/stores/s/operations', '/v2/cleanup/stores/s/observation-permit',
                 '/v2/cleanup/stores/s/operations/o/node/recover', '/v2/cleanup/stores/s/operations/o/maintenance/job/status'
@@ -124,6 +138,10 @@ class CleanupCoreForwardingTests(unittest.TestCase):
         self.assertTrue(client.request.call_args.args[1].endswith('/v2/cleanup/reference-writers/console'))
         self.assertEqual(json.loads(client.request.call_args.kwargs['body']), {
             'pod': 'console-pod', 'pod_uid': 'pod-uid', 'protocol': 'registry-reference-v1'})
+        response.status = 404
+        response.read.return_value = b'404 page not found'
+        self.assertEqual(api._cleanup_control_request('e', 'r', '/v2/cleanup/installations', b'{}'),
+                         (404, {'msg': 'CLEANUP_PLATFORM_UPGRADE_REQUIRED'}))
         client.request.side_effect = RuntimeError('private-fixture-detail')
         with self.assertRaises(Unavailable) as error:
             api.cleanup_proxy_request('e', 'r', '/v2/cleanup/stores/discover', b'{}')
@@ -171,21 +189,38 @@ class CleanupCoreForwardingTests(unittest.TestCase):
             'X-Cleanup-Coordination-Time': issued,
             'X-Cleanup-Coordination-Signature': hmac.new(key, payload, hashlib.sha256).hexdigest()
         }
-        self.assertEqual(scope['post'](view, request, 'e', 'r').status_code, 200)
+        from unittest.mock import patch
+        with patch('console.services.cleanup_writer_registration.announce_console_writer') as initial_announce:
+            self.assertEqual(scope['post'](view, request, 'e', 'r').status_code, 200)
+            initial_announce.assert_called_once_with('e', 'r', api)
         api.cleanup_proxy_request.assert_called_once_with('e', 'r', '/v2/cleanup/stores/discover', b'{}')
 
+        # Readiness must announce Console before inventory runs, otherwise the
+        # frontend waits for a proof that only the blocked inventory can create.
+        request.body = b'{"path":"/v2/cleanup/installations/reconcile","body":"{}"}'
+        message = '\n'.join(['cleanup-coordination-v1', 'POST', request_path, 'e', 'r', issued,
+                             hashlib.sha256(request.body).hexdigest()]).encode()
+        request.headers['X-Cleanup-Coordination-Signature'] = hmac.new(key, message, hashlib.sha256).hexdigest()
+        with patch('console.services.cleanup_writer_registration.announce_console_writer') as announce:
+            self.assertEqual(scope['post'](view, request, 'e', 'r').status_code, 200)
+            announce.assert_called_once_with('e', 'r', api)
+
         # A plugin signature cannot be replayed to the independently keyed system URL.
+        request.body = raw
         request.get_full_path = lambda: '/console/cleanup/internal/system-coordination/e/r'
         self.assertEqual(scope['post'](SimpleNamespace(resolve_key=lambda *_: key), request, 'e', 'r').status_code, 403)
         system_resolver = Mock(side_effect=CleanupGatewayUnavailable())
         self.assertEqual(scope['post'](SimpleNamespace(resolve_key=system_resolver), request, 'e', 'r').status_code, 503)
-        self.assertEqual(api.cleanup_proxy_request.call_count, 1)
+        self.assertEqual(api.cleanup_proxy_request.call_count, 2)
         # The routed subclass selects only the system resolver, with no plugin fallback.
         subclass = next(n for n in ast.parse(path.read_text()).body
                         if isinstance(n, ast.ClassDef) and n.name == 'CleanupSystemCoreBridgeView')
         scope.update(CleanupCoreBridgeView=object, resolve_system_coordination_key=system_resolver)
         exec(compile(ast.fix_missing_locations(ast.Module(body=[subclass], type_ignores=[])), str(path), 'exec'), scope)
-        self.assertIs(scope['CleanupSystemCoreBridgeView']().resolve_key, system_resolver)
+        system_resolver.reset_mock()
+        with self.assertRaises(CleanupGatewayUnavailable):
+            scope['CleanupSystemCoreBridgeView']().resolve_key('e', 'r')
+        system_resolver.assert_called_once_with('e', 'r')
 
         import os
         system_key = os.urandom(64)
@@ -195,4 +230,4 @@ class CleanupCoreForwardingTests(unittest.TestCase):
         system_resolver.side_effect = None
         system_resolver.return_value = system_key
         self.assertEqual(scope['post'](scope['CleanupSystemCoreBridgeView'](), request, 'e', 'r').status_code, 200)
-        self.assertEqual(api.cleanup_proxy_request.call_count, 2)
+        self.assertEqual(api.cleanup_proxy_request.call_count, 3)

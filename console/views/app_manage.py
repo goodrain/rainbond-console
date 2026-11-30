@@ -312,6 +312,7 @@ class DeployAppView(AppBaseCloudEnterpriseCenterView):
                 service_alias=self.service.service_alias,
                 service=self.service,
                 trigger="manual_deploy",
+                attempt_id=enterprise_first_deploy_service.get_attempt_id_from_request(request),
                 app_context=enterprise_first_deploy_service.build_service_app_context(self.app))
             code, msg, event_id = app_deploy_service.deploy(
                 self.tenant, self.service, self.user, version=group_version, oauth_instance=self.oauth_instance)
@@ -959,11 +960,13 @@ class UpgradeAppView(AppBaseView, CloudEnterpriseCenterView):
         更新
         """
         try:
-            code, msg, _ = app_manage_service.upgrade(self.tenant, self.service, self.user, oauth_instance=self.oauth_instance)
+            code, msg, event_id = app_manage_service.upgrade(
+                self.tenant, self.service, self.user, oauth_instance=self.oauth_instance)
             bean: dict = {}
             if code != 200:
                 return Response(general_message(code, "upgrade app error", msg, bean=bean), status=code)
-            result = general_message(code, "success", "操作成功", bean=bean)
+            bean["event_id"] = event_id
+            result = general_message(code, "success", "更新任务已提交", bean=bean)
             comment = operation_log_service.generate_component_comment(
                 operation=Operation.UPGRADE,
                 module_name=self.service.service_cname,
