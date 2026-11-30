@@ -37,6 +37,12 @@ function init_database() {
     sqlite3 /app/data/db.sqlite3 "PRAGMA journal_mode = WAL;"
   fi
 
+  # Model registration must be complete before makemigrations can infer deletions.
+  if ! python manage.py verify_required_schema --models-only; then
+    echo -e "${RED}ERROR: required database models are not registered${NC}"
+    exit 1
+  fi
+
   # Initialize database schema
   echo -e "${GREEN}INFO: Start initializing database${NC}"
   if ! python manage.py makemigrations www; then
@@ -61,6 +67,10 @@ function init_database() {
   fi
   if ! python manage.py migrate_oauth_name_scope; then
     echo -e "${RED}ERROR: failed to upgrade OAuth name scope${NC}"
+    exit 1
+  fi
+  if ! python manage.py migrate_service_recycle_fields; then
+    echo -e "${RED}ERROR: failed to upgrade service recycle fields${NC}"
     exit 1
   fi
   if ! python manage.py verify_required_schema; then

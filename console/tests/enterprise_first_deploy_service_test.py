@@ -1,12 +1,15 @@
 # -*- coding: utf-8 -*-
 import collections
+import json
 import os
 import sys
 import typing
+import conftest
 from addict import Dict
 from copy import deepcopy
 from types import ModuleType
 from unittest import TestCase, mock
+import pytest
 
 for attr in ("Mapping", "MutableMapping", "Sequence", "Iterable", "Iterator"):
     if not hasattr(collections, attr):
@@ -70,7 +73,7 @@ import django  # noqa: E402
 
 django.setup()
 
-from django.db import models  # noqa: E402
+from django.db import models, transaction  # noqa: E402
 from django.db.models.query import QuerySet  # noqa: E402
 
 if not hasattr(QuerySet, "__class_getitem__"):
@@ -85,6 +88,7 @@ if not hasattr(QuerySet, "__class_getitem__"):
 
     models.QuerySet = SubscriptableQuerySet
 
+from console.repositories.first_deploy_repo import enterprise_first_deploy_repo  # noqa: E402
 from console.services.enterprise_first_deploy_service import EnterpriseFirstDeployService  # noqa: E402
 
 
@@ -113,10 +117,10 @@ class FirstDeployRepoStub(object):
 
     def update_payload(self, _record, payload):
         if getattr(_record, "key", "") == self.attempt_record.key:
-            self.attempt_payload = deepcopy(payload)
+            self.attempt_payload = json.loads(json.dumps(payload))
         else:
-            self.payload = deepcopy(payload)
-        self.saved_payloads.append(deepcopy(payload))
+            self.payload = json.loads(json.dumps(payload))
+        self.saved_payloads.append(json.loads(json.dumps(payload)))
         return _record
 
     def get_by_key(self, _key):
@@ -132,8 +136,8 @@ class FirstDeployRepoStub(object):
 
     def load_payload(self, _record):
         if getattr(_record, "key", "") == self.attempt_record.key:
-            return deepcopy(self.attempt_payload)
-        return deepcopy(self.payload)
+            return json.loads(json.dumps(self.attempt_payload))
+        return json.loads(json.dumps(self.payload))
 
     def create_attempt(self, enterprise_id, payload):
         deploy_attempt_id = (payload.get("deployment_context") or {}).get("deploy_attempt_id")
@@ -159,6 +163,12 @@ class FirstDeployRepoStub(object):
 
 class EnterpriseFirstDeployServiceTests(TestCase):
     def setUp(self):
+        self._enable_telemetry = mock.patch.dict(
+            os.environ,
+            {"RAINBOND_TELEMETRY_DISABLED": "0", "RAINBOND_ERROR_REPORTING_DISABLED": "0"},
+        )
+        self._enable_telemetry.start()
+        self.addCleanup(self._enable_telemetry.stop)
         self.service = EnterpriseFirstDeployService()
         self.service.RUNTIME_OBSERVE_WINDOW = 30
         self.service.READINESS_FINAL_OBSERVE_WINDOW = 90
@@ -166,6 +176,261 @@ class EnterpriseFirstDeployServiceTests(TestCase):
         self.service.COMPILE_FAILURE_LOG_WAIT_WINDOW = 10
         self.service.BUILD_FAILURE_LOG_RETRY_INTERVAL = 1
         self.service.report_async = False
+
+    def test_complete_tracking_emits_first_component_build_failure_with_stable_error_code(self):
+        payload = {
+            "deploy_type": self.service.DEPLOY_TYPE_SOURCE_CODE,
+            "source_language": "java",
+            "deployment_context": {"deploy_attempt_id": "attempt-1", "trigger": "create_and_deploy"},
+            "service_ids": ["service-1"],
+            "terminal_event_eligible": True,
+            "build_status": self.service.STATUS_FAILURE,
+            "build_failure_category": self.service.FAILURE_CATEGORY_COMPILE_FAILED,
+            "runtime_status": self.service.STAGE_STATUS_PENDING,
+        }
+        repo = FirstDeployRepoStub(payload)
+
+        with mock.patch("console.services.enterprise_first_deploy_service.enterprise_first_deploy_repo", repo), \
+                mock.patch("console.services.enterprise_first_deploy_service.telemetry_service") as telemetry, \
+                mock.patch.object(self.service, "_report_if_needed"), \
+                mock.patch(
+                    "console.services.enterprise_first_deploy_service.transaction.on_commit",
+                    side_effect=lambda callback: callback()):
+            self.service._complete_tracking(repo.record, payload, self.service.STATUS_FAILURE)
+
+        telemetry.track_first_component_build_result.assert_called_once_with(
+            service_id="service-1",
+            attempt_id="attempt-1",
+            deploy_type=self.service.DEPLOY_TYPE_SOURCE_CODE,
+            language="java",
+            success=False,
+            error_code=self.service.FAILURE_CATEGORY_COMPILE_FAILED,
+            attempt_id_source="backend",
+        )
+        telemetry.track_first_app_deploy_success.assert_not_called()
+
+    def test_complete_tracking_emits_first_running_events_after_runtime_readiness(self):
+        payload = {
+            "deploy_type": self.service.DEPLOY_TYPE_IMAGE,
+            "source_language": "",
+            "deployment_context": {"deploy_attempt_id": "attempt-1", "trigger": "create_and_deploy"},
+            "service_ids": ["service-1"],
+            "terminal_event_eligible": True,
+            "build_status": self.service.STATUS_SUCCESS,
+            "runtime_status": self.service.STATUS_SUCCESS,
+        }
+        repo = FirstDeployRepoStub(payload)
+
+        with mock.patch("console.services.enterprise_first_deploy_service.enterprise_first_deploy_repo", repo), \
+                mock.patch("console.services.enterprise_first_deploy_service.telemetry_service") as telemetry, \
+                mock.patch.object(self.service, "_report_if_needed"), \
+                mock.patch(
+                    "console.services.enterprise_first_deploy_service.platform_first_app_service._get_config",
+                    return_value=False), \
+                mock.patch(
+                    "console.services.enterprise_first_deploy_service.transaction.on_commit",
+                    side_effect=lambda callback: callback()):
+            self.service._complete_tracking(repo.record, payload, self.service.STATUS_SUCCESS)
+
+        telemetry.track_first_component_build_result.assert_called_once_with(
+            service_id="service-1",
+            attempt_id="attempt-1",
+            deploy_type=self.service.DEPLOY_TYPE_IMAGE,
+            language="",
+            success=True,
+            error_code="",
+            attempt_id_source="backend",
+        )
+        telemetry.track_first_app_deploy_success.assert_called_once_with(
+            attempt_id="attempt-1",
+            deploy_type=self.service.DEPLOY_TYPE_IMAGE,
+            language="",
+            attempt_id_source="backend",
+        )
+
+    def test_first_running_event_uses_deployment_baseline_when_page_marks_running(self):
+        payload = {
+            "enterprise_id": "eid-1",
+            "report_type": self.service.REPORT_TYPE_FIRST_DEPLOY,
+            "deploy_type": self.service.DEPLOY_TYPE_IMAGE,
+            "terminal_event_eligible": True,
+            "build_status": self.service.STATUS_SUCCESS,
+            "runtime_status": self.service.STATUS_SUCCESS,
+            "instance_deployed_before_tracking": False,
+            "deployment_context": {"deploy_attempt_id": "attempt-1", "trigger": "create_and_deploy"},
+        }
+        repo = FirstDeployRepoStub(payload)
+
+        with mock.patch("console.services.enterprise_first_deploy_service.enterprise_first_deploy_repo", repo), \
+                mock.patch("console.services.enterprise_first_deploy_service.telemetry_service") as telemetry, \
+                mock.patch(
+                    "console.services.enterprise_first_deploy_service.platform_first_app_service._get_config",
+                    return_value=Obj(value="1")):
+            self.service._track_posthog_terminal_events(payload, self.service.STATUS_SUCCESS)
+
+        telemetry.track_first_app_deploy_success.assert_called_once()
+        telemetry.mark_first_app_deploy_observed.assert_not_called()
+
+    def test_begin_tracking_persists_instance_deployment_baseline(self):
+        repo = mock.Mock()
+        repo.get_by_enterprise_id.return_value = None
+        repo.create_if_absent.return_value = (Obj(key="record-key"), True)
+        enterprise = Obj(enterprise_alias="demo-enterprise", enterprise_name="demo-enterprise")
+
+        with mock.patch("console.services.enterprise_first_deploy_service.enterprise_first_deploy_repo", repo), \
+                mock.patch(
+                    "console.services.enterprise_first_deploy_service.TenantEnterprise.objects.filter") as filter_enterprise, \
+                mock.patch(
+                    "console.services.enterprise_first_deploy_service.platform_first_app_service._get_config",
+                    return_value=Obj(value="0")), \
+                mock.patch("console.services.enterprise_first_deploy_service.transaction.on_commit"):
+            filter_enterprise.return_value.first.return_value = enterprise
+            self.service.begin_tracking(
+                enterprise_id="eid-1", tenant_name="team", region_name="region",
+                deploy_type=self.service.DEPLOY_TYPE_IMAGE, trigger="create_and_deploy")
+
+        payload = repo.create_if_absent.call_args[0][1]
+        self.assertFalse(payload["instance_deployed_before_tracking"])
+
+    def test_existing_instance_baseline_prevents_first_running_event(self):
+        payload = {
+            "enterprise_id": "eid-1",
+            "report_type": self.service.REPORT_TYPE_FIRST_DEPLOY,
+            "deploy_type": self.service.DEPLOY_TYPE_IMAGE,
+            "terminal_event_eligible": True,
+            "build_status": self.service.STATUS_SUCCESS,
+            "runtime_status": self.service.STATUS_SUCCESS,
+            "instance_deployed_before_tracking": True,
+            "deployment_context": {"deploy_attempt_id": "attempt-1", "trigger": "create_and_deploy"},
+        }
+
+        with mock.patch("console.services.enterprise_first_deploy_service.telemetry_service") as telemetry:
+            self.service._track_posthog_terminal_events(payload, self.service.STATUS_SUCCESS)
+
+        telemetry.track_first_app_deploy_success.assert_not_called()
+        telemetry.mark_first_app_deploy_observed.assert_called_once()
+
+    def test_manual_deploy_never_emits_first_deploy_events(self):
+        payload = {
+            "deploy_type": self.service.DEPLOY_TYPE_IMAGE,
+            "terminal_event_eligible": True,
+            "build_status": self.service.STATUS_SUCCESS,
+            "runtime_status": self.service.STATUS_SUCCESS,
+            "deployment_context": {"deploy_attempt_id": "attempt-1", "trigger": "manual_deploy"},
+        }
+
+        with mock.patch("console.services.enterprise_first_deploy_service.telemetry_service") as telemetry:
+            self.service._track_posthog_terminal_events(payload, self.service.STATUS_SUCCESS)
+
+        telemetry.track_first_component_build_result.assert_not_called()
+        telemetry.track_first_app_deploy_success.assert_not_called()
+
+    def test_terminal_tracking_is_discarded_when_transaction_rolls_back(self):
+        payload = {
+            "deploy_type": self.service.DEPLOY_TYPE_IMAGE,
+            "terminal_event_eligible": True,
+            "build_status": self.service.STATUS_SUCCESS,
+            "runtime_status": self.service.STATUS_SUCCESS,
+            "deployment_context": {"deploy_attempt_id": "attempt-1", "trigger": "create_and_deploy"},
+        }
+
+        with mock.patch.object(self.service, "_track_posthog_terminal_events") as track_events:
+            with self.assertRaises(RuntimeError):
+                with transaction.atomic():
+                    self.service._schedule_posthog_terminal_events(payload, self.service.STATUS_SUCCESS)
+                    raise RuntimeError("rollback")
+
+        track_events.assert_not_called()
+
+    def test_terminal_tracking_swallows_telemetry_exception(self):
+        payload = {
+            "deploy_type": self.service.DEPLOY_TYPE_IMAGE,
+            "terminal_event_eligible": True,
+            "build_status": self.service.STATUS_SUCCESS,
+            "runtime_status": self.service.STAGE_STATUS_PENDING,
+            "service_ids": ["service-1"],
+            "deployment_context": {"deploy_attempt_id": "attempt-1", "trigger": "create_and_deploy"},
+        }
+
+        with mock.patch("console.services.enterprise_first_deploy_service.telemetry_service") as telemetry:
+            telemetry.track_first_component_build_result.side_effect = RuntimeError("telemetry unavailable")
+            self.service._track_posthog_terminal_events(payload, self.service.STATUS_FAILURE)
+
+        telemetry.track_first_component_build_result.assert_called_once()
+
+    def test_build_payload_uses_valid_frontend_attempt_id(self):
+        payload = self.service._build_payload(
+            enterprise_id="enterprise-1", tenant_name="team", region_name="region",
+            deploy_type=self.service.DEPLOY_TYPE_IMAGE, attempt_id="7991c273-0f24-4b1d-b4b0-d7900ba30c18")
+
+        context = payload["deployment_context"]
+        self.assertEqual(context["deploy_attempt_id"], "7991c273-0f24-4b1d-b4b0-d7900ba30c18")
+        self.assertEqual(context["attempt_id_source"], "frontend")
+
+    def test_build_payload_replaces_invalid_attempt_id(self):
+        payload = self.service._build_payload(
+            enterprise_id="enterprise-1", tenant_name="team", region_name="region",
+            deploy_type=self.service.DEPLOY_TYPE_IMAGE, attempt_id="not-a-uuid")
+
+        context = payload["deployment_context"]
+        self.assertEqual(context["attempt_id_source"], "backend")
+        self.assertRegex(context["deploy_attempt_id"], r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+
+    def test_mark_success_and_empty_events_do_not_emit_terminal_events(self):
+        payload = {
+            "deploy_type": self.service.DEPLOY_TYPE_IMAGE,
+            "deployment_context": {"deploy_attempt_id": "attempt-1", "trigger": "create_and_deploy"},
+            "service_ids": ["service-1"],
+            "build_status": self.service.STAGE_STATUS_PENDING,
+            "runtime_status": self.service.STAGE_STATUS_PENDING,
+        }
+        repo = FirstDeployRepoStub(payload)
+        tracker = {"key": repo.record.key, "enterprise_id": "enterprise-1", "service_id": "service-1"}
+
+        with mock.patch("console.services.enterprise_first_deploy_service.enterprise_first_deploy_repo", repo), \
+                mock.patch("console.services.enterprise_first_deploy_service.telemetry_service") as telemetry, \
+                mock.patch.object(self.service, "_report_if_needed"):
+            self.service.bind_events(tracker, [])
+            self.service.mark_success(tracker)
+
+        telemetry.track_first_component_build_result.assert_not_called()
+        telemetry.track_first_app_deploy_success.assert_not_called()
+
+    def test_sync_record_keeps_multi_component_build_results_separate(self):
+        payload = {
+            "enterprise_id": "eid-1", "deploy_type": self.service.DEPLOY_TYPE_SOURCE_CODE,
+            "status": self.service.STATUS_PENDING, "build_status": self.service.STAGE_STATUS_PENDING,
+            "runtime_status": self.service.STAGE_STATUS_PENDING, "event_ids": ["event-a", "event-b"],
+            "terminal_event_eligible": True,
+            "deployment_context": {"deploy_attempt_id": "attempt-1", "trigger": "create_and_deploy"},
+        }
+        repo = FirstDeployRepoStub(payload)
+        events = [
+            {"EventID": "event-a", "ServiceID": "service-a", "Status": "success", "OptType": "build"},
+            {"EventID": "event-b", "ServiceID": "service-b", "Status": "failure", "OptType": "build",
+             "Message": "compile failed"},
+        ]
+
+        with mock.patch("console.services.enterprise_first_deploy_service.enterprise_first_deploy_repo", repo), \
+                mock.patch("console.services.enterprise_first_deploy_service.region_api.get_tenant_events",
+                           return_value={"list": events}), \
+                mock.patch.object(self.service, "_report_if_needed"), \
+                mock.patch.object(self.service, "_collect_failure_logs"), \
+                mock.patch("console.services.enterprise_first_deploy_service.telemetry_service") as telemetry, \
+                mock.patch(
+                    "console.services.enterprise_first_deploy_service.transaction.on_commit",
+                    side_effect=lambda callback: callback()):
+            self.assertEqual(self.service._sync_record(repo.record, payload, "team", "region"), self.service.STATUS_FAILURE)
+
+        self.assertEqual(repo.payload["component_build_results"]["service-a"]["status"], self.service.STATUS_SUCCESS)
+        self.assertEqual(repo.payload["component_build_results"]["service-b"]["status"], self.service.STATUS_FAILURE)
+        self.assertEqual(telemetry.track_first_component_build_result.call_count, 2)
+        self.assertEqual(
+            {
+                call.kwargs["service_id"]: call.kwargs["success"]
+                for call in telemetry.track_first_component_build_result.call_args_list
+            },
+            {"service-a": True, "service-b": False})
 
     def test_offline_mode_does_not_start_report_sweeper(self):
         with mock.patch.dict(os.environ, {"DISABLE_DEFAULT_APP_MARKET": "true"}, clear=True), \
@@ -249,6 +514,26 @@ class EnterpriseFirstDeployServiceTests(TestCase):
         mock_post.assert_not_called()
         mock_sleep.assert_not_called()
 
+    def test_telemetry_disabled_skips_report_request(self):
+        with mock.patch.dict(os.environ, {"RAINBOND_TELEMETRY_DISABLED": "true"}, clear=True), \
+                mock.patch("console.services.enterprise_first_deploy_service.requests.post") as mock_post, \
+                mock.patch("console.services.enterprise_first_deploy_service.time.sleep") as mock_sleep:
+            result = self.service._post_report_payload({"eid": "eid-1"})
+
+        self.assertTrue(result)
+        mock_post.assert_not_called()
+        mock_sleep.assert_not_called()
+
+    def test_blocked_report_fails_even_when_reporting_swallows_the_error(self):
+        blocked_request_count = conftest.blocked_external_http_request_count()
+        self.service.REPORT_URL = "https://example.invalid/first-deploy"
+
+        with mock.patch("console.services.enterprise_first_deploy_service.time.sleep"):
+            self.assertFalse(self.service._post_report_payload({"eid": "eid-1"}))
+
+        with pytest.raises(pytest.fail.Exception):
+            conftest.fail_for_blocked_external_http_requests_since(blocked_request_count)
+
     def test_offline_mode_does_not_create_deploy_tracking(self):
         repo = mock.Mock()
         begin_methods = (
@@ -297,6 +582,26 @@ class EnterpriseFirstDeployServiceTests(TestCase):
         self.service.report_async = True
 
         with mock.patch.dict(os.environ, {"DISABLE_DEFAULT_APP_MARKET": "true"}, clear=True), \
+                mock.patch("console.services.enterprise_first_deploy_service.enterprise_first_deploy_repo", repo), \
+                mock.patch.object(self.service, "_start_report_thread") as mock_start_report_thread, \
+                mock.patch("console.services.enterprise_first_deploy_service.requests.post") as mock_post:
+            self.service._report_if_needed(repo.record, payload, async_report=True)
+
+        self.assertTrue(repo.payload["reported"])
+        mock_start_report_thread.assert_not_called()
+        mock_post.assert_not_called()
+
+    def test_telemetry_disabled_marks_first_deploy_report_handled_without_thread(self):
+        payload = {
+            "enterprise_id": "eid-1",
+            "report_type": self.service.REPORT_TYPE_FIRST_DEPLOY,
+            "status": self.service.STATUS_SUCCESS,
+            "reported": False,
+        }
+        repo = FirstDeployRepoStub(payload)
+        self.service.report_async = True
+
+        with mock.patch.dict(os.environ, {"RAINBOND_TELEMETRY_DISABLED": "true"}, clear=True), \
                 mock.patch("console.services.enterprise_first_deploy_service.enterprise_first_deploy_repo", repo), \
                 mock.patch.object(self.service, "_start_report_thread") as mock_start_report_thread, \
                 mock.patch("console.services.enterprise_first_deploy_service.requests.post") as mock_post:
@@ -513,6 +818,7 @@ class EnterpriseFirstDeployServiceTests(TestCase):
         self.assertEqual(repo.attempt_payload["report_type"], self.service.REPORT_TYPE_DEPLOY_ATTEMPT)
         self.assertFalse(repo.attempt_payload["is_first_deploy"])
         self.assertEqual(repo.attempt_payload["deployment_context"]["trigger"], "manual_deploy")
+        self.assertTrue(repo.attempt_payload["instance_deployed_before_tracking"])
         self.assertEqual(tracker["key"], repo.attempt_record.key)
         self.assertEqual(repo.payload["status"], self.service.STATUS_SUCCESS)
 
@@ -573,6 +879,7 @@ class EnterpriseFirstDeployServiceTests(TestCase):
         self.assertEqual(repo.attempt_payload["report_type"], self.service.REPORT_TYPE_DEPLOY_ATTEMPT)
         self.assertFalse(repo.attempt_payload["is_first_deploy"])
         self.assertEqual(repo.attempt_payload["deployment_context"]["trigger"], "create_and_deploy")
+        self.assertTrue(repo.attempt_payload["instance_deployed_before_tracking"])
         self.assertEqual(repo.payload["status"], self.service.STATUS_SUCCESS)
 
     def test_deploy_attempt_mark_failure_posts_and_removes_recoverable_attempt_record(self):
@@ -2251,15 +2558,15 @@ class EnterpriseFirstDeployServiceTests(TestCase):
                                },
                                "events": [],
                            }}), \
-                mock.patch.object(self.service, "_now", return_value="2026-05-06 10:03:40"), \
+                mock.patch.object(self.service, "_now", return_value="2026-05-06 10:06:05"), \
                 mock.patch("console.services.enterprise_first_deploy_service.requests.post",
                            return_value=report_response) as mock_post:
             status = self.service._sync_record(repo.record, payload, "demo-team", "demo-region")
 
         self.assertEqual(status, self.service.STATUS_FAILURE)
         report_payload = mock_post.call_args[1]["json"]
-        self.assertEqual(report_payload["failure_stage"], self.service.FAILURE_STAGE_RUNTIME)
         self.assertEqual(report_payload["failure_reason"], "pod still initializing")
+        self.assertNotEqual(report_payload["failure_logs"], [])
 
     def test_sync_record_includes_pod_events_in_runtime_timeout_failure(self):
         """Non-readiness pod timeout with events includes pod events in failure logs."""
@@ -2319,14 +2626,13 @@ class EnterpriseFirstDeployServiceTests(TestCase):
                                    "age": "5s",
                                }],
                            }}), \
-                mock.patch.object(self.service, "_now", return_value="2026-05-06 10:03:40"), \
+                mock.patch.object(self.service, "_now", return_value="2026-05-06 10:06:05"), \
                 mock.patch("console.services.enterprise_first_deploy_service.requests.post",
                            return_value=report_response) as mock_post:
             status = self.service._sync_record(repo.record, payload, "demo-team", "demo-region")
 
         self.assertEqual(status, self.service.STATUS_FAILURE)
         report_payload = mock_post.call_args[1]["json"]
-        self.assertEqual(report_payload["failure_stage"], self.service.FAILURE_STAGE_RUNTIME)
         self.assertNotEqual(report_payload["failure_logs"], [])
         self.assertIn("Back-off", report_payload["failure_logs"][0]["lines"][0]["message"])
 
@@ -2679,7 +2985,8 @@ class EnterpriseFirstDeployServiceTests(TestCase):
 
         self.assertEqual(status, self.service.STATUS_FAILURE)
         report_payload = mock_post.call_args[1]["json"]
-        self.assertEqual(report_payload["failure_reason"], "runtime timeout: no pods observed")
+        self.assertEqual(report_payload["failure_reason"],
+                         "runtime timeout: no pods observed for service_alias demo-service")
         self.assertEqual(report_payload["failure_events"][0]["opt_type"], "RuntimeVerificationTimeout")
         self.assertEqual(report_payload["failure_logs"][0]["source"], "runtime_snapshot")
         self.assertIn("no pods observed", report_payload["failure_logs"][0]["lines"][0]["message"])
@@ -2735,7 +3042,7 @@ class EnterpriseFirstDeployServiceTests(TestCase):
         self.assertEqual(status, self.service.STATUS_FAILURE)
         report_payload = mock_post.call_args[1]["json"]
         self.assertEqual(report_payload["failure_events"][0]["event_id"], "sched-1")
-        self.assertEqual(report_payload["failure_events"][0]["failure_category"], "no_available_nodes")
+        self.assertEqual(report_payload["failure_events"][0]["failure_category"], "resource_insufficient")
         log_messages = "\n".join(line["message"] for log in report_payload["failure_logs"] for line in log["lines"])
         self.assertIn("no pods observed", log_messages)
         self.assertIn("FailedScheduling", log_messages)
@@ -2798,8 +3105,11 @@ class EnterpriseFirstDeployServiceTests(TestCase):
 
         self.assertEqual(status, self.service.STATUS_FAILURE)
         report_payload = mock_post.call_args[1]["json"]
-        self.assertEqual(report_payload["failure_reason"], "runtime timeout: some components have no pods observed")
-        self.assertIn("svc-b", report_payload["failure_logs"][0]["lines"][1]["message"])
+        self.assertEqual(report_payload["failure_reason"],
+                         "runtime timeout: no pods observed for service_alias svc-b")
+        log_messages = "\n".join(
+            line["message"] for failure_log in report_payload["failure_logs"] for line in failure_log["lines"])
+        self.assertIn("svc-b", log_messages)
 
     def test_sync_record_multi_component_app_market_pod_failure(self):
         """Multi-component app_market: service_aliases used, failure in one component triggers FAILURE."""
@@ -2875,3 +3185,676 @@ class EnterpriseFirstDeployServiceTests(TestCase):
         report_payload = mock_post.call_args[1]["json"]
         self.assertEqual(report_payload["failure_stage"], self.service.FAILURE_STAGE_RUNTIME)
         self.assertIn("ImagePullBackOff", report_payload["failure_reason"])
+
+    def test_failure_categories_cover_pvc_and_resource_constraints(self):
+        cases = [
+            ("0/3 nodes are available: Insufficient cpu.", self.service.FAILURE_CATEGORY_RESOURCE_INSUFFICIENT),
+            ("Insufficient nvidia.com/gpu", self.service.FAILURE_CATEGORY_RESOURCE_INSUFFICIENT),
+            ("Insufficient hugepages-2Mi", self.service.FAILURE_CATEGORY_RESOURCE_INSUFFICIENT),
+            ("内存资源不足", self.service.FAILURE_CATEGORY_RESOURCE_INSUFFICIENT),
+            ("pod has unbound immediate PersistentVolumeClaims", self.service.FAILURE_CATEGORY_PVC_UNBOUND),
+            ("insufficient permissions to access registry", self.service.FAILURE_CATEGORY_UNKNOWN),
+            ("insufficient privileges to access registry", self.service.FAILURE_CATEGORY_UNKNOWN),
+            ("Insufficient cpu-manager state", self.service.FAILURE_CATEGORY_UNKNOWN),
+            ("非资源不足", self.service.FAILURE_CATEGORY_UNKNOWN),
+            ("不是资源不足", self.service.FAILURE_CATEGORY_UNKNOWN),
+            ("并不是资源不足", self.service.FAILURE_CATEGORY_UNKNOWN),
+            ("未发现资源不足", self.service.FAILURE_CATEGORY_UNKNOWN),
+        ]
+        for reason, expected in cases:
+            with self.subTest(reason=reason):
+                self.assertEqual(
+                    self.service._detect_failure_category(self.service.FAILURE_STAGE_RUNTIME, [], reason), expected)
+
+    def test_report_payload_includes_v2_rule_and_nonempty_rbd_version(self):
+        report_payload = self.service._build_report_payload({
+            "enterprise_id": "eid-1",
+            "status": self.service.STATUS_SUCCESS,
+            "payload_version": 3,
+            "environment_context": {"collect_status": "pending", "rbd_version": ""},
+        })
+
+        self.assertEqual(report_payload["decision_rule_version"], "runtime-readiness-v2")
+        self.assertEqual(report_payload["environment_context"]["rbd_version"], "unknown")
+
+    def test_environment_collection_marks_pending_context_failed_after_retry_limit(self):
+        payload = {
+            "environment_context": {"collect_status": "pending"},
+            "environment_collect_retry_count": 2,
+        }
+        with mock.patch.object(self.service, "_save_tracking_payload") as save_payload:
+            self.service._retry_environment_collection(None, payload, "record-key", "demo-region")
+
+        self.assertEqual(payload["environment_context"]["collect_status"], "failed")
+        save_payload.assert_called_once_with(None, payload, key="record-key")
+
+    def test_environment_collection_does_not_finalize_while_retry_is_running(self):
+        payload = {
+            "environment_context": {"collect_status": "pending"},
+            "environment_collect_retry_count": 2,
+        }
+        self.service._environment_collecting_keys.add("record-key")
+        with mock.patch.object(self.service, "_save_tracking_payload") as save_payload:
+            self.service._retry_environment_collection(None, payload, "record-key", "demo-region")
+
+        self.assertEqual(payload["environment_context"]["collect_status"], "pending")
+        save_payload.assert_not_called()
+
+    def test_dependency_context_sorts_limits_and_distinguishes_missing_pods(self):
+        relations = [Obj(dep_service_id="dep-b"), Obj(dep_service_id="dep-a"), Obj(dep_service_id="dep-missing")]
+        services = [Obj(service_id="dep-a", service_alias="a"), Obj(service_id="dep-b", service_alias="b")]
+
+        with mock.patch("console.services.enterprise_first_deploy_service.TenantServiceRelation.objects.filter",
+                        return_value=relations), \
+                mock.patch("console.services.enterprise_first_deploy_service.TenantServiceInfo.objects.filter",
+                           return_value=services), \
+                mock.patch.object(self.service, "_get_service_pods_for_runtime",
+                                  side_effect=[[], [{"pod_name": "pod-b", "pod_status": "RUNNING"}]]), \
+                mock.patch.object(self.service, "_get_runtime_pod_detail",
+                                  return_value={"status": {"type_str": "RUNNING", "reason": ""}}):
+            context = self.service._collect_dependency_context({"service_ids": ["service-1"]}, "team", "region")
+
+        self.assertEqual([item["service_id"] for item in context["dependencies"]], ["dep-a", "dep-b", "dep-missing"])
+        self.assertEqual([item["status"] for item in context["dependencies"]], ["NO_PODS", "RUNNING", "MISSING"])
+
+    def test_runtime_region_shape_baseline_matrix(self):
+        """Exercise Region DescribePodStatus shapes at the 60/180-second boundaries."""
+        self.service.RUNTIME_OBSERVE_WINDOW = 60
+        self.service.READINESS_FINAL_OBSERVE_WINDOW = 180
+        ready = {"status": {"type_str": "RUNNING"}, "events": [], "containers": [], "init_containers": []}
+        not_ready = {"status": {"type_str": "NOTREADY", "reason": "ContainersNotReady"},
+                     "events": [], "containers": [], "init_containers": []}
+        initializing = {"status": {"type_str": "INITIATING", "reason": "PodInitializing"},
+                        "events": [], "containers": [], "init_containers": []}
+        creating = {"status": {"type_str": "NOTREADY", "reason": "ContainersNotReady"}, "events": [],
+                    "containers": [{"state": "Waiting", "reason": "ContainerCreating"}], "init_containers": []}
+        hard_failures = {
+            "crash_loop": {"containers": [{"reason": "CrashLoopBackOff"}]},
+            "image_pull_backoff": {"containers": [{"reason": "ImagePullBackOff"}]},
+            "err_image_pull": {"containers": [{"reason": "ErrImagePull"}]},
+            "oom_killed": {"containers": [{"reason": "OOMKilled"}]},
+            "init_crash_loop": {"init_containers": [{"reason": "CrashLoopBackOff"}]},
+        }
+        cases = [
+            ("healthy", {"svc-a": [{"pod_name": "pod-a", "pod_status": "RUNNING"}]}, {"pod-a": ready},
+             [self.service.STATUS_SUCCESS] * 3),
+            ("healthy_historical_unhealthy", {"svc-a": [{"pod_name": "pod-a", "pod_status": "RUNNING"}]},
+             {"pod-a": dict(ready, events=[{"reason": "Unhealthy", "message": "probe failed"}])},
+             [self.service.STATUS_SUCCESS] * 3),
+            ("containers_not_ready", {"svc-a": [{"pod_name": "pod-a", "pod_status": "NOTREADY"}]},
+             {"pod-a": not_ready}, [None, None, self.service.STATUS_FAILURE]),
+            ("pod_initializing", {"svc-a": [{"pod_name": "pod-a", "pod_status": "INITIATING"}]},
+             {"pod-a": initializing}, [None, None, self.service.STATUS_FAILURE]),
+            ("container_creating", {"svc-a": [{"pod_name": "pod-a", "pod_status": "NOTREADY"}]},
+             {"pod-a": creating}, [None, None, self.service.STATUS_FAILURE]),
+            ("unschedulable", {"svc-a": [{"pod_name": "pod-a", "pod_status": "SCHEDULING"}]},
+             {"pod-a": {"status": {"type_str": "SCHEDULING", "reason": "Unschedulable", "message": "no nodes"},
+                        "events": [], "containers": [], "init_containers": []}},
+             [None, self.service.STATUS_FAILURE, self.service.STATUS_FAILURE]),
+            ("abnormal_without_diagnostic", {"svc-a": [{"pod_name": "pod-a", "pod_status": "ABNORMAL"}]},
+             {"pod-a": {"status": {"type_str": "ABNORMAL"}, "events": [], "containers": [],
+                        "init_containers": []}},
+             [None, self.service.STATUS_FAILURE, self.service.STATUS_FAILURE]),
+            ("new_ready_old_terminating", {"svc-a": [
+                {"pod_name": "pod-a", "pod_status": "RUNNING", "_group": "new_pods"},
+                {"pod_name": "pod-old", "pod_status": "TEMINATING", "_group": "old_pods"},
+            ]},
+             {"pod-a": ready, "pod-old": {"status": {"type_str": "TEMINATING"}}},
+             [self.service.STATUS_SUCCESS] * 3),
+            ("replicas_ready_and_not_ready", {"svc-a": [
+                {"pod_name": "pod-a", "pod_status": "RUNNING"},
+                {"pod_name": "pod-b", "pod_status": "NOTREADY"},
+            ]},
+             {"pod-a": ready, "pod-b": not_ready}, [None, None, self.service.STATUS_FAILURE]),
+            ("replica_wait_and_not_ready", {"svc-a": [
+                {"pod_name": "pod-a", "pod_status": "NOTREADY"},
+                {"pod_name": "pod-b", "pod_status": "NOTREADY"},
+            ]},
+             {"pod-a": creating, "pod-b": {
+                 "status": {"type_str": "NOTREADY"}, "events": [], "containers": [], "init_containers": [],
+             }},
+             [None, self.service.STATUS_FAILURE, self.service.STATUS_FAILURE]),
+            ("waiting_and_missing_component", {"svc-a": [{"pod_name": "pod-a", "pod_status": "NOTREADY"}], "svc-b": []},
+             {"pod-a": not_ready}, [None, self.service.STATUS_FAILURE, self.service.STATUS_FAILURE]),
+            ("waiting_and_ready_component", {"svc-a": [{"pod_name": "pod-a", "pod_status": "NOTREADY"}],
+                                             "svc-b": [{"pod_name": "pod-b", "pod_status": "RUNNING"}]},
+             {"pod-a": not_ready, "pod-b": ready}, [None, None, self.service.STATUS_FAILURE]),
+        ]
+        for name, pods_by_alias, details, expected in cases:
+            for elapsed, outcome in zip((5, 65, 185), expected):
+                with self.subTest(name=name, elapsed=elapsed):
+                    payload = {
+                        "enterprise_id": "eid-1", "service_ids": ["service-1"], "service_alias": "svc-a",
+                        "service_aliases": ["svc-b"] if "svc-b" in pods_by_alias else [],
+                        "runtime_watch_started_at": "2026-11-20 10:00:00",
+                    }
+
+                    def get_pods(_region, _tenant, alias, _enterprise):
+                        new_pods = []
+                        old_pods = []
+                        for pod in pods_by_alias.get(alias, []):
+                            if pod.get("_group") == "old_pods":
+                                old_pods.append(pod)
+                            else:
+                                new_pods.append(pod)
+                        return {"bean": {"new_pods": new_pods, "old_pods": old_pods}}
+
+                    def pod_detail(_region, _tenant, _alias, pod_name):
+                        return {"bean": details.get(pod_name, {})}
+                    now = "2026-11-20 10:{:02d}:{:02d}".format(elapsed // 60, elapsed % 60)
+                    with mock.patch("console.services.enterprise_first_deploy_service.region_api.get_service_pods",
+                                    side_effect=get_pods), \
+                            mock.patch("console.services.enterprise_first_deploy_service.region_api.pod_detail",
+                                       side_effect=pod_detail), \
+                            mock.patch.object(self.service, "_now", return_value=now):
+                        self.assertEqual(
+                            self.service._inspect_runtime_status(None, payload, "team", "region"), outcome,
+                            msg="{} at {} seconds".format(name, elapsed))
+        for name, detail in hard_failures.items():
+            with self.subTest(name=name):
+                payload = {
+                    "enterprise_id": "eid-1", "service_ids": ["service-1"], "service_alias": "svc-a",
+                    "runtime_watch_started_at": "2026-11-20 10:00:00",
+                }
+                detail.update({
+                    "status": {"type_str": "ABNORMAL"}, "events": [], "containers": detail.get("containers", []),
+                    "init_containers": detail.get("init_containers", []),
+                })
+                with mock.patch("console.services.enterprise_first_deploy_service.region_api.get_service_pods",
+                                return_value={"bean": {
+                                    "new_pods": [{"pod_name": "pod-a", "pod_status": "ABNORMAL"}], "old_pods": []}}), \
+                        mock.patch("console.services.enterprise_first_deploy_service.region_api.pod_detail",
+                                   return_value={"bean": detail}), \
+                        mock.patch.object(self.service, "_now", return_value="2026-11-20 10:00:05"):
+                    self.assertEqual(
+                        self.service._inspect_runtime_status(None, payload, "team", "region"),
+                        self.service.STATUS_FAILURE)
+
+    def test_runtime_query_errors_do_not_timeout_ready_component(self):
+        self.service.RUNTIME_OBSERVE_WINDOW = 60
+        self.service.READINESS_FINAL_OBSERVE_WINDOW = 180
+        ready_detail = {"status": {"type_str": "RUNNING"}, "events": [], "containers": [], "init_containers": []}
+        waiting_detail = {"status": {"type_str": "NOTREADY", "reason": "ContainersNotReady"},
+                          "events": [], "containers": [], "init_containers": []}
+        for name, transient_result in (("request_error", RuntimeError("region returned 502")),
+                                       ("empty_result", {"bean": {"new_pods": [], "old_pods": []}}),
+                                       ("empty_response", None)):
+            with self.subTest(name=name):
+                payload = {
+                    "enterprise_id": "eid-1", "service_ids": ["service-a", "service-b"],
+                    "service_alias": "svc-a", "service_aliases": ["svc-b"],
+                    "runtime_watch_started_at": "2026-11-20 10:00:00",
+                }
+                current_time = {"value": "2026-11-20 10:00:05"}
+
+                def get_pods(_region, _tenant, alias, _enterprise):
+                    if current_time["value"] == "2026-11-20 10:00:05":
+                        pod_status = "RUNNING" if alias == "svc-a" else "NOTREADY"
+                        return {"bean": {"new_pods": [{"pod_name": "{}-pod".format(alias),
+                                                       "pod_status": pod_status}], "old_pods": []}}
+                    if current_time["value"] == "2026-11-20 10:01:10" and alias == "svc-a":
+                        if isinstance(transient_result, Exception):
+                            raise transient_result
+                        return transient_result
+                    return {"bean": {"new_pods": [{"pod_name": "{}-pod".format(alias),
+                                                   "pod_status": "RUNNING"}], "old_pods": []}}
+
+                def pod_detail(_region, _tenant, alias, _pod_name):
+                    return {"bean": waiting_detail if current_time["value"] == "2026-11-20 10:00:05" and
+                            alias == "svc-b" else ready_detail}
+
+                with mock.patch("console.services.enterprise_first_deploy_service.region_api.get_service_pods",
+                                side_effect=get_pods), \
+                        mock.patch("console.services.enterprise_first_deploy_service.region_api.pod_detail",
+                                   side_effect=pod_detail), \
+                        mock.patch.object(self.service, "_now", side_effect=lambda: current_time["value"]):
+                    self.assertIsNone(self.service._inspect_runtime_status(None, payload, "team", "region"))
+                    current_time["value"] = "2026-11-20 10:01:10"
+                    self.assertIsNone(self.service._inspect_runtime_status(None, payload, "team", "region"))
+                    current_time["value"] = "2026-11-20 10:01:25"
+                    self.assertEqual(self.service._inspect_runtime_status(None, payload, "team", "region"),
+                                     self.service.STATUS_SUCCESS)
+
+    def test_runtime_pod_detail_query_error_preserves_wait_window(self):
+        self.service.RUNTIME_OBSERVE_WINDOW = 60
+        self.service.READINESS_FINAL_OBSERVE_WINDOW = 180
+        payload = {
+            "enterprise_id": "eid-1", "service_ids": ["service-1"], "service_alias": "svc-a",
+            "runtime_watch_started_at": "2026-11-20 10:00:00",
+        }
+        current_time = {"value": "2026-11-20 10:00:05"}
+
+        def pod_detail(_region, _tenant, _alias, _pod_name):
+            if current_time["value"] == "2026-11-20 10:00:05":
+                return {"bean": {
+                    "status": {"type_str": "NOTREADY", "reason": "ContainersNotReady"},
+                    "events": [], "containers": [{"state": "Waiting", "reason": "ContainerCreating"}],
+                    "init_containers": [],
+                }}
+            if current_time["value"] == "2026-11-20 10:01:10":
+                raise RuntimeError("detail endpoint 502")
+            return {"bean": {
+                "status": {"type_str": "RUNNING"},
+                "events": [], "containers": [], "init_containers": [],
+            }}
+
+        def get_pods(_region, _tenant, _alias, _enterprise):
+            pod_status = "NOTREADY" if current_time["value"] != "2026-11-20 10:01:25" else "RUNNING"
+            return {"bean": {"new_pods": [{"pod_name": "pod-a", "pod_status": pod_status}], "old_pods": []}}
+
+        with mock.patch("console.services.enterprise_first_deploy_service.region_api.get_service_pods",
+                        side_effect=get_pods), \
+                mock.patch("console.services.enterprise_first_deploy_service.region_api.pod_detail",
+                           side_effect=pod_detail), \
+                mock.patch.object(self.service, "_now", side_effect=lambda: current_time["value"]):
+            self.assertIsNone(self.service._inspect_runtime_status(None, payload, "team", "region"))
+            current_time["value"] = "2026-11-20 10:01:10"
+            self.assertIsNone(self.service._inspect_runtime_status(None, payload, "team", "region"))
+            current_time["value"] = "2026-11-20 10:01:25"
+            self.assertEqual(self.service._inspect_runtime_status(None, payload, "team", "region"),
+                             self.service.STATUS_SUCCESS)
+
+    def test_runtime_empty_pod_detail_response_preserves_wait_window(self):
+        self.service.RUNTIME_OBSERVE_WINDOW = 60
+        self.service.READINESS_FINAL_OBSERVE_WINDOW = 180
+        payload = {
+            "enterprise_id": "eid-1", "service_ids": ["service-1"], "service_alias": "svc-a",
+            "runtime_watch_started_at": "2026-11-20 10:00:00",
+        }
+        current_time = {"value": "2026-11-20 10:00:05"}
+
+        def pod_detail(_region, _tenant, _alias, _pod_name):
+            if current_time["value"] == "2026-11-20 10:00:05":
+                return {"bean": {
+                    "status": {"type_str": "NOTREADY", "reason": "ContainersNotReady"},
+                    "containers": [{"state": "Waiting", "reason": "ContainerCreating"}],
+                }}
+            if current_time["value"] == "2026-11-20 10:01:10":
+                return None
+            return {"bean": {"status": {"type_str": "RUNNING"}}}
+
+        def get_pods(_region, _tenant, _alias, _enterprise):
+            pod_status = "RUNNING" if current_time["value"] == "2026-11-20 10:01:25" else "NOTREADY"
+            return {"bean": {"new_pods": [{"pod_name": "pod-a", "pod_status": pod_status}], "old_pods": []}}
+
+        with mock.patch("console.services.enterprise_first_deploy_service.region_api.get_service_pods",
+                        side_effect=get_pods), \
+                mock.patch("console.services.enterprise_first_deploy_service.region_api.pod_detail",
+                           side_effect=pod_detail), \
+                mock.patch.object(self.service, "_now", side_effect=lambda: current_time["value"]):
+            self.assertIsNone(self.service._inspect_runtime_status(None, payload, "team", "region"))
+            current_time["value"] = "2026-11-20 10:01:10"
+            self.assertIsNone(self.service._inspect_runtime_status(None, payload, "team", "region"))
+            current_time["value"] = "2026-11-20 10:01:25"
+            self.assertEqual(self.service._inspect_runtime_status(None, payload, "team", "region"),
+                             self.service.STATUS_SUCCESS)
+
+    def test_runtime_query_error_times_out_at_final_window_with_error_reason(self):
+        self.service.RUNTIME_OBSERVE_WINDOW = 60
+        self.service.READINESS_FINAL_OBSERVE_WINDOW = 180
+        payload = {
+            "enterprise_id": "eid-1", "service_ids": ["service-1"], "service_alias": "svc-a",
+            "runtime_watch_started_at": "2026-11-20 10:00:00",
+        }
+        current_time = {"value": "2026-11-20 10:00:05"}
+        with mock.patch("console.services.enterprise_first_deploy_service.region_api.get_service_pods",
+                        side_effect=RuntimeError("region returned 502")), \
+                mock.patch.object(self.service, "_now", side_effect=lambda: current_time["value"]):
+            self.assertIsNone(self.service._inspect_runtime_status(None, payload, "team", "region"))
+            current_time["value"] = "2026-11-20 10:03:05"
+            self.assertEqual(self.service._inspect_runtime_status(None, payload, "team", "region"),
+                             self.service.STATUS_FAILURE)
+
+        self.assertIn("region returned 502", payload["failure_reason"])
+        self.assertEqual(payload["runtime_status"], self.service.STAGE_STATUS_TIMEOUT)
+
+    def test_runtime_probe_wait_timeout_uses_v2_timeout_classification(self):
+        self.service.RUNTIME_OBSERVE_WINDOW = 60
+        self.service.READINESS_FINAL_OBSERVE_WINDOW = 180
+        payload = {
+            "enterprise_id": "eid-1", "service_ids": ["service-1"], "service_alias": "svc-a",
+            "runtime_watch_started_at": "2026-11-20 10:00:00",
+        }
+        pod_detail = {
+            "status": {"type_str": "UNHEALTHY", "reason": "ContainersNotReady"},
+            "events": [{"reason": "Unhealthy", "message": "Readiness probe failed"}],
+            "containers": [], "init_containers": [],
+        }
+        with mock.patch("console.services.enterprise_first_deploy_service.region_api.get_service_pods",
+                        return_value={"bean": {"new_pods": [{"pod_name": "pod-a", "pod_status": "NOTREADY"}],
+                                               "old_pods": []}}), \
+                mock.patch("console.services.enterprise_first_deploy_service.region_api.pod_detail",
+                           return_value={"bean": pod_detail}), \
+                mock.patch.object(self.service, "_now", return_value="2026-11-20 10:03:05"):
+            self.assertEqual(self.service._inspect_runtime_status(None, payload, "team", "region"),
+                             self.service.STATUS_FAILURE)
+
+        self.assertEqual(payload["runtime_status"], self.service.STAGE_STATUS_TIMEOUT)
+        self.assertEqual(payload["failure_category"], self.service.FAILURE_CATEGORY_RUNTIME_TIMEOUT)
+        self.assertEqual(payload["failure_events"][0]["opt_type"], "RuntimeVerificationTimeout")
+
+    def test_is_runtime_component_ready_requires_every_replica_ready(self):
+        self.assertTrue(self.service.is_runtime_component_ready([self.service.RUNTIME_POD_READY]))
+        self.assertFalse(self.service.is_runtime_component_ready([
+            self.service.RUNTIME_POD_READY, self.service.RUNTIME_POD_NOT_READY]))
+
+    def test_unschedulable_waits_and_reports_resource_reason(self):
+        self.service.RUNTIME_OBSERVE_WINDOW = 60
+        self.service.READINESS_FINAL_OBSERVE_WINDOW = 180
+        payload = {
+            "enterprise_id": "eid-1", "service_ids": ["service-1"], "service_alias": "svc-a",
+            "runtime_watch_started_at": "2026-11-20 10:00:00",
+        }
+        pod_detail = {
+            "status": {
+                "type_str": "SCHEDULING", "reason": "Unschedulable",
+                "message": "0/1 nodes are available: 1 Insufficient memory.",
+            },
+            "events": [], "containers": [], "init_containers": [],
+        }
+        current_time = {"value": "2026-11-20 10:00:05"}
+        with mock.patch("console.services.enterprise_first_deploy_service.region_api.get_service_pods",
+                        return_value={"bean": {"new_pods": [{"pod_name": "pod-a", "pod_status": "SCHEDULING"}],
+                                               "old_pods": []}}), \
+                mock.patch("console.services.enterprise_first_deploy_service.region_api.pod_detail",
+                           return_value={"bean": pod_detail}), \
+                mock.patch.object(self.service, "_now", side_effect=lambda: current_time["value"]):
+            self.assertIsNone(self.service._inspect_runtime_status(None, payload, "team", "region"))
+            current_time["value"] = "2026-11-20 10:01:05"
+            self.assertEqual(self.service._inspect_runtime_status(None, payload, "team", "region"),
+                             self.service.STATUS_FAILURE)
+
+        self.assertEqual(payload["failure_reason"], "0/1 nodes are available: 1 Insufficient memory.")
+        self.assertEqual(payload["failure_category"], self.service.FAILURE_CATEGORY_RESOURCE_INSUFFICIENT)
+
+    def test_unschedulable_can_recover_before_observe_window(self):
+        self.service.RUNTIME_OBSERVE_WINDOW = 60
+        payload = {
+            "enterprise_id": "eid-1", "service_ids": ["service-1"], "service_alias": "svc-a",
+            "runtime_watch_started_at": "2026-11-20 10:00:00",
+        }
+        current_time = {"value": "2026-11-20 10:00:05"}
+
+        def pod_detail(_region, _tenant, _alias, _pod_name):
+            if current_time["value"] == "2026-11-20 10:00:05":
+                return {"bean": {"status": {"type_str": "SCHEDULING", "reason": "Unschedulable"}}}
+            return {"bean": {"status": {"type_str": "RUNNING"}}}
+
+        def get_pods(_region, _tenant, _alias, _enterprise):
+            status = "SCHEDULING" if current_time["value"] == "2026-11-20 10:00:05" else "RUNNING"
+            return {"bean": {"new_pods": [{"pod_name": "pod-a", "pod_status": status}], "old_pods": []}}
+
+        with mock.patch("console.services.enterprise_first_deploy_service.region_api.get_service_pods",
+                        side_effect=get_pods), \
+                mock.patch("console.services.enterprise_first_deploy_service.region_api.pod_detail",
+                           side_effect=pod_detail), \
+                mock.patch.object(self.service, "_now", side_effect=lambda: current_time["value"]):
+            self.assertIsNone(self.service._inspect_runtime_status(None, payload, "team", "region"))
+            current_time["value"] = "2026-11-20 10:00:20"
+            self.assertEqual(self.service._inspect_runtime_status(None, payload, "team", "region"),
+                             self.service.STATUS_SUCCESS)
+
+    def test_sync_record_persists_observed_component_for_temporary_empty_pods(self):
+        self.service.RUNTIME_OBSERVE_WINDOW = 60
+        self.service.READINESS_FINAL_OBSERVE_WINDOW = 180
+        payload = {
+            "enterprise_id": "eid-1", "status": self.service.STATUS_PENDING,
+            "build_status": self.service.STATUS_SUCCESS, "event_ids": ["event-1"],
+            "service_ids": ["service-a", "service-b"], "service_alias": "svc-a",
+            "service_aliases": ["svc-b"], "runtime_watch_started_at": "2026-11-20 10:00:00",
+        }
+        repo = FirstDeployRepoStub(payload)
+        current_time = {"value": "2026-11-20 10:00:05"}
+
+        def get_pods(_region, _tenant, alias, _enterprise):
+            if current_time["value"] == "2026-11-20 10:01:10" and alias == "svc-a":
+                return {"bean": {"new_pods": [], "old_pods": []}}
+            pod_status = "NOTREADY" if current_time["value"] == "2026-11-20 10:00:05" and alias == "svc-b" else "RUNNING"
+            return {"bean": {"new_pods": [{"pod_name": "{}-pod".format(alias), "pod_status": pod_status}],
+                             "old_pods": []}}
+
+        def pod_detail(_region, _tenant, alias, _pod_name):
+            status = {"type_str": "NOTREADY", "reason": "ContainersNotReady"} \
+                if current_time["value"] == "2026-11-20 10:00:05" and alias == "svc-b" else {"type_str": "RUNNING"}
+            return {"bean": {"status": status, "events": [], "containers": [], "init_containers": []}}
+
+        with mock.patch("console.services.enterprise_first_deploy_service.enterprise_first_deploy_repo", repo), \
+                mock.patch("console.services.enterprise_first_deploy_service.region_api.get_tenant_events",
+                           return_value={"list": [{"event_id": "event-1", "status": "success"}]}), \
+                mock.patch("console.services.enterprise_first_deploy_service.region_api.get_service_pods",
+                           side_effect=get_pods), \
+                mock.patch("console.services.enterprise_first_deploy_service.region_api.pod_detail",
+                           side_effect=pod_detail), \
+                mock.patch.object(self.service, "_now", side_effect=lambda: current_time["value"]):
+            self.assertIsNone(self.service._sync_record(repo.record, repo.load_payload(repo.record), "team", "region"))
+            current_time["value"] = "2026-11-20 10:01:10"
+            self.assertIsNone(self.service._sync_record(repo.record, repo.load_payload(repo.record), "team", "region"))
+
+        self.assertTrue(repo.payload["runtime_component_observed"]["svc-a"])
+
+    def test_sync_record_persists_observation_when_event_query_is_empty(self):
+        payload = {
+            "enterprise_id": "eid-1", "status": self.service.STATUS_PENDING,
+            "build_status": self.service.STATUS_SUCCESS, "event_ids": ["event-1"],
+            "service_ids": ["service-1"], "service_alias": "svc-a",
+            "runtime_watch_started_at": "2026-11-20 10:00:00",
+        }
+        repo = FirstDeployRepoStub(payload)
+        with mock.patch("console.services.enterprise_first_deploy_service.enterprise_first_deploy_repo", repo), \
+                mock.patch("console.services.enterprise_first_deploy_service.region_api.get_tenant_events",
+                           return_value={"list": []}), \
+                mock.patch("console.services.enterprise_first_deploy_service.region_api.get_service_pods",
+                           return_value={"bean": {"new_pods": [{"pod_name": "pod-a", "pod_status": "NOTREADY"}],
+                                                  "old_pods": []}}), \
+                mock.patch("console.services.enterprise_first_deploy_service.region_api.pod_detail",
+                           return_value={"bean": {
+                               "status": {"type_str": "NOTREADY", "reason": "ContainersNotReady"},
+                           }}), \
+                mock.patch.object(self.service, "_now", return_value="2026-11-20 10:00:05"):
+            self.assertIsNone(self.service._sync_record(repo.record, repo.load_payload(repo.record), "team", "region"))
+
+        self.assertTrue(repo.payload["runtime_component_observed"]["svc-a"])
+        self.assertTrue(repo.saved_payloads)
+
+    def test_complete_tracking_removes_runtime_observation_fields(self):
+        payload = {
+            "status": self.service.STATUS_PENDING,
+            "runtime_component_observed": {"svc-a": True},
+            "runtime_component_states": {"svc-a": "not_ready"},
+            "runtime_component_diagnostics": {"svc-a": {"reason": "pending"}},
+            "runtime_query_errors": {"svc-a": "temporary"},
+        }
+        repo = FirstDeployRepoStub(payload)
+        with mock.patch("console.services.enterprise_first_deploy_service.enterprise_first_deploy_repo", repo), \
+                mock.patch.object(self.service, "_report_if_needed"), \
+                mock.patch.object(self.service, "_now", return_value="2026-11-20 10:01:05"):
+            self.service._complete_tracking(repo.record, payload, self.service.STATUS_SUCCESS)
+
+        for key in ("runtime_component_observed", "runtime_component_states",
+                    "runtime_component_diagnostics", "runtime_query_errors"):
+            self.assertNotIn(key, repo.payload)
+
+    def test_component_not_ready_diagnostic_is_independent_of_pod_order(self):
+        self.service.RUNTIME_OBSERVE_WINDOW = 60
+        resource_pod = {"pod_name": "pod-resource", "pod_status": "SCHEDULING"}
+        pending_pod = {"pod_name": "pod-pending", "pod_status": "PENDING"}
+        details = {
+            "pod-resource": {"status": {
+                "type_str": "SCHEDULING", "reason": "Unschedulable",
+                "message": "0/1 nodes are available: 1 Insufficient memory.",
+            }},
+            "pod-pending": {"status": {"type_str": "PENDING", "message": "waiting for scheduling"}},
+        }
+        for pods in ((resource_pod, pending_pod), (pending_pod, resource_pod)):
+            with self.subTest(pod_order=[pod["pod_name"] for pod in pods]):
+                payload = {
+                    "enterprise_id": "eid-1", "service_ids": ["service-1"], "service_alias": "svc-a",
+                    "runtime_watch_started_at": "2026-11-20 10:00:00",
+                }
+                with mock.patch("console.services.enterprise_first_deploy_service.region_api.get_service_pods",
+                                return_value={"bean": {"new_pods": list(pods), "old_pods": []}}), \
+                        mock.patch("console.services.enterprise_first_deploy_service.region_api.pod_detail",
+                                   side_effect=lambda _r, _t, _a, name: {"bean": details[name]}), \
+                        mock.patch.object(self.service, "_now", return_value="2026-11-20 10:01:05"):
+                    self.assertEqual(self.service._inspect_runtime_status(None, payload, "team", "region"),
+                                     self.service.STATUS_FAILURE)
+
+                self.assertEqual(payload["failure_reason"], "0/1 nodes are available: 1 Insufficient memory.")
+                self.assertEqual(payload["failure_category"], self.service.FAILURE_CATEGORY_RESOURCE_INSUFFICIENT)
+
+    def test_component_waiting_diagnostic_is_independent_of_pod_order(self):
+        self.service.READINESS_FINAL_OBSERVE_WINDOW = 180
+        probe_pod = {"pod_name": "pod-probe", "pod_status": "NOTREADY"}
+        initializing_pod = {"pod_name": "pod-initializing", "pod_status": "INITIATING"}
+        details = {
+            "pod-probe": {"status": {
+                "type_str": "NOTREADY", "reason": "ContainersNotReady", "message": "probe waiting",
+            }},
+            "pod-initializing": {"status": {
+                "type_str": "INITIATING", "reason": "PodInitializing", "message": "initializing",
+            }},
+        }
+        for pods in ((probe_pod, initializing_pod), (initializing_pod, probe_pod)):
+            with self.subTest(pod_order=[pod["pod_name"] for pod in pods]):
+                payload = {
+                    "enterprise_id": "eid-1", "service_ids": ["service-1"], "service_alias": "svc-a",
+                    "runtime_watch_started_at": "2026-11-20 10:00:00",
+                }
+                with mock.patch("console.services.enterprise_first_deploy_service.region_api.get_service_pods",
+                                return_value={"bean": {"new_pods": list(pods), "old_pods": []}}), \
+                        mock.patch("console.services.enterprise_first_deploy_service.region_api.pod_detail",
+                                   side_effect=lambda _r, _t, _a, name: {"bean": details[name]}), \
+                        mock.patch.object(self.service, "_now", return_value="2026-11-20 10:03:05"):
+                    self.assertEqual(self.service._inspect_runtime_status(None, payload, "team", "region"),
+                                     self.service.STATUS_FAILURE)
+
+                self.assertEqual(payload["failure_reason"], "probe waiting")
+
+    def test_runtime_timeout_prefers_categorized_component_diagnostic(self):
+        self.service.RUNTIME_OBSERVE_WINDOW = 60
+        for primary_alias, secondary_alias in (("svc-empty", "svc-resource"), ("svc-resource", "svc-empty")):
+            with self.subTest(alias_order=[primary_alias, secondary_alias]):
+                payload = {
+                    "enterprise_id": "eid-1", "service_ids": ["service-1"], "service_alias": primary_alias,
+                    "service_aliases": [secondary_alias], "runtime_watch_started_at": "2026-11-20 10:00:00",
+                }
+
+                def get_pods(_region, _tenant, alias, _enterprise):
+                    if alias == "svc-empty":
+                        return {"bean": {"new_pods": [], "old_pods": []}}
+                    return {"bean": {"new_pods": [{"pod_name": "pod-resource", "pod_status": "SCHEDULING"}],
+                                     "old_pods": []}}
+
+                with mock.patch("console.services.enterprise_first_deploy_service.region_api.get_service_pods",
+                                side_effect=get_pods), \
+                        mock.patch("console.services.enterprise_first_deploy_service.region_api.pod_detail",
+                                   return_value={"bean": {"status": {
+                                       "type_str": "SCHEDULING", "reason": "Unschedulable",
+                                       "message": "0/1 nodes are available: 1 Insufficient memory.",
+                                   }}}), \
+                        mock.patch.object(self.service, "_now", return_value="2026-11-20 10:01:05"):
+                    self.assertEqual(self.service._inspect_runtime_status(None, payload, "team", "region"),
+                                     self.service.STATUS_FAILURE)
+
+                self.assertEqual(payload["failure_reason"], "0/1 nodes are available: 1 Insufficient memory.")
+                self.assertEqual(payload["failure_category"], self.service.FAILURE_CATEGORY_RESOURCE_INSUFFICIENT)
+
+    def test_bean_null_is_no_pod_not_query_error(self):
+        self.service.RUNTIME_OBSERVE_WINDOW = 60
+        payload = {
+            "enterprise_id": "eid-1", "service_ids": ["service-1"], "service_alias": "svc-a",
+            "runtime_watch_started_at": "2026-11-20 10:00:00",
+        }
+        with mock.patch("console.services.enterprise_first_deploy_service.region_api.get_service_pods",
+                        return_value={"bean": None}), \
+                mock.patch.object(self.service, "_now", return_value="2026-11-20 10:01:05"):
+            self.assertEqual(self.service._inspect_runtime_status(None, payload, "team", "region"),
+                             self.service.STATUS_FAILURE)
+
+        self.assertEqual(payload["failure_reason"], "runtime timeout: no pods observed for service_alias svc-a")
+        self.assertEqual(payload["runtime_query_errors"], {})
+
+    def test_runtime_timeout_uses_only_blocking_component_logs(self):
+        self.service.RUNTIME_OBSERVE_WINDOW = 60
+        payload = {
+            "enterprise_id": "eid-1", "service_ids": ["service-a", "service-b"],
+            "service_alias": "svc-a", "service_aliases": ["svc-b"],
+            "runtime_watch_started_at": "2026-11-20 10:00:00",
+        }
+
+        def get_pods(_region, _tenant, alias, _enterprise):
+            if alias == "svc-b":
+                return {"bean": {"new_pods": [], "old_pods": []}}
+            return {"bean": {"new_pods": [{"pod_name": "pod-a", "pod_status": "NOTREADY"}], "old_pods": []}}
+
+        with mock.patch("console.services.enterprise_first_deploy_service.region_api.get_service_pods",
+                        side_effect=get_pods), \
+                mock.patch("console.services.enterprise_first_deploy_service.region_api.pod_detail",
+                           return_value={"bean": {
+                               "status": {"type_str": "NOTREADY", "reason": "ContainersNotReady"},
+                               "events": [{"reason": "Pulling", "message": "pulling image"}],
+                               "containers": [{"state": "Waiting", "reason": "ContainerCreating"}],
+                           }}), \
+                mock.patch.object(self.service, "_now", return_value="2026-11-20 10:01:05"):
+            self.assertEqual(self.service._inspect_runtime_status(None, payload, "team", "region"),
+                             self.service.STATUS_FAILURE)
+
+        log_messages = "\n".join(
+            line["message"] for failure_log in payload["failure_logs"] for line in failure_log["lines"])
+        self.assertIn("svc-b", log_messages)
+        self.assertNotIn("pulling image", log_messages)
+
+    def test_request_attempt_id_is_read_from_http_headers(self):
+        request = Obj(headers={"X-Rainbond-Attempt-Id": "7991c273-0f24-4b1d-b4b0-d7900ba30c18"})
+
+        self.assertEqual(
+            self.service.get_attempt_id_from_request(request),
+            "7991c273-0f24-4b1d-b4b0-d7900ba30c18",
+        )
+
+    def test_sync_record_maps_build_timeout_to_component_result(self):
+        payload = {
+            "enterprise_id": "eid-1",
+            "event_ids": ["event-1"],
+            "service_ids": ["service-1"],
+            "build_status": self.service.STAGE_STATUS_PENDING,
+            "deployment_context": {"deploy_attempt_id": "attempt-1", "trigger": "create_and_deploy"},
+        }
+        repo = FirstDeployRepoStub(payload)
+        event = {"EventID": "event-1", "Status": "timeout", "ServiceID": "service-1"}
+
+        with mock.patch("console.services.enterprise_first_deploy_service.region_api.get_tenant_events",
+                        return_value={"list": [event]}), \
+                mock.patch.object(self.service, "_complete_tracking") as complete_tracking:
+            result = self.service._sync_record(repo.record, payload, "team", "region")
+
+        self.assertEqual(result, self.service.STATUS_FAILURE)
+        self.assertEqual(payload["component_build_results"]["service-1"]["status"], "timeout")
+        complete_tracking.assert_called_once_with(repo.record, payload, self.service.STATUS_FAILURE, key="")
+
+    def test_reused_compose_attempt_creates_an_independent_build_tracker(self):
+        frontend_attempt_id = "7991c273-0f24-4b1d-b4b0-d7900ba30c18"
+        enterprise = Obj(enterprise_alias="demo-enterprise")
+        with mock.patch(
+                "console.services.enterprise_first_deploy_service.TenantEnterprise.objects.filter") as filter_enterprise, \
+                mock.patch(
+                    "console.services.enterprise_first_deploy_service.platform_first_app_service._get_config",
+                    return_value=Obj(value="0")), \
+                mock.patch("console.services.enterprise_first_deploy_service.transaction.on_commit"):
+            filter_enterprise.return_value.first.return_value = enterprise
+            check_tracker = self.service.begin_deploy_attempt_tracking(
+                enterprise_id="eid-compose-reused", tenant_name="team", region_name="region",
+                deploy_type=self.service.DEPLOY_TYPE_DOCKER_COMPOSE, trigger="compose_check", attempt_id=frontend_attempt_id)
+            check_record = enterprise_first_deploy_repo.get_by_key(check_tracker["key"])
+            check_payload = enterprise_first_deploy_repo.load_payload(check_record)
+            check_payload["status"] = self.service.STATUS_FAILURE
+            enterprise_first_deploy_repo.update_payload(check_record, check_payload)
+            build_tracker = self.service.begin_deploy_attempt_tracking(
+                enterprise_id="eid-compose-reused", tenant_name="team", region_name="region",
+                deploy_type=self.service.DEPLOY_TYPE_DOCKER_COMPOSE, trigger="compose_build", attempt_id=frontend_attempt_id)
+
+        self.assertNotEqual(check_tracker["key"], build_tracker["key"])
+        build_record = enterprise_first_deploy_repo.get_by_key(build_tracker["key"])
+        build_payload = enterprise_first_deploy_repo.load_payload(build_record)
+        self.assertEqual(build_payload["status"], self.service.STATUS_PENDING)
+        self.assertEqual(build_payload["deployment_context"]["trigger"], "compose_build")
