@@ -73,6 +73,38 @@ class PerformanceTimingMiddlewareTestCase(TestCase):
         clock.assert_not_called()
         self.assertIsNone(get_performance_context())
 
+    def test_inference_responses_keep_the_engine_request_id(self):
+        for path, status_code in (
+                ("/openapi/v1/ai-engine/demo/v1/chat/completions", 200),
+                ("/openapi/v1/ai-engine/demo/regions/local/v1/messages", 429),
+                ("/openapi/v1/ai-engine/demo/v1/responses", 503),
+        ):
+            with self.subTest(path=path, status_code=status_code):
+                original = FakeResponse(status_code=status_code)
+                engine_request_id = "3c1a70b58ebe44f592440dc2880faed5"
+                original["X-Request-ID"] = engine_request_id
+                request = SimpleNamespace(method="POST", path=path, META={})
+                response = PerformanceTimingMiddleware(lambda _request: original)(request)
+                self.assertIs(response, original)
+                self.assertEqual(response.status_code, status_code)
+                self.assertEqual(response["X-Request-ID"], engine_request_id)
+                self.assertIn("Server-Timing", response)
+
+    def test_other_responses_and_console_errors_receive_a_console_request_id(self):
+        for path, initial_id in (
+                ("/openapi/v1/ai-engine/demo/v1/chat/completions", ""),
+                ("/openapi/v1/ai-engine/demo/v1/responses", None),
+                ("/openapi/v1/ai-engine-other/demo/v1/responses", "another-id"),
+                ("/openapi/v1/teams", "another-id"),
+        ):
+            with self.subTest(path=path, initial_id=initial_id):
+                original = FakeResponse(status_code=502)
+                if initial_id is not None:
+                    original["X-Request-ID"] = initial_id
+                request = SimpleNamespace(method="POST", path=path, META={})
+                response = PerformanceTimingMiddleware(lambda _request: original)(request)
+                self.assertRegex(response["X-Request-ID"], r"^[0-9a-f]{32}$")
+
     def test_timing_does_not_iterate_streaming_body(self):
         chunks = []
 

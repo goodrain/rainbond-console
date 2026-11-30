@@ -12,6 +12,7 @@ logger = logging.getLogger('default')
 DEFAULT_SLOW_REQUEST_THRESHOLD_MS = 500.0
 MAX_REGION_CALL_DETAILS = 100
 PERFORMANCE_PATH_PREFIXES = ('/api/', '/console/', '/marketapi/', '/openapi/')
+AI_ENGINE_OPENAPI_PREFIX = '/openapi/v1/ai-engine/'
 
 _performance_context = ContextVar('console_performance_context', default=None)
 
@@ -83,7 +84,9 @@ class PerformanceTimingMiddleware(object):
         try:
             response = self.get_response(request)
             status = getattr(response, "status_code", 200)
-            response["X-Request-ID"] = context["request_id"]
+            # AI Engine uses its response ID as the lookup key for inference logs.
+            if not request.path.startswith(AI_ENGINE_OPENAPI_PREFIX) or not response.get("X-Request-ID"):
+                response["X-Request-ID"] = context["request_id"]
             return response
         finally:
             try:
