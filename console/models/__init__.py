@@ -10,3 +10,4 @@ DeliveryTemplateVersion = delivery_template.DeliveryTemplateVersion
 DeliveryTask = delivery_template.DeliveryTask
 DeliveryTaskItem = delivery_template.DeliveryTaskItem
 DeliveryListingRequest = delivery_template.DeliveryListingRequest
+from .kubeblocks_restore import KubeBlocksRestore  # noqa: F401

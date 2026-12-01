@@ -116,12 +116,20 @@ class KubeBlocksClusterDetailView(AppBaseView):
         获取 Cluster detail
         """
         try:
+            from console.services.kubeblocks_restore import reconcile_target
+            reconciliation = reconcile_target(kubeblocks_service, self.tenant, self.user, self.response_region, self.service)
             polling_options = {"polling": True} if request.query_params.get("polling") == "true" else {}
             status_code, data = kubeblocks_service.get_cluster_detail(self.response_region, self.service.service_id,
                                                                       **polling_options)
 
             if status_code == 200:
                 bean = data.get("bean", {})
+                if reconciliation:
+                    bean["restore"] = reconciliation[1]["bean"]
+                    if reconciliation[0] != 200:
+                        bean.setdefault("basic", {})["status"] = {
+                            "status": "failed" if reconciliation[0] == 409 else "creating",
+                            "status_cn": reconciliation[1]["msg_show"]}
                 msg_show = data.get("msg_show", "查询成功")
                 return Response(general_message(200, "查询成功", msg_show, bean=bean))
             else:
@@ -319,9 +327,10 @@ class KubeBlocksClusterRestoreView(AppBaseView):
                 backup_name=backup_name,
             )
 
-            if status_code == 200:
-                bean = data.get('bean', {}) if isinstance(data, dict) else {}
-                return Response(general_message(200, "恢复成功", "从备份恢复成功", bean=bean))
+            bean = data.get('bean', {}) if isinstance(data, dict) else {}
+            if status_code in (200, 202):
+                return Response(general_message(status_code, "restore", data.get("msg_show", "恢复处理中"), bean=bean),
+                                status=status_code)
             else:
                 msg_show = data.get("msg_show", "恢复失败") if isinstance(data, dict) else "恢复失败"
                 return Response(general_message(status_code, "恢复失败", msg_show), status=status_code)

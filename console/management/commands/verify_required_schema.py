@@ -4,6 +4,7 @@ from django.core.management.base import BaseCommand, CommandError
 from django.db import DEFAULT_DB_ALIAS, connections
 
 REQUIRED_TABLES = (
+    "console_kubeblocks_restore",
     "mcp_device_authorization",
     "mcp_device_authorization_rate_limit",
     "rainskills_skill_snapshot",
