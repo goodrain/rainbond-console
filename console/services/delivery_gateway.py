@@ -108,6 +108,18 @@ class DeliveryGateway:
         from console.services.app_import_and_export_service import MyEncoder
         return json.loads(json.dumps(source, cls=MyEncoder)), app.group_name
 
+    def prepare_template(self, scope, manifest):
+        plugin = manifest.get("platform_plugin") or {}
+        if plugin.get("plugin_id") not in ("rainbond-enterprise-base", "rainbond-enterprise-base-AMD64",
+                                           "rainbond-enterprise-base-ARM64"):
+            return manifest
+        from www.models.main import Tenants
+        from console.services.share_services import share_service
+        from console.services.cleanup_publish_template import discover_cleanup_template
+        tenant = Tenants.objects.get(tenant_name=scope["team_name"], enterprise_id=scope["enterprise_id"])
+        return discover_cleanup_template(manifest, tenant, scope["region_name"],
+                                         share_service.get_team_service_deploy_version, self.region_api())
+
     def dispatch(self, task, item):
         from console.appstore.appstore import app_store
         from console.services.share_services import share_service
@@ -450,6 +462,9 @@ class DeliveryGateway:
                                ("use_doc", "useDoc"), ("app_level", "appLevel")):
             if source in current:
                 body[target] = current[source]
+        # Old empty values follow the market's private permission path, but the update API requires an explicit enum.
+        if not body.get("publishType"):
+            body["publishType"] = "private"
         app_store.update_app(market, app_id, body)
         return metadata
 

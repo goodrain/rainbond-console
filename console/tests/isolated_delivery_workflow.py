@@ -127,6 +127,9 @@ class Gateway:
         self.calls = []
         self.fail = False
 
+    def prepare_template(self, scope, manifest):
+        return copy.deepcopy(manifest)
+
     def source(self, scope):
         return copy.deepcopy(SOURCE), "Source app"
 
@@ -1217,6 +1220,22 @@ class DeliveryWorkflowTest(unittest.TestCase):
         main.RainbondCenterApp.objects.update_or_create.assert_not_called()
         main.RainbondCenterAppVersion.objects.update_or_create.assert_not_called()
 
+    def test_delivery_creation_runs_software_portability_preparation_before_freezing(self):
+        from unittest import mock
+        self.gateway.prepare_template = mock.Mock(side_effect=lambda scope, manifest: {
+            **manifest, "annotations": {**manifest.get("annotations", {}), "software-protocol": "prepared"}})
+        version = self.create_version(PAYLOAD)
+        self.gateway.prepare_template.assert_called_once()
+        self.assertEqual(version.manifest["annotations"]["software-protocol"], "prepared")
+
+    def test_legacy_sync_also_prepares_software_before_freezing(self):
+        from unittest import mock
+        self.gateway.prepare_template = mock.Mock(side_effect=lambda scope, manifest: {
+            **manifest, "annotations": {**manifest.get("annotations", {}), "software-protocol": "prepared"}})
+        task = self.service.start(USER, SCOPE, PAYLOAD, "portable-sync")
+        self.gateway.prepare_template.assert_called_once()
+        self.assertEqual(task.payload["manifest"]["annotations"]["software-protocol"], "prepared")
+
     def test_market_candidate_metadata_accepts_empty_versions_and_excludes_private_fields(self):
         import json
         import sys
@@ -1342,6 +1361,10 @@ class DeliveryWorkflowTest(unittest.TestCase):
         with mock.patch.dict(sys.modules, {"console.appstore.appstore": store}):
             gateway.sync_market_metadata(task, "market", "original")
         store.app_store.update_app.assert_not_called()
+        store.app_store.get_app.return_value = {"name": "Original", "publish_type": ""}
+        with mock.patch.dict(sys.modules, {"console.appstore.appstore": store}):
+            gateway.sync_market_metadata(task, "market", "original")
+        self.assertEqual(store.app_store.update_app.call_args.args[2]["publishType"], "private")
 
     def test_market_application_metadata_is_separate_from_long_release_notes(self):
         import sys

@@ -2,7 +2,7 @@
 import copy
 import json
 
-from console.services.cleanup_installation import requires_managed_cleanup
+from console.services.cleanup_installation import requires_managed_cleanup, CLEANUP_PROTOCOL_ANNOTATION
 
 
 def discover_cleanup_template(template, team, region_name, version_reader, api):
@@ -77,15 +77,19 @@ def portable_cleanup_template(template):
     if not requires_managed_cleanup(result):
         return result
     plugin = result['platform_plugin']
+    # Existing market RAM schemas preserve annotation strings even when plugin extensions are unknown.
+    result.setdefault('annotations', {})[CLEANUP_PROTOCOL_ANNOTATION] = '1'
     components = [c for c in result.get('apps', []) if c.get('service_cname') == plugin.get('frontend_component')]
     if len(components) != 1:
         raise ValueError('one enterprise base component is required')
     component = components[0]
-    component['service_env_map_list'] = [
-        env for env in component.get('service_env_map_list', [])
-        if not str(env.get('attr_name', '')).startswith('CLEANUP_') and env.get('attr_name') not in ('REGION_NAME',
-                                                                                                     'ENTERPRISE_DISK_CLEANUP')
-    ]
+    for env_key in ('service_env_map_list', 'service_connect_info_map_list'):
+        if env_key in component:
+            component[env_key] = [
+                env for env in component[env_key]
+                if not str(env.get('attr_name', '')).startswith('CLEANUP_')
+                and env.get('attr_name') not in ('REGION_NAME', 'ENTERPRISE_DISK_CLEANUP')
+            ]
     attrs = {a['name']: a for a in component.get('component_k8s_attributes', [])}
     mounts = _value(attrs['volumeMounts']) if 'volumeMounts' in attrs else []
     volumes = _value(attrs['volumes']) if 'volumes' in attrs else []

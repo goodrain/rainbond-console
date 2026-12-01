@@ -69,7 +69,9 @@ class DeliveryService:
                 "template_description": template.description,
                 "template_details": template.details
             }
-            manifest = freeze_manifest(retain_artifacts(prepare(source, version_data, template.id.hex)))
+            manifest = prepare(source, version_data, template.id.hex)
+            manifest = self.gateway.prepare_template(scope, manifest)
+            manifest = freeze_manifest(retain_artifacts(manifest))
             manifest["delivery_source_region"] = scope["region_name"]
             version = self.m.DeliveryTemplateVersion.objects.create(template=template,
                                                                     version=manifest["group_version"],
@@ -125,7 +127,8 @@ class DeliveryService:
                                                                             "name": str(data.get("template_name", ""))[:64],
                                                                             "app_name": app_name
                                                                         })
-            manifest = freeze_manifest(prepare(source, data, template.id.hex))
+            manifest = prepare(source, data, template.id.hex)
+            manifest = freeze_manifest(self.gateway.prepare_template(scope, manifest))
             if template.versions.filter(version=manifest["group_version"]).exists():
                 raise DeliveryError("此模板版本号已存在，请使用新的版本号", 409)
             task = self.m.DeliveryTask.objects.create(template=template,

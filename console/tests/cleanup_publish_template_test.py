@@ -80,10 +80,16 @@ class CleanupPublishTemplateTests(unittest.TestCase):
     def test_publish_template_contains_no_source_installation_bindings(self):
         from console.services.cleanup_publish_template import portable_cleanup_template
         original = self.template()
+        original['apps'][0]['service_connect_info_map_list'] = [
+            {'attr_name': 'CLEANUP_CONSOLE_URL', 'attr_value': 'http://source-console'},
+            {'attr_name': 'BUSINESS_SETTING', 'attr_value': 'keep'}]
+        before = copy.deepcopy(original)
         template = portable_cleanup_template(original)
-        self.assertEqual(original, self.template())
+        self.assertEqual(original, before)
         component = template['apps'][0]
         self.assertEqual(component['service_env_map_list'], [{'attr_name': 'BUSINESS_SETTING', 'attr_value': 'keep'}])
+        self.assertEqual(component['service_connect_info_map_list'],
+                         [{'attr_name': 'BUSINESS_SETTING', 'attr_value': 'keep'}])
         attrs = {a['name']: json.loads(a['attribute_value']) for a in component['component_k8s_attributes']}
         self.assertEqual(attrs['nodeSelector'], {'kubernetes.io/arch': 'amd64'})
         self.assertEqual(attrs['volumes'], [{'name': 'business', 'configMap': {'name': 'business'}}])
@@ -91,6 +97,20 @@ class CleanupPublishTemplateTests(unittest.TestCase):
         self.assertEqual(template['k8s_resources'], [])
         self.assertEqual(component['extend_method'], 'state')
         self.assertEqual(portable_cleanup_template(template), template)
+
+    def test_install_protocol_survives_a_market_schema_that_drops_unknown_plugin_fields(self):
+        from console.services.cleanup_publish_template import portable_cleanup_template
+        from console.services.cleanup_installation import requires_managed_cleanup
+        result = portable_cleanup_template(self.template())
+        self.assertEqual(result['annotations']['rainbond.io/cleanup-installation-protocol'], '1')
+        del result['platform_plugin']['bundled_disk_cleanup']
+        del result['platform_plugin']['cleanup_installation_protocol']
+        self.assertTrue(requires_managed_cleanup(result))
+        result['annotations']['rainbond.io/cleanup-installation-protocol'] = '2'
+        self.assertFalse(requires_managed_cleanup(result))
+        result['annotations']['rainbond.io/cleanup-installation-protocol'] = '1'
+        result['platform_plugin']['plugin_id'] = 'another-plugin'
+        self.assertFalse(requires_managed_cleanup(result))
 
     def test_old_plugin_version_does_not_acquire_new_capabilities_during_export(self):
         from console.services.cleanup_publish_template import portable_cleanup_template

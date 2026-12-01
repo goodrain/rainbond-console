@@ -10,20 +10,24 @@ from typing import Any
 
 from console.services.cleanup_gateway import CleanupGatewayUnavailable
 
+CLEANUP_PROTOCOL_ANNOTATION = "rainbond.io/cleanup-installation-protocol"
+
 
 def requires_cleanup_bootstrap(app_template: dict) -> bool:
     plugin = app_template.get("platform_plugin") or {}
     plugin_id = plugin.get("plugin_id")
     return plugin_id == "rainbond-disk" or (
         plugin_id in ("rainbond-enterprise-base", "rainbond-enterprise-base-ARM64", "rainbond-enterprise-base-AMD64")
-        and plugin.get("bundled_disk_cleanup") is True)
+        and (plugin.get("bundled_disk_cleanup") is True
+             or (app_template.get("annotations") or {}).get(CLEANUP_PROTOCOL_ANNOTATION) == "1"))
 
 
 def requires_managed_cleanup(app_template: dict) -> bool:
     """Only versions declaring the install protocol enter automatic provisioning."""
     plugin = app_template.get("platform_plugin") or {}
-    return requires_cleanup_bootstrap(app_template) and type(plugin.get("cleanup_installation_protocol")) is int and (
-        plugin["cleanup_installation_protocol"] == 1)
+    return requires_cleanup_bootstrap(app_template) and (
+        (type(plugin.get("cleanup_installation_protocol")) is int and plugin["cleanup_installation_protocol"] == 1)
+        or (app_template.get("annotations") or {}).get(CLEANUP_PROTOCOL_ANNOTATION) == "1")
 
 
 def bundled_cleanup_registration(parent: dict, existing_plugins: list) -> dict | None:
