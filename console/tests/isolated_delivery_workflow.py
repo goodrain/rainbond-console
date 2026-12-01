@@ -1075,7 +1075,9 @@ class DeliveryWorkflowTest(unittest.TestCase):
         main.RainbondCenterApp = mock.Mock()
         main.RainbondCenterAppVersion = mock.Mock()
         app.app_market_service = mock.Mock()
-        with mock.patch.dict(sys.modules, {"console.models.main": main, "console.services.app": app}):
+        with mock.patch.dict(sys.modules, {"console.models.main": main, "console.services.app": app}), \
+                mock.patch.object(DeliveryGateway, "sync_market_metadata", return_value={
+                    "name": "App", "logo": "", "desc": "", "introduction": ""}):
             result = DeliveryGateway().publish_catalog(task)
         saved = main.RainbondCenterAppVersion.objects.update_or_create.call_args.kwargs["defaults"]
         self.assertEqual(saved["template_type"], "application_template")
@@ -1161,7 +1163,9 @@ class DeliveryWorkflowTest(unittest.TestCase):
             with self.subTest(headers=headers):
                 version.manifest["ingress_http_routes"] = [{"component_key": "web", "proxy_header": copy.deepcopy(headers)}]
                 frozen = copy.deepcopy(version.manifest)
-                with mock.patch.dict(sys.modules, {"console.models.main": main, "console.services.app": app}):
+                with mock.patch.dict(sys.modules, {"console.models.main": main, "console.services.app": app}), \
+                        mock.patch.object(DeliveryGateway, "sync_market_metadata", return_value={
+                            "name": "App", "logo": "", "desc": "", "introduction": ""}):
                     result = DeliveryGateway().publish_catalog(task)
                 body = app.app_market_service.create_market_app_model_version.call_args.args[2]
                 self.assertEqual(body["template"]["ingress_http_routes"][0]["proxy_header"], expected)
@@ -1198,7 +1202,9 @@ class DeliveryWorkflowTest(unittest.TestCase):
             self.assertEqual(body["template"]["group_key"], "remote-app")
             self.assertEqual(body["template"]["apps"][0]["share_image"], "catalog.test/web:1.0.0")
         app.app_market_service.create_market_app_model_version.side_effect = validate_request
-        with mock.patch.dict(sys.modules, {"console.models.main": main, "console.services.app": app}):
+        with mock.patch.dict(sys.modules, {"console.models.main": main, "console.services.app": app}), \
+                mock.patch.object(DeliveryGateway, "sync_market_metadata", return_value={
+                    "name": "App", "logo": "", "desc": "", "introduction": ""}):
             with mock.patch.dict(os.environ, {"RELEASE_DESC": "v6.11.0-dev"}):
                 DeliveryGateway().publish_catalog(task)
                 self.assertEqual(app.app_market_service.create_market_app_model_version.call_args.args[2][
@@ -1210,6 +1216,132 @@ class DeliveryWorkflowTest(unittest.TestCase):
                     "rainbond_version"], "public-cloud")
         main.RainbondCenterApp.objects.update_or_create.assert_not_called()
         main.RainbondCenterAppVersion.objects.update_or_create.assert_not_called()
+
+    def test_market_candidate_metadata_accepts_empty_versions_and_excludes_private_fields(self):
+        import json
+        import sys
+        import types
+        from unittest import mock
+        module = types.ModuleType("console.utils.restful_client")
+        module.apiException = lambda function: function
+        response = mock.Mock(data=json.dumps({"apps": [
+            {"appKeyID": "empty", "name": "Empty", "versions": None, "publishUser": "private-user"},
+            {"appKeyID": "old", "name": "Existing", "status": "upShelves",
+             "versions": [{"appVersion": "3.1"}]}]}).encode())
+        module.get_market_client = mock.Mock()
+        module.get_market_client.return_value.get_app_temp_list.return_value = response
+        spec = importlib.util.spec_from_file_location(
+            "isolated_market_candidates", Path(__file__).parents[1] / "services/delivery_market_targets.py")
+        adapter = importlib.util.module_from_spec(spec)
+        with mock.patch.dict(sys.modules, {"console.utils.restful_client": module}):
+            spec.loader.exec_module(adapter)
+            rows = adapter.market_template_candidates(SimpleNamespace(access_key="test-placeholder", url="https://store.test",
+                                                                      domain="enterprise"))
+        self.assertEqual(rows[0], {"id": "empty", "name": "Empty", "status": "", "versions": []})
+        self.assertEqual(rows[1]["versions"], ["3.1"])
+        self.assertNotIn("publishUser", str(rows))
+        response.release_conn.assert_called_once()
+
+    def test_listing_validates_selected_template_before_creating_a_publication(self):
+        from unittest import mock
+        version = self.create_version(PAYLOAD)
+        self.gateway.validate_market_target = mock.Mock(side_effect=DeliveryError("没有权限", 403))
+        with self.assertRaises(DeliveryError):
+            self.service.listing(USER, SCOPE, version.id, {"destination": {
+                "type": "market", "market_id": "store", "mode": "existing", "app_id": "foreign"}})
+        self.assertEqual(models.DeliveryListingRequest.objects.count(), 0)
+        with self.assertRaises(DeliveryError):
+            self.service.listing(USER, SCOPE, version.id, {"destination": {
+                "type": "market", "market_id": "store", "mode": "existing"}})
+
+    def test_market_publication_reuses_explicit_target_without_creating_a_template(self):
+        import sys
+        import types
+        from unittest import mock
+        from console.services.delivery_gateway import DeliveryGateway
+        version = self.create_version(PAYLOAD)
+        task = models.DeliveryTask.objects.create(
+            template=version.template, version=version, kind="catalog_publish", actor_id=1,
+            actor_name="Publisher", request_key="explicit-market-target",
+            payload={"destination": {"type": "market", "market_id": "store", "mode": "existing", "app_id": "original"}})
+        app, store = types.ModuleType("console.services.app"), types.ModuleType("console.appstore.appstore")
+        app.app_market_service, store.app_store = mock.Mock(), mock.Mock()
+        gateway = DeliveryGateway()
+        with mock.patch.dict(sys.modules, {"console.services.app": app, "console.appstore.appstore": store,
+                                           "console.models.delivery_template": models}), \
+                mock.patch.object(gateway, "validate_market"), \
+                mock.patch.object(gateway, "validate_market_target", return_value={"id": "original", "name": "Existing"}):
+            gateway.prepare_catalog(task)
+        self.assertEqual(task.result["market_app_id"], "original")
+        self.assertEqual(task.result["market_app_name"], "Existing")
+        store.app_store.create_app.assert_not_called()
+
+    def test_market_target_validation_rejects_foreign_templates_and_existing_versions(self):
+        from unittest import mock
+        from console.services.delivery_gateway import DeliveryGateway
+        gateway = DeliveryGateway()
+        rows = [{"id": "owned", "name": "Existing", "versions": ["1.0"]}]
+        with mock.patch.object(gateway, "market_templates", return_value=rows):
+            self.assertEqual(gateway.validate_market_target("enterprise", "store", 1, "owned", "2.0")["id"], "owned")
+            with self.assertRaises(DeliveryError) as denied:
+                gateway.validate_market_target("enterprise", "store", 1, "foreign", "2.0")
+            self.assertEqual(denied.exception.status, 403)
+            with self.assertRaises(DeliveryError) as duplicate:
+                gateway.validate_market_target("enterprise", "store", 1, "owned", "1.0")
+            self.assertEqual(duplicate.exception.status, 409)
+
+    def test_explicit_new_market_template_does_not_reuse_an_earlier_target(self):
+        import sys
+        import types
+        from unittest import mock
+        from console.services.delivery_gateway import DeliveryGateway
+        version = self.create_version(PAYLOAD)
+        for key, result in [("old-target", {"market_app_id": "previous"}), ("new-target", {})]:
+            task = models.DeliveryTask.objects.create(
+                template=version.template, version=version, kind="catalog_publish", actor_id=1,
+                actor_name="Publisher", request_key=key,
+                payload={"destination": {"type": "market", "market_id": "store", "mode": "new"}}, result=result)
+        app, store = types.ModuleType("console.services.app"), types.ModuleType("console.appstore.appstore")
+        app.app_market_service, store.app_store = mock.Mock(), mock.Mock()
+        store.app_store.create_app.return_value = {"app_key_id": "created"}
+        gateway = DeliveryGateway()
+        with mock.patch.dict(sys.modules, {"console.services.app": app, "console.appstore.appstore": store,
+                                           "console.models.delivery_template": models}), \
+                mock.patch.object(gateway, "validate_market"):
+            gateway.prepare_catalog(task)
+        self.assertEqual(task.result["market_app_id"], "created")
+        store.app_store.create_app.assert_called_once()
+
+    def test_market_metadata_sync_uses_renamed_profile_and_preserves_market_settings(self):
+        import sys
+        import types
+        from unittest import mock
+        from console.services.delivery_gateway import DeliveryGateway
+        version = self.create_version({**PAYLOAD, "template_name": "Original"})
+        self.service.update_metadata(USER, SCOPE, {"template_name": "Renamed", "template_description": "Current summary",
+                                                   "logo": "/uploads/current.png", "template_details": "Current introduction"})
+        version.template.refresh_from_db()
+        task = SimpleNamespace(template=version.template, version=version, payload={})
+        store = types.ModuleType("console.appstore.appstore")
+        store.app_store = mock.Mock()
+        store.app_store.get_app.return_value = {"name": "Original", "publish_type": "private", "status": "upShelves",
+                                                "desc": "Keep summary", "features": "Keep features", "use_doc": "Keep docs"}
+        gateway = DeliveryGateway()
+        with mock.patch.dict(sys.modules, {"console.appstore.appstore": store}):
+            gateway.sync_market_metadata(task, "market", "original")
+        body = store.app_store.update_app.call_args.args[2]
+        self.assertEqual(body["name"], "Renamed")
+        self.assertEqual(body["desc"], "Keep summary")
+        self.assertEqual(body["publishType"], "private")
+        self.assertEqual(body["features"], "Keep features")
+        self.assertEqual(body["useDoc"], "Keep docs")
+        self.assertNotIn("status", body)
+        self.assertEqual(version.manifest["group_name"], "Original")
+        store.app_store.update_app.reset_mock()
+        store.app_store.get_app.return_value = {"name": "Renamed", "publish_type": ""}
+        with mock.patch.dict(sys.modules, {"console.appstore.appstore": store}):
+            gateway.sync_market_metadata(task, "market", "original")
+        store.app_store.update_app.assert_not_called()
 
     def test_market_application_metadata_is_separate_from_long_release_notes(self):
         import sys
