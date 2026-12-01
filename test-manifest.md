@@ -627,6 +627,7 @@
 | console.region.list-current-enterprise | 查询当前认证企业的数据中心 | active | regression | console.views.region.QyeryRegionView.get | console/tests/region_view_test.py::QueryRegionViewTests.test_get_uses_authenticated_users_enterprise_without_path_parameter |
 | console.region.partial-update-preserves-required-fields | 集群部分更新保留未提交字段 | active | regression | console.repositories.region_repo.RegionRepo.update_enterprise_region | console/tests/region_repo_update_test.py::RegionRepoUpdateTestCase.test_partial_update_preserves_omitted_required_connection_fields |
 | console.region.sse-protocol-disconnect | 上游协议中断后平静结束 SSE 流 | active | regression | www.apiclient.regionapi.RegionInvokeApi.sse_proxy | console/tests/regionapi_sse_proxy_test.py::RegionApiSSEProxyTests.test_sse_proxy_ends_cleanly_when_upstream_disconnects |
+| console.region.sse-proxy-buffering | SSE proxy disables buffering and forwards idle heartbeats without read-ahead | active | regression | RegionInvokeApi.sse_proxy | console/tests/regionapi_sse_proxy_test.py::RegionApiSSEProxyTests.test_sse_proxy_disables_proxy_buffering_and_preserves_heartbeats |
 | console.region.sse-read-timeout | SSE 空闲读取超时后平静结束流 | active | regression | www.apiclient.regionapi.RegionInvokeApi.sse_proxy | console/tests/regionapi_sse_proxy_test.py::RegionApiSSEProxyTests.test_sse_proxy_ends_cleanly_after_idle_read_timeout |
 | console.region.sse-utf8-streaming | SSE 分片安全解码 UTF-8 | active | regression | www.apiclient.regionapi.RegionInvokeApi.sse_proxy | console/tests/regionapi_sse_proxy_test.py::RegionApiSSEProxyTests.test_sse_proxy_decodes_utf8_characters_split_across_chunks<br>console/tests/regionapi_sse_proxy_test.py::RegionApiSSEProxyTests.test_sse_proxy_replaces_invalid_trailing_utf8_without_stopping_stream |
 | console.region.update-region-config | 依据配置项是否存在选择更新或新增数据中心配置 | active | regression | console.services.region_services.RegionService.update_region_config | console/tests/region_config_update_test.py::UpdateRegionConfigTest.test_update_when_config_exists_passes_dict_value<br>console/tests/region_config_update_test.py::UpdateRegionConfigTest.test_add_when_config_missing_passes_json_string_and_desc |
@@ -7050,6 +7051,16 @@
 - 业务入口: `www.apiclient.regionapi.RegionInvokeApi.sse_proxy`
 - 代码路径: `www/apiclient/regionapi.py`
 - 测试路径: `console/tests/regionapi_sse_proxy_test.py::RegionApiSSEProxyTests.test_sse_proxy_ends_cleanly_when_upstream_disconnects`
+
+### SSE proxy disables buffering and forwards idle heartbeats without read-ahead
+
+- Capability ID: `console.region.sse-proxy-buffering`
+- 状态: `active`
+- 测试类型: `regression`
+- 接口类型: `workflow`
+- 业务入口: `RegionInvokeApi.sse_proxy`
+- 代码路径: `www/apiclient/regionapi.py`
+- 测试路径: `console/tests/regionapi_sse_proxy_test.py::RegionApiSSEProxyTests.test_sse_proxy_disables_proxy_buffering_and_preserves_heartbeats`
 
 ### SSE 空闲读取超时后平静结束流
 
