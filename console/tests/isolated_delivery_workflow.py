@@ -1135,6 +1135,40 @@ class DeliveryWorkflowTest(unittest.TestCase):
         task.payload["target"]["team_name"] = "another-team"
         self.assertEqual(gateway.installation_manifest(task)[0]["apps"][0]["share_image"], "catalog.test/web:1.0.0")
 
+    def test_online_catalog_normalizes_ingress_headers_without_mutating_frozen_version(self):
+        import sys
+        import types
+        from unittest import mock
+        from console.services.delivery_gateway import DeliveryGateway
+        version = self.create_version(PAYLOAD)
+        task = models.DeliveryTask.objects.create(
+            template=version.template, version=version, kind="catalog_publish", actor_id=1,
+            actor_name="Publisher", request_key="online-ingress-headers",
+            payload={"destination": {"type": "market", "market_id": "store"}},
+            result={"market_app_id": "remote-app"})
+        models.DeliveryTaskItem.objects.create(
+            task=task, key="web", component=version.manifest["apps"][0], status="success",
+            result={"image_name": "catalog.test/web:1.0.0"})
+        main, app = types.ModuleType("console.models.main"), types.ModuleType("console.services.app")
+        main.RainbondCenterApp, main.RainbondCenterAppVersion = mock.Mock(), mock.Mock()
+        app.app_market_service = mock.Mock()
+        cases = [([], {}),
+                 ([{"item_key": "X-Trace", "item_value": "enabled"},
+                   {"item_key": "X-Empty", "item_value": ""},
+                   {"item_key": "", "item_value": "ignored"}], {"X-Trace": "enabled", "X-Empty": ""}),
+                 ({"X-Existing": "keep"}, {"X-Existing": "keep"})]
+        for headers, expected in cases:
+            with self.subTest(headers=headers):
+                version.manifest["ingress_http_routes"] = [{"component_key": "web", "proxy_header": copy.deepcopy(headers)}]
+                frozen = copy.deepcopy(version.manifest)
+                with mock.patch.dict(sys.modules, {"console.models.main": main, "console.services.app": app}):
+                    result = DeliveryGateway().publish_catalog(task)
+                body = app.app_market_service.create_market_app_model_version.call_args.args[2]
+                self.assertEqual(body["template"]["ingress_http_routes"][0]["proxy_header"], expected)
+                self.assertEqual(result["published_manifest"]["ingress_http_routes"][0]["proxy_header"], expected)
+                self.assertEqual(version.manifest, frozen)
+                self.assertEqual(body["template"]["apps"][0]["share_image"], "catalog.test/web:1.0.0")
+
     def test_online_catalog_version_includes_required_sdk_release_version(self):
         import os
         import sys
