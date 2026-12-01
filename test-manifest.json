@@ -12050,6 +12050,24 @@
       "status": "active"
     },
     {
+      "id": "console.region.sse-proxy-buffering",
+      "title": "SSE proxy disables buffering and forwards idle heartbeats without read-ahead",
+      "title_zh": "SSE proxy disables buffering and forwards idle heartbeats without read-ahead",
+      "interface_type": "workflow",
+      "interface": "RegionInvokeApi.sse_proxy",
+      "code_paths": [
+        "www/apiclient/regionapi.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/regionapi_sse_proxy_test.py",
+          "selector": "RegionApiSSEProxyTests.test_sse_proxy_disables_proxy_buffering_and_preserves_heartbeats"
+        }
+      ],
+      "test_type": "regression",
+      "status": "active"
+    },
+    {
       "id": "console.region.sse-read-timeout",
       "title": "End idle SSE streams cleanly after read timeout",
       "title_zh": "SSE 空闲读取超时后平静结束流",

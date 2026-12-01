@@ -11,6 +11,31 @@ class RegionApiSSEProxyTests(SimpleTestCase):
 
     @patch.object(RegionInvokeApi, "get_client")
     @patch.object(RegionInvokeApi, "get_region_info")
+    # capability_id: console.region.sse-proxy-buffering
+    def test_sse_proxy_disables_proxy_buffering_and_preserves_heartbeats(self, mock_region, mock_client):
+        api = RegionInvokeApi()
+        mock_region.return_value = Mock(url="http://region.example.com", token="region-token")
+        upstream = Mock()
+
+        def frames(_chunk_size):
+            yield b": heartbeat\n\n"
+            yield b"data: one small log\n\n"
+            raise AssertionError("the proxy read ahead of the consumer")
+
+        upstream.stream.side_effect = frames
+        mock_client.return_value.request.return_value = upstream
+        response = api.sse_proxy("rainbond", "/v2/logs")
+        self.assertEqual(response["X-Accel-Buffering"], "no")
+        self.assertIn("no-cache", response["Cache-Control"])
+        self.assertIn("no-transform", response["Cache-Control"])
+        iterator = iter(response.streaming_content)
+        self.assertEqual(next(iterator), b": heartbeat\n\n")
+        self.assertEqual(next(iterator), b"data: one small log\n\n")
+        response.close()
+        upstream.close.assert_called_once_with()
+
+    @patch.object(RegionInvokeApi, "get_client")
+    @patch.object(RegionInvokeApi, "get_region_info")
     # capability_id: console.resource-center.pod-logs
     def test_sse_proxy_passes_region_auth_headers(self, mock_get_region_info, mock_get_client):
         api = RegionInvokeApi()
