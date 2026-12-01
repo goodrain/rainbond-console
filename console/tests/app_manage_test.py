@@ -162,6 +162,107 @@ class AppManageLegacyPortTests(TestCase):
         self.assertEqual("daemonset", app_template["apps"][0]["extend_method"])
 
 
+class AppManageBulkVMBuildTests(TestCase):
+    def _service(self, **overrides):
+        values = {
+            "service_id": "vm-service",
+            "service_alias": "grvm",
+            "service_source": "vm_run",
+            "tenant_id": "tenant-id",
+            "service_region": "region-a",
+            "build_upgrade": False,
+            "language": "",
+            "arch": "amd64",
+            "image": "registry.example.com/team:vm-service",
+            "git_url": "https://images.example.com/disk.qcow2",
+            "cmd": "",
+        }
+        values.update(overrides)
+        return mock.Mock(**values)
+
+    def test_bulk_vm_url_and_upload_builds_match_single_component_payload(self):
+        tenant = mock.Mock(tenant_id="tenant-id", tenant_name="team", creater="creator")
+        user = mock.Mock(nick_name="tester")
+        manager = app_manage_module.AppManageService()
+        sources = ["https://images.example.com/disk.qcow2?revision=original", "/grdata/package_build/temp/events/upload-event"]
+
+        for source in sources:
+            for upgrade in (False, True):
+                for authenticated in (False, True):
+                    with self.subTest(source=source, upgrade=upgrade, authenticated=authenticated):
+                        service = self._service(git_url=source, build_upgrade=upgrade)
+                        service_source = mock.Mock(user_name="fixture-user",
+                                                   password="fixture-only",
+                                                   extend_info="not-a-market-template") if authenticated else None
+                        with (
+                                mock.patch.object(app_manage_module, "check_account_quota", return_value=True),
+                                mock.patch.object(app_manage_module.env_var_repo,
+                                                  "get_build_envs",
+                                                  return_value={"BUILD_MODE": "test"}),
+                                mock.patch.object(app_manage_module.service_source_repo,
+                                                  "get_service_source",
+                                                  return_value=service_source),
+                                mock.patch.object(app_manage_module.region_api,
+                                                  "get_cluster_nodes_arch",
+                                                  return_value=(200, {
+                                                      "list": ["amd64"]
+                                                  })),
+                                mock.patch.object(app_manage_module.region_api,
+                                                  "build_service",
+                                                  return_value={"bean": {
+                                                      "status": "success",
+                                                      "event_id": "event-1"
+                                                  }}) as build_service,
+                        ):
+                            code, body = manager.deploy_services_info({}, [service], tenant, user, None, region_name="region-a")
+                            single_code, _, _ = manager.deploy(tenant, service, user)
+
+                        self.assertEqual((200, 200), (code, single_code))
+                        bulk = body["build_infos"][0]
+                        single = build_service.call_args.args[3]
+                        self.assertEqual(single["image_info"], bulk["image_info"])
+                        self.assertEqual(service.image, bulk["image_info"]["image_url"])
+                        self.assertEqual(source, bulk["image_info"]["vm_image_source"])
+                        for field in ("service_id", "kind", "action", "arch", "envs"):
+                            self.assertEqual(single[field], bulk[field])
+                        self.assertNotIn("code_info", bulk)
+                        self.assertNotIn("slug_info", bulk)
+                        self.assertEqual(source, service.git_url)
+                        service.save.assert_not_called()
+                        if service_source:
+                            service_source.save.assert_not_called()
+
+    def test_mixed_bulk_vm_and_container_keep_separate_image_sources(self):
+        tenant = mock.Mock(tenant_id="tenant-id", creater="creator")
+        vm = self._service(build_upgrade=True, arch="arm64", cmd="vm-command")
+        container = self._service(service_id="container-service",
+                                  service_source="docker_run",
+                                  image="registry.example.com/team/web:1.0",
+                                  git_url="",
+                                  cmd="run-web")
+        with (
+                mock.patch.object(app_manage_module, "check_account_quota", return_value=True),
+                mock.patch.object(app_manage_module.env_var_repo, "get_build_envs", return_value={}),
+                mock.patch.object(app_manage_module.service_source_repo, "get_service_source", return_value=None),
+        ):
+            code, body = app_manage_module.AppManageService().deploy_services_info({}, [vm, container],
+                                                                                   tenant,
+                                                                                   mock.Mock(),
+                                                                                   None,
+                                                                                   region_name="region-a")
+
+        self.assertEqual(200, code)
+        self.assertEqual("build", body["operation"])
+        vm_build, container_build = body["build_infos"]
+        self.assertEqual(("build_from_vm", "upgrade", "arm64"), (vm_build["kind"], vm_build["action"], vm_build["arch"]))
+        self.assertEqual({"image_url": vm.image, "cmd": vm.cmd, "vm_image_source": vm.git_url}, vm_build["image_info"])
+        self.assertEqual(("build_from_image", "deploy", "amd64"),
+                         (container_build["kind"], container_build["action"], container_build["arch"]))
+        self.assertEqual({"image_url": container.image, "cmd": container.cmd}, container_build["image_info"])
+        vm.save.assert_not_called()
+        container.save.assert_not_called()
+
+
 class AppManageMarketBuildPreferenceTests(TestCase):
     def test_deploy_services_info_prefers_image_payload_when_template_still_has_share_slug_path(self):
         tenant = mock.Mock(creater="creator", enterprise_id="eid", tenant_id="tenant-id")
