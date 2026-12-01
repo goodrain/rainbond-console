@@ -4074,6 +4074,8 @@ class RegionInvokeApi(RegionApiBaseHttpClient):
 
         response = StreamingHttpResponse(event_stream(), content_type='text/event-stream')
         response['Content-Encoding'] = 'identity'
+        response['X-Accel-Buffering'] = 'no'
+        response['Cache-Control'] = 'no-cache, no-transform'
         return response
 
     def get_component_pod_log(

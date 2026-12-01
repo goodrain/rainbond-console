@@ -70,6 +70,16 @@ class DeliveryTemplatesView(DeliveryAPI):
         return self.reply(self.delivery.version_data(version), 201)
 
 
+class DeliveryMarketTemplatesView(DeliveryAPI):
+    def get(self, request: Request, team_name: str, app_id: str) -> Response:
+        scope = self.scope(request, team_name, app_id, write=True)
+        market_id = request.GET.get("market_id")
+        if not market_id:
+            raise DeliveryError("请选择在线商店")
+        return self.reply({"items": self.delivery.gateway.market_templates(
+            scope["enterprise_id"], market_id, self.user.user_id)})
+
+
 class DeliveryVMPreparationView(DeliveryAPI):
     def preparation(self) -> Any:
         from console.services.vm_delivery_preparation import VMDeliveryPreparation

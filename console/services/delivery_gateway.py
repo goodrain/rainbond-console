@@ -108,6 +108,18 @@ class DeliveryGateway:
         from console.services.app_import_and_export_service import MyEncoder
         return json.loads(json.dumps(source, cls=MyEncoder)), app.group_name
 
+    def prepare_template(self, scope, manifest):
+        plugin = manifest.get("platform_plugin") or {}
+        if plugin.get("plugin_id") not in ("rainbond-enterprise-base", "rainbond-enterprise-base-AMD64",
+                                           "rainbond-enterprise-base-ARM64"):
+            return manifest
+        from www.models.main import Tenants
+        from console.services.share_services import share_service
+        from console.services.cleanup_publish_template import discover_cleanup_template
+        tenant = Tenants.objects.get(tenant_name=scope["team_name"], enterprise_id=scope["enterprise_id"])
+        return discover_cleanup_template(manifest, tenant, scope["region_name"],
+                                         share_service.get_team_service_deploy_version, self.region_api())
+
     def dispatch(self, task, item):
         from console.appstore.appstore import app_store
         from console.services.share_services import share_service
@@ -412,6 +424,50 @@ class DeliveryGateway:
             raise DeliveryError("该应用市场没有发布权限，请使用具有写入权限的市场授权", 403)
         return market
 
+    def market_templates(self, enterprise_id, market_id, actor_id):
+        from console.services.delivery_market_targets import market_template_candidates
+        market = self.validate_market(enterprise_id, market_id, actor_id)
+        return market_template_candidates(market)
+
+    def validate_market_target(self, enterprise_id, market_id, actor_id, app_id, version):
+        target = next((row for row in self.market_templates(enterprise_id, market_id, actor_id)
+                       if row["id"] == app_id), None)
+        if target is None:
+            raise DeliveryError("所选商店模板不存在或当前账号没有发布权限", 403)
+        if version in target["versions"]:
+            raise DeliveryError("所选商店模板已存在此版本，请使用新的版本号", 409)
+        return target
+
+    @staticmethod
+    def market_metadata(task):
+        metadata = task.payload.get("metadata") or {
+            "name": task.template.name, "logo": task.template.logo,
+            "description": task.template.description, "details": task.template.details
+        }
+        return {"name": metadata["name"], "logo": metadata.get("logo", ""),
+                "desc": metadata.get("description", ""), "introduction": metadata.get("details", "")}
+
+    def sync_market_metadata(self, task, market, app_id):
+        from console.appstore.appstore import app_store
+        current = app_store.get_app(market, app_id)
+        current = current.to_dict() if hasattr(current, "to_dict") else current
+        metadata = self.market_metadata(task)
+        if current.get("name") == metadata["name"]:
+            return metadata
+        # Renaming must not replace independently managed store descriptions or visibility.
+        body = {"name": metadata["name"], "logo": current.get("logo", ""),
+                "desc": current.get("desc", ""), "introduction": current.get("introduction", "")}
+        for source, target in (("publish_type", "publishType"), ("functional", "functional"), ("features", "features"),
+                               ("effect", "effect"), ("quote", "quote"), ("install_doc", "installDoc"),
+                               ("use_doc", "useDoc"), ("app_level", "appLevel")):
+            if source in current:
+                body[target] = current[source]
+        # Old empty values follow the market's private permission path, but the update API requires an explicit enum.
+        if not body.get("publishType"):
+            body["publishType"] = "private"
+        app_store.update_app(market, app_id, body)
+        return metadata
+
     def prepare_catalog(self, task):
         from console.appstore.appstore import app_store
         from console.models.delivery_template import DeliveryTask
@@ -419,23 +475,27 @@ class DeliveryGateway:
         if destination["type"] == "local":
             return
         market = self.validate_market(task.template.enterprise_id, destination["market_id"], task.actor_id)
+        selected = destination.get("app_id")
         if task.result.get("market_app_id"):
+            if selected and selected != task.result["market_app_id"]:
+                raise DeliveryError("发布目标已变化，请重新提交发布任务", 409)
             return
+        if selected:
+            target = self.validate_market_target(task.template.enterprise_id, destination["market_id"],
+                                                 task.actor_id, selected, task.version.version)
+            task.result.update(market_app_id=target["id"], market_app_name=target["name"])
+            return
+        if destination.get("mode") == "existing":
+            raise DeliveryError("请选择已有商店模板")
         remote_id = None
-        for previous in DeliveryTask.objects.filter(template=task.template, kind="catalog_publish").exclude(id=task.id):
-            if previous.payload.get("destination") == destination and previous.result.get("market_app_id"):
-                remote_id = previous.result["market_app_id"]
-                break
+        if destination.get("mode") != "new":
+            for previous in DeliveryTask.objects.filter(template=task.template, kind="catalog_publish").exclude(id=task.id):
+                if previous.payload.get("destination") == destination and previous.result.get("market_app_id"):
+                    remote_id = previous.result["market_app_id"]
+                    break
         if not remote_id:
             remote = app_store.create_app(
-                market, {
-                    "name": task.version.manifest["group_name"],
-                    "desc": task.version.manifest.get("annotations", {}).get("describe", ""),
-                    "introduction": task.version.manifest.get("annotations", {}).get("details", ""),
-                    "logo": task.version.manifest.get("annotations", {}).get("logo", ""),
-                    "publish_type": "private",
-                    "tags": []
-                })
+                market, {**self.market_metadata(task), "publish_type": "private", "tags": []})
             data = remote.to_dict() if hasattr(remote, "to_dict") else remote
             remote_id = data.get("app_key_id") or data.get("app_id") if isinstance(data, dict) else None
             if not remote_id:
@@ -499,6 +559,10 @@ class DeliveryGateway:
                                                                destination["market_id"],
                                                                user_id=str(task.actor_id),
                                                                raise_exception=True)
+            metadata = self.sync_market_metadata(task, market, remote_id)
+            manifest["group_name"] = metadata["name"]
+            manifest.setdefault("annotations", {}).update(
+                logo=metadata["logo"], describe=metadata["desc"], details=metadata["introduction"])
             app_market_service.create_market_app_model_version(
                 market, remote_id, {
                     "version": task.version.version,
@@ -542,7 +606,8 @@ class DeliveryGateway:
                                                                   "template_version": manifest.get("template_version", "v2"),
                                                                   "arch": manifest.get("arch", "amd64")
                                                               })
-        return {**task.result, "catalog_id": task.template_id.hex, "destination": destination, "published_manifest": manifest}
+        return {**task.result, "catalog_id": task.template_id.hex, "destination": destination, "published_manifest": manifest,
+                **({"market_app_name": metadata["name"]} if destination["type"] == "market" else {})}
 
     @staticmethod
     def apply_artifact_result(component, result):
