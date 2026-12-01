@@ -9,6 +9,39 @@ from console.services.cleanup_inventory import (template_resource, verify_source
 
 
 class CleanupInventoryProjectionTests(unittest.TestCase):
+    def test_platform_plugin_non_workloads_do_not_invalidate_template_images(self):
+        for api, kind in (("rainbond.io/v1alpha1", "RBDPlugin"),
+                          ("aquasecurity.github.io/v1alpha1", "ClusterComplianceReport"),
+                          ("admissionregistration.k8s.io/v1", "MutatingWebhookConfiguration")):
+            row = {"ID": 1, "app_template": json.dumps({
+                "apps": [{"image": "goodrain.me/retained:v1"}],
+                "k8s_resources": [{"content": "apiVersion: {}\nkind: {}\nspec: {{}}\n".format(api, kind)}]})}
+            with self.subTest(kind=kind):
+                result = template_resource(row, "r", False)
+                self.assertTrue(result["observed"])
+                self.assertEqual(result["images"], ["goodrain.me/retained:v1"])
+
+    def test_vm_snapshot_disk_layout_preserves_container_disk_reference(self):
+        from console.services.cleanup_inventory import snapshot_reference_resource
+        component = {"service_base": {"service_id": "vm", "image": "goodrain.me/root:v1"},
+                     "component_k8s_attributes": [
+                         {"name": "vm_asset_id", "attribute_value": "42"},
+                         {"name": "vm_boot_source_format", "attribute_value": "qcow2"},
+                         {"name": "vm_os_name", "attribute_value": "linux"},
+                         {"name": "vm_disk_layout", "attribute_value": json.dumps([
+                             {"disk_key": "disk", "source_kind": "volume"},
+                             {"disk_key": "tools", "source_kind": "container_disk", "image": "goodrain.me/tools:keep"}])}]}
+        row = {"ID": 4, "snapshot": json.dumps({"components": [component]})}
+        result = snapshot_reference_resource(row, "r")
+        self.assertTrue(result["observed"])
+        self.assertEqual(result["images"], ["goodrain.me/root:v1", "goodrain.me/tools:keep"])
+        for layout in ([{"source_kind": "container_disk"}], [{"source_kind": "installer"}],
+                       [{"source_kind": "unknown"}], {"disks": []}):
+            component["component_k8s_attributes"][-1]["attribute_value"] = json.dumps(layout)
+            row["snapshot"] = json.dumps({"components": [component]})
+            with self.subTest(layout=layout):
+                self.assertFalse(snapshot_reference_resource(row, "r")["observed"])
+
     def test_reference_inventory_is_complete_only_without_failures(self):
         self.assertTrue(reference_inventory_complete([]))
         self.assertFalse(reference_inventory_complete(["component-unavailable"]))

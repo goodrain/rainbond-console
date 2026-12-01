@@ -164,7 +164,8 @@ def _embedded_workload_images(resources):
         "RoleBinding", "ClusterRole", "ClusterRoleBinding", "NetworkPolicy",
         "ResourceQuota", "LimitRange", "PodDisruptionBudget",
         "HorizontalPodAutoscaler", "CustomResourceDefinition", "Endpoints",
-        "PriorityClass"
+        "PriorityClass", "MutatingWebhookConfiguration", "ValidatingWebhookConfiguration",
+        "ClusterComplianceReport"
     }
     complete = True
     for resource in resources:
@@ -338,7 +339,8 @@ def deployment_resource(row, region):
 # remain incomplete until their image semantics are explicitly understood.
 SNAPSHOT_NON_IMAGE_ATTRIBUTES = frozenset((
     "affinity", "args", "cmd", "workingDir", "hostNetwork", "labels", "nodeSelector", "podSecurityContext",
-    "serviceAccountName", "tolerations", "volumeMounts", "volumes"
+    "serviceAccountName", "tolerations", "volumeMounts", "volumes",
+    "vm_asset_id", "vm_boot_source_format", "vm_boot_mode", "vm_os_name"
 ))
 IMAGE_OPTIONAL_SOURCES = frozenset(("package_build", "source_code", "third_party"))
 COMPONENT_IMAGE_OPTIONAL_SOURCES = frozenset(("kubeblocks", "source_code", "package_build", "third_party"))
@@ -352,6 +354,31 @@ def version_inventory_missing_before_creation(component, status):
     """A missing Region component is normal before creation, not lost history."""
     return (status == 404 and component.get("create_status") in ("checking", "checked")
             and not component.get("deploy_version"))
+
+
+def _snapshot_vm_disk_images(value):
+    """Read the same disk image field used by VM layout normalization."""
+    try:
+        layout = json.loads(value) if isinstance(value, str) else value
+    except (ValueError, TypeError):
+        return set(), False
+    if not isinstance(layout, list):
+        return set(), False
+    images = set()
+    for disk in layout:
+        if not isinstance(disk, dict):
+            return images, False
+        source = str(disk.get("source_kind") or "").strip().lower()
+        if source not in ("", "volume", "installer", "container_disk"):
+            return images, False
+        value = disk.get("image")
+        if value in (None, "") and source not in ("container_disk", "installer"):
+            continue
+        image = _image(value)
+        if not image:
+            return images, False
+        images.add(image)
+    return images, True
 
 
 def snapshot_reference_resource(row, region):
@@ -409,11 +436,20 @@ def snapshot_reference_resource(row, region):
             attributes = component.get("component_k8s_attributes")
             if attributes is None:
                 attributes = []
-            if not isinstance(attributes, list) or any(
-                    not isinstance(attribute, dict)
-                    or not isinstance(attribute.get("name"), str)
-                    or attribute["name"] not in SNAPSHOT_NON_IMAGE_ATTRIBUTES for attribute in attributes):
+            if not isinstance(attributes, list):
                 issues.add("snapshot_k8s_override_unknown")
+                continue
+            for attribute in attributes:
+                if not isinstance(attribute, dict):
+                    issues.add("snapshot_k8s_override_unknown")
+                elif attribute.get("name") == "vm_disk_layout":
+                    disk_images, complete = _snapshot_vm_disk_images(attribute.get("attribute_value"))
+                    images.update(disk_images)
+                    if not complete:
+                        issues.add("snapshot_k8s_override_unknown")
+                elif (not isinstance(attribute.get("name"), str)
+                      or attribute["name"] not in SNAPSHOT_NON_IMAGE_ATTRIBUTES):
+                    issues.add("snapshot_k8s_override_unknown")
     except (ValueError, TypeError):
         issues.add("snapshot_invalid_structure")
     result["images"] = sorted(images)
