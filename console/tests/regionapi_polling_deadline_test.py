@@ -159,7 +159,8 @@ class KubeBlocksPollingFlowTests(PollingDeadlineTestCase):
             with self.subTest(polling=value), mock.patch.object(
                     self.client, "_get", return_value=({"status": 200}, {"bean": bean})) as request, mock.patch.object(
                     kb_module.kubeblocks_service, "get_cluster_detail",
-                    wraps=kb_module.kubeblocks_service.get_cluster_detail) as detail:
+                    wraps=kb_module.kubeblocks_service.get_cluster_detail) as detail, mock.patch(
+                        "console.services.kubeblocks_restore.reconcile_target", return_value=None):
                 view = KubeBlocksClusterDetailView()
                 view.service = self.service
                 view.response_region = "region-a"
