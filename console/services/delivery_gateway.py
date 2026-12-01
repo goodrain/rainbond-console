@@ -486,6 +486,13 @@ class DeliveryGateway:
         for plugin in manifest.get("plugins", []):
             self.apply_artifact_result(plugin, results["plugin:" + plugin["plugin_id"]])
         if destination["type"] == "market":
+            # Console stores editable headers as rows; the market RAM schema expects a map.
+            for route in manifest.get("ingress_http_routes") or []:
+                headers = route.get("proxy_header")
+                if isinstance(headers, list):
+                    route["proxy_header"] = {
+                        item["item_key"]: item.get("item_value", "") for item in headers if item.get("item_key")
+                    }
             remote_id = task.result["market_app_id"]
             manifest["group_key"] = remote_id
             market = app_market_service.get_app_market_by_name(task.template.enterprise_id,
