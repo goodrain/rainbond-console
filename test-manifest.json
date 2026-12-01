@@ -6948,6 +6948,42 @@
       "status": "active"
     },
     {
+      "id": "console.enterprise-teams.region-resource-quotas",
+      "title": "Isolate team quotas and usage by cluster",
+      "title_zh": "Isolate team quotas and usage by cluster",
+      "interface_type": "service_method",
+      "interface": "console.services.team_services.TeamService.jg_teams",
+      "code_paths": [
+        "console/services/team_services.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/enterprise_teams_query_scope_test.py",
+          "selector": "EnterpriseTeamsQueryScopeTest.test_jg_teams_uses_region_config_order_and_skips_orphan_relations"
+        }
+      ],
+      "test_type": "regression",
+      "status": "active"
+    },
+    {
+      "id": "console.enterprise-teams.unavailable-region-response",
+      "title": "Tolerate missing cluster resource responses",
+      "title_zh": "集群资源无响应时保留团队列表",
+      "interface_type": "service_method",
+      "interface": "console.services.team_services.TeamService.get_region_tenant",
+      "code_paths": [
+        "console/services/team_services.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/enterprise_teams_query_scope_test.py",
+          "selector": "EnterpriseTeamsQueryScopeTest.test_missing_region_response_does_not_break_the_team_list"
+        }
+      ],
+      "test_type": "regression",
+      "status": "active"
+    },
+    {
       "id": "console.enterprise.bind-market-token-decode",
       "title": "Decode the cloud-market bind token payload",
       "title_zh": "解码云市绑定企业的认证信息",

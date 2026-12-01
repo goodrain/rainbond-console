@@ -360,6 +360,8 @@
 | console.enterprise-config.custom-fields-disabled-bool | get_custom_fields 包含被禁用的布尔字段 | active | regression | console.services.config_service.EnterpriseConfigService.get_custom_fields | console/tests/config_service_test.py::EnterpriseConfigServiceTests.test_get_custom_fields_includes_disabled_bool_fields |
 | console.enterprise-config.user-context | 解析企业配置服务用户上下文 | active | regression | console.services.config_service.EnterpriseConfigService.__init__ | console/tests/config_service_test.py::EnterpriseConfigServiceTests.test_enterprise_config_service_defaults_user_id_to_none<br>console/tests/config_service_test.py::EnterpriseConfigServiceTests.test_enterprise_config_service_keeps_explicit_user_id |
 | console.enterprise-init.empty-region | 集群初始化前返回空默认区域 | active | regression | console.views.team.InitDefaultInfoView.post | console/tests/team_init_default_view_test.py::InitDefaultInfoViewTestCase.test_post_returns_null_default_region_when_enterprise_has_no_regions |
+| console.enterprise-teams.region-resource-quotas | Isolate team quotas and usage by cluster | active | regression | console.services.team_services.TeamService.jg_teams | console/tests/enterprise_teams_query_scope_test.py::EnterpriseTeamsQueryScopeTest.test_jg_teams_uses_region_config_order_and_skips_orphan_relations |
+| console.enterprise-teams.unavailable-region-response | 集群资源无响应时保留团队列表 | active | regression | console.services.team_services.TeamService.get_region_tenant | console/tests/enterprise_teams_query_scope_test.py::EnterpriseTeamsQueryScopeTest.test_missing_region_response_does_not_break_the_team_list |
 | console.enterprise.bind-market-token-decode | 解码云市绑定企业的认证信息 | active | regression | console.views.enterprise_active.BindMarketEnterpriseOptimizAccessTokenView.post | console/tests/bind_market_token_decode_test.py::BindMarketTokenDecodeTest.test_market_info_is_base64_decoded |
 | console.enterprise.component-health-upgrade-compatibility | Platform component replica health and completion across region upgrades | active | regression | console.services.enterprise_services.EnterpriseServices.get_rbdcomponents | console/tests/enterprise_component_health_test.py::EnterpriseComponentHealthTest |
 | console.enterprise.region-component-list | 查看集群控制面组件列表 | active | regression | console.services.mcp_query_service.call_tool[rainbond_query_region_rbd_components] | console/tests/mcp_query_service_test.py::MCPQueryServiceToolVisibilityTests.test_query_region_rbd_components_returns_components_for_enterprise_admin |
@@ -4381,6 +4383,26 @@
 - 业务入口: `console.views.team.InitDefaultInfoView.post`
 - 代码路径: `console/views/team.py`
 - 测试路径: `console/tests/team_init_default_view_test.py::InitDefaultInfoViewTestCase.test_post_returns_null_default_region_when_enterprise_has_no_regions`
+
+### Isolate team quotas and usage by cluster
+
+- Capability ID: `console.enterprise-teams.region-resource-quotas`
+- 状态: `active`
+- 测试类型: `regression`
+- 接口类型: `service_method`
+- 业务入口: `console.services.team_services.TeamService.jg_teams`
+- 代码路径: `console/services/team_services.py`
+- 测试路径: `console/tests/enterprise_teams_query_scope_test.py::EnterpriseTeamsQueryScopeTest.test_jg_teams_uses_region_config_order_and_skips_orphan_relations`
+
+### 集群资源无响应时保留团队列表
+
+- Capability ID: `console.enterprise-teams.unavailable-region-response`
+- 状态: `active`
+- 测试类型: `regression`
+- 接口类型: `service_method`
+- 业务入口: `console.services.team_services.TeamService.get_region_tenant`
+- 代码路径: `console/services/team_services.py`
+- 测试路径: `console/tests/enterprise_teams_query_scope_test.py::EnterpriseTeamsQueryScopeTest.test_missing_region_response_does_not_break_the_team_list`
 
 ### 解码云市绑定企业的认证信息
 

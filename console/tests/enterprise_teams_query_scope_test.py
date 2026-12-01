@@ -40,6 +40,11 @@ class EnterpriseTeamsQueryScopeTest(TestCase):
             Obj(ID=12, tenant_id="team-2", tenant_name="team-two", tenant_alias="Team Two", namespace="ns-two", creater=2),
         ]
 
+    # capability_id: console.enterprise-teams.unavailable-region-response
+    def test_missing_region_response_does_not_break_the_team_list(self):
+        with mock.patch.object(team_module.region_api, "list_tenants", return_value=({"status": 503}, None)):
+            self.assertEqual(self.service.get_region_tenant("enterprise-1", "region-a", ["team-1"]), [])
+
     def test_jg_teams_scopes_expensive_queries_to_paginated_teams(self):
         permission_queryset = mock.MagicMock()
         permission_values = mock.MagicMock()
@@ -56,8 +61,8 @@ class EnterpriseTeamsQueryScopeTest(TestCase):
 
         component_queryset = mock.MagicMock()
         component_queryset.__iter__.return_value = iter([
-            Obj(tenant_id="team-1", service_id="service-1"),
-            Obj(tenant_id="team-2", service_id="service-2"),
+            Obj(tenant_id="team-1", service_id="service-1", service_region="region-a"),
+            Obj(tenant_id="team-2", service_id="service-2", service_region="region-a"),
         ])
         component_queryset.values_list.return_value = [
             ("service-1", "team-1"),
@@ -133,6 +138,7 @@ class EnterpriseTeamsQueryScopeTest(TestCase):
         volume_mock.assert_not_called()
         tenant_region_mock.assert_not_called()
 
+    # capability_id: console.enterprise-teams.region-resource-quotas
     def test_jg_teams_uses_region_config_order_and_skips_orphan_relations(self):
         permission_queryset = mock.MagicMock()
         permission_values = mock.MagicMock()
@@ -142,7 +148,14 @@ class EnterpriseTeamsQueryScopeTest(TestCase):
         permission_manager.filter.return_value = permission_queryset
 
         component_manager = mock.MagicMock()
-        component_manager.filter.return_value = []
+        component_manager.filter.return_value = [
+            Obj(tenant_id="team-1", service_id="service-a", service_region="region-a"),
+            Obj(tenant_id="team-1", service_id="service-b", service_region="region-b"),
+        ]
+        volumes = [
+            Obj(service_id="service-a", volume_type="share-file", volume_capacity=20),
+            Obj(service_id="service-b", volume_type="local", volume_capacity=30),
+        ]
 
         tenant_region_queryset = mock.MagicMock()
         tenant_region_queryset.values.return_value = [
@@ -157,32 +170,63 @@ class EnterpriseTeamsQueryScopeTest(TestCase):
         region_b = Obj(region_name="region-b", region_alias="Region B", region_id="region-id-b")
 
         def region_resources(_eid, region_name, _tenant_ids):
-            return [{
+            resources = [{
                 "UUID": "team-1",
                 "memory_limit": 100 if region_name == "region-a" else 200,
+                "cpu_limit": 1000 if region_name == "region-a" else 2000,
+                "LimitMemory": 153600 if region_name == "region-a" else 4096,
+                "LimitCPU": 100000 if region_name == "region-a" else 2000,
+                "LimitStorage": 1200 if region_name == "region-a" else 50,
+                "running_applications": 1 if region_name == "region-a" else 2,
             }]
+            if region_name == "region-a":
+                # Region responses must not inject resources for teams not bound to that region.
+                resources.append({"UUID": "team-2", "LimitCPU": 999999})
+            return resources
 
         with ExitStack() as stack:
             stack.enter_context(mock.patch.object(team_module.PermRelTenant, "objects", permission_manager))
             stack.enter_context(mock.patch.object(team_module.TenantServiceInfo, "objects", component_manager))
             stack.enter_context(mock.patch.object(team_module.TenantRegionInfo, "objects", tenant_region_manager))
             stack.enter_context(mock.patch.object(team_module.user_repo, "get_by_user_ids", return_value=[]))
-            stack.enter_context(mock.patch.object(team_module.volume_repo, "get_services_volumes", return_value=[]))
+            stack.enter_context(mock.patch.object(team_module.volume_repo, "get_services_volumes", return_value=volumes))
             stack.enter_context(
                 mock.patch.object(team_module.region_repo, "get_region_by_region_names", return_value=[region_a, region_b]))
             resources_mock = stack.enter_context(
                 mock.patch.object(self.service, "get_region_tenant", side_effect=region_resources))
             stack.enter_context(mock.patch.object(team_module.os, "getenv", return_value=None))
 
-            result = list(self.service.jg_teams("enterprise-1", [self.teams[0]]))
+            result = list(self.service.jg_teams("enterprise-1", self.teams))
+            resource_calls = resources_mock.call_args_list[:]
+            resources_mock.side_effect = lambda *_args: []
+            unavailable = list(self.service.jg_teams("enterprise-1", self.teams))
 
         self.assertEqual(result[0]["region"], "region-a")
-        self.assertEqual(result[0]["region_list"], [
-            {"region_name": "region-a", "region_alias": "Region A", "region_id": "region-id-a"},
-            {"region_name": "region-b", "region_alias": "Region B", "region_id": "region-id-b"},
-        ])
-        self.assertEqual(result[0]["memory_request"], 200)
-        self.assertEqual(resources_mock.call_args_list, [
+        self.assertEqual([region["region_name"] for region in result[0]["region_list"]], ["region-a", "region-b"])
+        production, testing = result[0]["region_list"]
+        self.assertEqual(production["region_id"], "region-id-a")
+        self.assertEqual(production["set_limit_cpu"], 100000)
+        self.assertEqual(production["set_limit_memory"], 153600)
+        self.assertEqual(production["set_limit_storage"], 1200)
+        self.assertEqual(production["storage_request"], 20)
+        self.assertEqual(production["memory_request"], 100)
+        self.assertTrue(production["resource_available"])
+        self.assertEqual(testing["set_limit_cpu"], 2000)
+        self.assertEqual(testing["set_limit_memory"], 4096)
+        self.assertEqual(testing["set_limit_storage"], 50)
+        self.assertEqual(testing["storage_request"], 30)
+        self.assertEqual(testing["cpu_request"], 2000)
+        self.assertEqual(result[0]["set_limit_cpu"], production["set_limit_cpu"])
+        self.assertEqual(result[0]["memory_request"], 300)
+        self.assertEqual(result[0]["cpu_request"], 3000)
+        self.assertEqual(result[0]["storage_request"], 50)
+        self.assertEqual(result[0]["running_apps"], 3)
+        self.assertEqual(resource_calls, [
             mock.call("enterprise-1", "region-a", ["team-1"]),
             mock.call("enterprise-1", "region-b", ["team-1"]),
         ])
+        self.assertEqual(result[1]["region_list"], [])
+        self.assertEqual(result[1]["set_limit_cpu"], 0)
+        for region in unavailable[0]["region_list"]:
+            self.assertFalse(region["resource_available"])
+            self.assertNotIn("set_limit_cpu", region)
