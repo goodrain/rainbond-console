@@ -939,7 +939,8 @@ class KubeBlocksService(object):
         except Exception as e:
             logger.exception(f"清理失败资源时出错: {str(e)}")
 
-    def restore_component_from_backup(self, tenant, user, region_name, old_service, backup_name):
+    def restore_component_from_backup(self, tenant: Tenants, user: Any, region_name: str,
+                                      old_service: TenantServiceInfo, backup_name: str) -> Tuple[int, dict]:
         from console.services.kubeblocks_restore import restore
         return restore(self, tenant, user, region_name, old_service, backup_name)
 
