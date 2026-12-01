@@ -452,16 +452,19 @@ class TeamService(object):
                 user_id_dict[tenant_id] = relation["user_number"]
 
         storage_dict: Dict[str, int] = {}
+        region_storage_dict: Dict[Tuple[str, str], int] = {}
         if not os.getenv("USE_SAAS"):
             components = TenantServiceInfo.objects.filter(tenant_id__in=tenant_ids)
-            service_tenants = {component.service_id: component.tenant_id for component in components}
+            service_tenants = {component.service_id: (component.tenant_id, component.service_region) for component in components}
             volumes = volume_repo.get_services_volumes(list(service_tenants.keys()))
             for volume in volumes:
-                tenant_id = service_tenants.get(volume.service_id)
-                if not tenant_id or volume.volume_type == "config-file":
+                team_region = service_tenants.get(volume.service_id)
+                if not team_region or volume.volume_type == "config-file":
                     continue
+                tenant_id, _ = team_region
                 capacity = 10 if volume.volume_capacity == 0 else volume.volume_capacity
                 storage_dict[tenant_id] = storage_dict.get(tenant_id, 0) + capacity
+                region_storage_dict[team_region] = region_storage_dict.get(team_region, 0) + capacity
 
         team_region_names: Dict[str, List[str]] = {tenant_id: [] for tenant_id in tenant_ids}
         requested_region_names: List[str] = []
@@ -490,6 +493,9 @@ class TeamService(object):
                         "region_name": region.region_name,
                         "region_alias": region.region_alias,
                         "region_id": region.region_id,
+                        "resource_available": False,
+                        "storage_request": region_storage_dict.get((team.tenant_id, region_name), 0)
+                        if not os.getenv("USE_SAAS") else None,
                     })
             tenant = team.to_dict()
             # 获取团队的集群信息
@@ -513,30 +519,38 @@ class TeamService(object):
                 tenant["storage_request"] = storage_dict.get(team.tenant_id, 0)
             tenants[team.tenant_id] = tenant
         if region_names:
-            region_tenants: List[Any] = list()
             for region_name in region_names:
                 region_tenant_ids = [
                     tenant_id for tenant_id in tenant_ids if region_name in team_region_names.get(tenant_id, [])
                 ]
-                region_tenants += self.get_region_tenant(eid, region_name, region_tenant_ids)
-            for region_tenant in region_tenants:
-                tenant_id = region_tenant.get("UUID")
-                tenant = tenants.get(tenant_id)
-                if not tenant:
-                    continue
-                tenant["set_limit_memory"] = region_tenant.get("LimitMemory", 0)
-                tenant["set_limit_cpu"] = region_tenant.get("LimitCPU", 0)
-                tenant["set_limit_storage"] = region_tenant.get("LimitStorage", 0)
-                tenant["running_apps"] += region_tenant.get("running_applications", 0)
-                tenant["memory_request"] = region_tenant.get("memory_limit", 0)
-                tenant["cpu_request"] = region_tenant.get("cpu_limit", 0)
+                for region_tenant in self.get_region_tenant(eid, region_name, region_tenant_ids):
+                    tenant_id = region_tenant.get("UUID")
+                    tenant = tenants.get(tenant_id)
+                    if not tenant or tenant_id not in region_tenant_ids:
+                        continue
+                    region_resource = next(region for region in tenant["region_list"]
+                                           if region["region_name"] == region_name)
+                    region_resource.update({
+                        "resource_available": True,
+                        "set_limit_memory": region_tenant.get("LimitMemory", 0),
+                        "set_limit_cpu": region_tenant.get("LimitCPU", 0),
+                        "set_limit_storage": region_tenant.get("LimitStorage", 0),
+                        "memory_request": region_tenant.get("memory_limit", 0),
+                        "cpu_request": region_tenant.get("cpu_limit", 0),
+                    })
+                    # Keep legacy quota fields aligned with the default region.
+                    if region_name == tenant["region"]:
+                        for field in ("set_limit_memory", "set_limit_cpu", "set_limit_storage"):
+                            tenant[field] = region_resource[field]
+                    tenant["running_apps"] += region_tenant.get("running_applications", 0)
+                    tenant["memory_request"] += region_resource["memory_request"]
+                    tenant["cpu_request"] += region_resource["cpu_request"]
         return tenants.values()
 
     def get_region_tenant(self, eid: str, region_id: str, tenant_ids: Any) -> Any:
         res, body = region_api.list_tenants(eid, region_id, json.dumps(tenant_ids))
-        # NOTE: list_tenants returns Optional[dict]; body assumed non-None on success.
-        if body.get("list"):  # type: ignore[union-attr]
-            tenants = body.get("list")  # type: ignore[union-attr]
+        if body and body.get("list"):
+            tenants = body.get("list")
             if tenants:
                 return tenants
         return []
