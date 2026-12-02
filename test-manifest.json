@@ -15607,6 +15607,24 @@
       "status": "active"
     },
     {
+      "id": "console.vm.bulk-build-source",
+      "title": "Preserve VM source in bulk builds",
+      "title_zh": "批量虚拟机构建保留镜像源",
+      "interface_type": "service_method",
+      "interface": "console.services.app_actions.app_manage.AppManageService.deploy_services_info",
+      "code_paths": [
+        "console/services/app_actions/app_manage.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/app_manage_test.py",
+          "selector": "AppManageBulkVMBuildTests"
+        }
+      ],
+      "test_type": "regression",
+      "status": "active"
+    },
+    {
       "id": "console.vm.disk-expansion-runtime-projection",
       "title": "Preserve observed PVC expansion fields in VM disk layout",
       "title_zh": "在虚拟机磁盘布局中保留 PVC 扩容观察字段",

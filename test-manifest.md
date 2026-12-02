@@ -806,6 +806,7 @@
 | console.vm-template.login-initialization-isolation | 公开模板剥离初始化凭据并保留私有恢复 | active | regression | Public template export/import versus private VM restore and Region sync | console/tests/vm_example_password_login_test.py::VMExamplePasswordLoginTests.test_public_share_and_legacy_template_import_remove_all_login_initialization<br>console/tests/vm_example_password_login_test.py::VMExamplePasswordLoginTests.test_internal_region_sync_preserves_owned_password_initialization<br>console/tests/vm_example_password_login_test.py::VMExamplePasswordLoginTests.test_template_upgrade_ignores_old_ssh_pair_without_replacing_owner_pair<br>console/tests/vm_example_password_login_test.py::VMExamplePasswordLoginTests.test_transfer_helper_drops_partial_pairs_and_empty_legacy_fields_without_mutation<br>console/tests/vm_example_password_login_test.py::VMExamplePasswordLoginTests.test_owner_generic_api_still_reads_ssh_username_and_public_key<br>console/tests/vm_example_password_login_test.py::VMExamplePasswordLoginTests.test_private_group_backup_keeps_hash_for_vm_restore |
 | console.vm-template.private-rollback-initialization | 同虚拟机私有快照回退保留 SSH 初始化 | active | regression | Private snapshot reconstruction and failed-upgrade Region rollback | console/tests/vm_example_password_login_test.py::VMExamplePasswordLoginTests.test_private_snapshot_and_failed_upgrade_rollback_keep_owner_ssh_pair |
 | console.vm-vnc.scoped-proxy | Authorize same-origin component-scoped VNC HTTP and binary WebSocket access | active | regression | ComponentVNCView and AppVMProfileView | console/tests/vm_vnc_proxy_test.py::VMVNCProxyTests<br>console/tests/vm_detail_view_test.py::ScopedVNCDetailContractTests |
+| console.vm.bulk-build-source | 批量虚拟机构建保留镜像源 | active | regression | console.services.app_actions.app_manage.AppManageService.deploy_services_info | console/tests/app_manage_test.py::AppManageBulkVMBuildTests |
 | console.vm.disk-expansion-runtime-projection | 在虚拟机磁盘布局中保留 PVC 扩容观察字段 | active | regression | console.services.virtual_machine.VirtualMachineService._build_vm_volume_disk_items | console/tests/vm_disk_expansion_projection_test.py::VMDiskExpansionProjectionTests |
 | console.volume.exact-integer-mode | Volume mode preserves exact integer policy | active | regression | console.views.app_config.app_volume.ensure_volume_mode | console/tests/quality_gate_regression_test.py::ExactVolumeModeTests |
 | console.webhook.custom-deploy-missing-component | 自定义部署回调在组件已删除时返回 404 | active | regression | console.views.webhook.CustomWebHooksDeploy.post | console/tests/custom_webhook_test.py::CustomWebhookDeployTests.test_post_returns_not_found_before_reading_key_for_deleted_component<br>console/tests/custom_webhook_test.py::CustomWebhookDeployTests.test_post_still_rejects_invalid_key_for_existing_component |
@@ -8851,6 +8852,16 @@
 - 业务入口: `ComponentVNCView and AppVMProfileView`
 - 代码路径: `console/views/vm_vnc.py`, `console/utils/vm_vnc_proxy.py`, `console/utils/vm_vnc_proxy_relay.py`, `console/views/app_overview.py`, `console/urls/__init__.py`
 - 测试路径: `console/tests/vm_vnc_proxy_test.py::VMVNCProxyTests`, `console/tests/vm_detail_view_test.py::ScopedVNCDetailContractTests`
+
+### 批量虚拟机构建保留镜像源
+
+- Capability ID: `console.vm.bulk-build-source`
+- 状态: `active`
+- 测试类型: `regression`
+- 接口类型: `service_method`
+- 业务入口: `console.services.app_actions.app_manage.AppManageService.deploy_services_info`
+- 代码路径: `console/services/app_actions/app_manage.py`
+- 测试路径: `console/tests/app_manage_test.py::AppManageBulkVMBuildTests`
 
 ### 在虚拟机磁盘布局中保留 PVC 扩容观察字段
 
