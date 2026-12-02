@@ -1154,12 +1154,18 @@ class VirtualMachineService(object):
             raise ValueError("compressed VM disk sources are unsupported")
         return value
 
-    def infer_vm_boot_source_format(self, asset: Any = None, template_payload: Optional[dict] = None,
-                                    image_name: str = "", image_url: str = "", source_uri: str = "") -> str:
+    def infer_vm_boot_source_format(self,
+                                    asset: Any = None,
+                                    template_payload: Optional[dict] = None,
+                                    image_name: str = "",
+                                    image_url: str = "",
+                                    source_uri: str = "",
+                                    region_name: Optional[str] = None,
+                                    tenant_name: Optional[str] = None) -> str:
         # VDI/VHD/VHDX had no legacy converted-artifact path. Conflicting
         # client asset metadata must not disguise these sources as QCOW2.
         if asset:
-            media = self._resolve_vm_source_media(asset)
+            media = self._resolve_vm_source_media(asset, region_name=region_name, tenant_name=tenant_name)
             if media["vm_source_media_status"] == "verified":
                 return media["effective_format"]
             extra = self._load_json(getattr(asset, "extra_json", ""), {})
@@ -1279,7 +1285,9 @@ class VirtualMachineService(object):
                                      image_url: str = "",
                                      source_uri: str = "",
                                      boot_source_format: str = "",
-                                     builder_runtime_image: str = "") -> list:
+                                     builder_runtime_image: str = "",
+                                     region_name: Optional[str] = None,
+                                     tenant_name: Optional[str] = None) -> list:
         imports = []
         root_import = self._build_vm_root_disk_import(
             asset=asset,
@@ -1289,6 +1297,8 @@ class VirtualMachineService(object):
             source_uri=source_uri,
             boot_source_format=boot_source_format,
             builder_runtime_image=builder_runtime_image,
+            region_name=region_name,
+            tenant_name=tenant_name,
         )
         if root_import:
             imports.append(root_import)
@@ -1378,18 +1388,22 @@ class VirtualMachineService(object):
                                    image_url: str = "",
                                    source_uri: str = "",
                                    boot_source_format: str = "",
-                                   builder_runtime_image: str = "") -> Optional[dict]:
+                                   builder_runtime_image: str = "",
+                                   region_name: Optional[str] = None,
+                                   tenant_name: Optional[str] = None) -> Optional[dict]:
         resolved_boot_source_format = str(boot_source_format or self.infer_vm_boot_source_format(
             asset=asset,
             template_payload=template_payload,
             image_name=image_name,
             image_url=image_url,
             source_uri=source_uri,
+            region_name=region_name,
+            tenant_name=tenant_name,
         ) or "").strip().lower()
         if resolved_boot_source_format == "iso":
             return None
 
-        media = self._resolve_vm_source_media(asset)
+        media = self._resolve_vm_source_media(asset, region_name=region_name, tenant_name=tenant_name)
         if (not builder_runtime_image and not template_payload and media.get("vm_source_media") == "disk"
                 and media.get("vm_source_media_status") == "verified"):
             # An existing validated artifact's own result also governs its root
