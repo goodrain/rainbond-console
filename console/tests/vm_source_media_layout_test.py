@@ -180,6 +180,14 @@ class VMSourceMediaLayoutTests(SimpleTestCase):
                 self.assertIs(value if type(value) is bool else None, observed)
                 read.assert_called_once_with(REGION, "team", service.service_alias, "enterprise", polling=True)
 
+    def test_native_selection_without_enterprise_context_remains_unknown(self):
+        from console.services.virtual_machine import region_api
+        with mock.patch("console.services.virtual_machine.Tenants.objects.only") as tenants, \
+                mock.patch.object(region_api, "check_service_status") as read:
+            tenants.return_value.get.return_value = SimpleNamespace(tenant_name="team", enterprise_id=None)
+            self.assertIsNone(vms._get_vm_native_installer_media_selected(make_source()))
+        read.assert_not_called()
+
     def test_normal_console_status_preserves_false_and_does_not_add_it_for_non_vm(self):
         from console.services.app import app_service
         tenant = SimpleNamespace(tenant_name="team", enterprise_id="enterprise")

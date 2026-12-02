@@ -304,7 +304,7 @@ class VirtualMachineService(object):
         if left == right:
             return True
 
-        def relative(value):
+        def relative(value: str) -> bool:
             first = value.split("/", 1)[0]
             return "/" not in value or ("." not in first and ":" not in first and first != "localhost")
 
@@ -633,10 +633,13 @@ class VirtualMachineService(object):
     def _get_vm_native_installer_media_selected(self, service: TenantServiceInfo) -> Optional[bool]:
         try:
             tenant = Tenants.objects.only("tenant_name", "enterprise_id").get(tenant_id=service.tenant_id)
+            enterprise_id = tenant.enterprise_id
+            if enterprise_id is None:
+                return None
             response = region_api.check_service_status(service.service_region,
                                                        tenant.tenant_name,
                                                        service.service_alias,
-                                                       tenant.enterprise_id,
+                                                       enterprise_id,
                                                        polling=True)
             if not isinstance(response, dict) or response.get("code", 200) != 200:
                 return None
