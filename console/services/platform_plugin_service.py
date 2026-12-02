@@ -594,6 +594,7 @@ class PlatformPluginService(object):
         installation_by_app_id = tenant_service_group_repo.get_latest_groups_by_app_ids(
             [app_id for app_id in installed_app_ids if app_id and app_id > 0])
         result = []
+        version_context = None
         for plugin_id, candidates, selected in selected_plugins:
 
             # 5. installed SKU 锚定 latest_version
@@ -613,6 +614,16 @@ class PlatformPluginService(object):
                 candidates=candidates,
                 installation_by_app_id=installation_by_app_id,
             )
+            from console.services import platform_plugin_compatibility as version_guard
+            from console.utils.platform_version import compatibility
+            minimum = display_sku.get("min_rainbond_version")
+            if minimum and version_context is None:
+                version_context = version_guard.platform_versions(enterprise_id, region_name)
+            requirement = compatibility(minimum, *(version_context or (os.getenv("RELEASE_DESC", ""), "")))
+            plugin_info["platform_compatibility"] = requirement
+            plugin_info["min_rainbond_version"] = requirement["min_rainbond_version"]
+            plugin_info["can_install"] = not plugin_info["installed"] and requirement["compatible"]
+            plugin_info["can_upgrade"] = plugin_info["can_upgrade"] and requirement["compatible"]
             result.append(plugin_info)
 
         if strict:
@@ -756,8 +767,6 @@ class PlatformPluginService(object):
         region = region_repo.get_enterprise_region_by_region_name(enterprise_id, region_name)
         if not region:
             raise ServiceHandleException(msg="region not found", msg_show="集群不存在")
-        # 4. Find or create the "rbd-plugins" team
-        tenant = self._ensure_plugin_team(enterprise_id, region_name, user)
         # 5. Get app template from market
         market_app, app_version = app_market_service.cloud_app_model_to_db_model(market,
                                                                                  app_key,
@@ -769,6 +778,10 @@ class PlatformPluginService(object):
         app_template = json.loads(app_version.app_template)
         app_template["update_time"] = app_version.update_time
         app_template["arch"] = app_version.arch
+
+        from console.services.platform_plugin_compatibility import ensure_compatible
+        ensure_compatible(app_template, enterprise_id, region_name)
+        tenant = self._ensure_plugin_team(enterprise_id, region_name, user)
 
         preflight = market_install_preflight_service.run(tenant, region, app_template, check_images=False)
         if preflight.get("should_block"):

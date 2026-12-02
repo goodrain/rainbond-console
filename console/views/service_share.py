@@ -51,7 +51,7 @@ class ServiceShareRecordVersionView(RegionTenantHeaderView):
         if app_version:
             app_version_dict: dict = dict()
             for app_v in app_version:
-                app_version_dict[app_v.app_id] = list(set(app_version_dict.get(app_v.app_id, [])+[app_v.version]))
+                app_version_dict[app_v.app_id] = list(set(app_version_dict.get(app_v.app_id, []) + [app_v.version]))
             app_version_key = list(app_version_dict.keys())
             center_app = rainbond_app_repo.get_rainbond_app_by_app_id_team(app_version_key)
             app_version_list = list()
@@ -439,6 +439,11 @@ class ServiceShareInfoView(RegionTenantHeaderView):
         if not app_version_info.get("app_model_id", None):
             result = general_message(400, "share app model id can not be empty", "分享应用信息不全")
             return Response(result, status=400)
+
+        try:
+            share_service._build_platform_plugin_config(app_version_info)
+        except ServiceHandleException as error:
+            return error.response
 
         if share_app_info and not is_snapshot_publish:
             for app in share_app_info:

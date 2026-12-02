@@ -41,11 +41,22 @@ class MarketInstallPreflightService(object):
             self._check_resource_capacity(tenant, region, requirements),
             self._check_architecture(region, requirements),
         ]
+        from console.services.platform_plugin_compatibility import check_template, minimum_from_template
+        minimum = minimum_from_template(app_template)
+        if minimum is not None and minimum != "":
+            result = check_template(app_template, tenant.enterprise_id, region.region_name)
+            requirements["min_rainbond_version"] = result["min_rainbond_version"]
+            checks.insert(
+                0,
+                self._check("platform_version", self.STATUS_PASS if result["compatible"] else self.STATUS_BLOCK,
+                            result["message"] or "Rainbond 平台版本满足插件要求", result["reason"], result))
         if check_images:
             checks.append(self._check_image_manifests(requirements, started, timeout_budget_ms))
         status = self._result_status(checks)
-        should_block = status == self.STATUS_BLOCK and mode == "block"
-        if status == self.STATUS_BLOCK and mode != "block":
+        version_blocked = any(
+            check.get("name") == "platform_version" and check["status"] == self.STATUS_BLOCK for check in checks)
+        should_block = status == self.STATUS_BLOCK and (mode == "block" or version_blocked)
+        if status == self.STATUS_BLOCK and not should_block:
             status = self.STATUS_WARNING
         return {
             "status": status,
