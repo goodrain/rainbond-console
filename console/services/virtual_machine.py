@@ -286,8 +286,152 @@ class VirtualMachineService(object):
         self._persist_vm_fixed_pod_ip_state(service, bean, enabled)
         return bean
 
-    def list_vm_image(self, tenant_id: str, region_name: Optional[str] = None,
-                      tenant_name: Optional[str] = None) -> list:
+    @staticmethod
+    def _vm_media_image_reference(value: Any) -> str:
+        if not isinstance(value, str):
+            return ""
+        value = value.removeprefix("docker://")
+        if not value or "://" in value or re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/@-]*", value) is None:
+            return ""
+        if "@" in value and re.fullmatch(r".+@sha256:[a-f0-9]{64}", value) is None:
+            return ""
+        return value
+
+    def _vm_media_images_match(self, left: Any, right: Any) -> bool:
+        left, right = self._vm_media_image_reference(left), self._vm_media_image_reference(right)
+        if not left or not right:
+            return False
+        if left == right:
+            return True
+
+        def relative(value):
+            first = value.split("/", 1)[0]
+            return "/" not in value or ("." not in first and ":" not in first and first != "localhost")
+
+        # A bare server target is relative to its Region registry. A normal
+        # Region response supplies that registry; explicit registries on both
+        # sides must match in full, including repository/tag or digest.
+        if relative(left) != relative(right):
+            bare, full = (left, right) if relative(left) else (right, left)
+            return full.endswith("/" + bare)
+        return False
+
+    def _get_vm_source_media_service(self, asset: Any, region_name: Optional[str] = None) -> Any:
+        seen = set()
+        while asset and getattr(asset, "ID", None) not in seen:
+            asset_id = getattr(asset, "ID", None)
+            tenant_id = getattr(asset, "tenant_id", "")
+            image = self._vm_media_image_reference(getattr(asset, "image_url", ""))
+            if not asset_id or not tenant_id or not image:
+                return None
+            seen.add(asset_id)
+            ids = ComponentK8sAttributes.objects.filter(tenant_id=tenant_id, name="vm_asset_id",
+                                                        attribute_value=str(asset_id)).values_list("component_id", flat=True)
+            services = TenantServiceInfo.objects.filter(tenant_id=tenant_id,
+                                                        service_id__in=ids,
+                                                        extend_method="vm",
+                                                        service_source="vm_run",
+                                                        create_status="complete")
+            if region_name:
+                services = services.filter(service_region=region_name)
+            candidates, owners = [], []
+            for service in services.only("tenant_id", "service_id", "service_alias", "service_region", "image", "git_url"):
+                if not self._vm_media_images_match(service.image, image):
+                    continue
+                tag = image.rsplit(":", 1)[-1]
+                original = str(getattr(asset, "source_uri", "") or "")
+                if re.fullmatch(r"vm-[a-f0-9]{32}", tag):
+                    if tag == "vm-" + service.service_id:
+                        owners.append(service)
+                    elif not service.git_url:
+                        candidates.append(service)  # A normal existing-asset consumer.
+                elif service.git_url == original:
+                    owners.append(service)  # Installer tags do not encode a SID.
+                elif not service.git_url:
+                    candidates.append(service)
+            if owners:
+                return owners[0] if len(owners) == 1 else None
+            if candidates:
+                return candidates[0] if len(candidates) == 1 else None
+            parent_id = getattr(asset, "source_asset_id", None)
+            if not parent_id or len(seen) >= 8:
+                return None
+            parent = vm_repo.get_vm_image_instance_by_id(tenant_id, parent_id)
+            if not parent or getattr(
+                    parent, "tenant_id",
+                    "") != tenant_id or not self._vm_media_images_match(getattr(parent, "image_url", ""), image):
+                return None
+            asset = parent
+        return None
+
+    def _resolve_vm_source_media(self,
+                                 asset: Any,
+                                 region_name: Optional[str] = None,
+                                 tenant_name: Optional[str] = None) -> dict:
+        declared = str(getattr(asset, "format", "") or "")
+        result = {
+            "vm_source_media": "",
+            "vm_source_media_status": "legacy_unknown",
+            "declared_format": declared,
+            "effective_format": declared
+        }
+        if not asset:
+            return result
+        try:
+            source = self._get_vm_source_media_service(asset, region_name=region_name)
+            if (not source or source.tenant_id != asset.tenant_id or (region_name and source.service_region != region_name)
+                    or not re.fullmatch(r"[a-f0-9]{32}", source.service_id or "")):
+                return result
+            image = self._vm_media_image_reference(getattr(asset, "image_url", ""))
+            if not image or not self._vm_media_images_match(source.image, image):
+                return result
+            team = tenant_name
+            if not team:
+                team = Tenants.objects.only("tenant_name").get(tenant_id=asset.tenant_id).tenant_name
+            response = region_api.get_service_build_versions(source.service_region, team, source.service_alias)
+            if not isinstance(response, dict) or response.get("code", 200) != 200:
+                return result
+            bean = response.get("bean")
+            if not isinstance(bean, dict) or not isinstance(bean.get("list"), list):
+                return result
+            version = bean.get("deploy_version")
+            if not isinstance(version, str) or not re.fullmatch(r"[0-9]{14}", version):
+                return result
+            rows = [row for row in bean["list"] if isinstance(row, dict) and row.get("build_version") == version]
+            if len(rows) != 1:
+                return result
+            row = rows[0]
+            media = row.get("vm_source_media")
+            if (media not in ("iso", "disk") or row.get("service_id") != source.service_id or row.get("kind") != "build_from_vm"
+                    or row.get("final_status") != "success" or row.get("delivered_type") != "image"
+                    or not isinstance(row.get("event_id"), str) or not re.fullmatch(r"[a-f0-9]{32}", row["event_id"])
+                    or not self._vm_media_images_match(row.get("image_name"), image)
+                    or not self._vm_media_images_match(row.get("delivered_path"), image)):
+                return result
+            effective = "iso" if media == "iso" else declared.lower() if declared.lower() in VM_PLAIN_DISK_FORMATS else "img"
+            result.update(vm_source_media=media,
+                          vm_source_media_status="verified",
+                          effective_format=effective,
+                          source_service_id=source.service_id,
+                          source_build_event_id=row["event_id"],
+                          source_build_version=version,
+                          source_delivered_path=row["delivered_path"])
+        except Exception:
+            # Legacy or unavailable publication evidence cannot certify media.
+            # Keep declarations usable without promoting client extra/status.
+            return result
+        return result
+
+    @staticmethod
+    def _project_vm_source_media_runtime(runtime: dict, media: dict) -> dict:
+        projected = dict(runtime)
+        projected["declared_boot_source_format"] = runtime.get("boot_source_format", "")
+        projected.update({key: media[key] for key in ("vm_source_media", "vm_source_media_status")})
+        if media["vm_source_media_status"] == "verified":
+            projected["boot_source_format"] = media["effective_format"]
+        return projected
+
+    def list_vm_image(self, tenant_id: str, region_name: Optional[str] = None, tenant_name: Optional[str] = None) -> list:
         vm_images = list(vm_repo.get_vm_images_by_tenant_id(tenant_id))
         source_ids = [vm_image.source_asset_id for vm_image in vm_images if vm_image.source_asset_id]
         source_map = {}
@@ -298,7 +442,10 @@ class VirtualMachineService(object):
             }
         # NOTE: source_asset_id is an int model field (Optional); dict.get tolerates None at runtime.
         return [
-            self.serialize_vm_image(vm_image, source_map.get(vm_image.source_asset_id))  # type: ignore[arg-type]
+            self.serialize_vm_image(vm_image,
+                                    source_map.get(vm_image.source_asset_id),
+                                    source_media=self._resolve_vm_source_media(vm_image, region_name,
+                                                                               tenant_name))  # type: ignore[arg-type]
             for vm_image in vm_images
         ]
 
@@ -310,9 +457,10 @@ class VirtualMachineService(object):
         source_asset = None
         if vm_image.source_asset_id:
             # NOTE: source_asset_id is an int model field used as a str identifier (.ID-as-str pattern).
-            source_asset = vm_repo.get_vm_image_instance_by_id(
-                tenant_id, vm_image.source_asset_id)  # type: ignore[arg-type]
-        return self.serialize_vm_image(vm_image, source_asset)
+            source_asset = vm_repo.get_vm_image_instance_by_id(tenant_id, vm_image.source_asset_id)  # type: ignore[arg-type]
+        return self.serialize_vm_image(vm_image,
+                                       source_asset,
+                                       source_media=self._resolve_vm_source_media(vm_image, region_name, tenant_name))
 
     def create_vm_image_asset(self, tenant_id: str, name: str, image_url: str,
                               **params: Any) -> VirtualMachineImage:
@@ -441,21 +589,28 @@ class VirtualMachineService(object):
             return {}
         runtime = self.get_vm_runtime_config(service.service_id)
         asset = self.get_vm_asset_for_service(service, runtime.get("asset_id"))
-        vm_connections = dict(connections or {
-            "vnc_url": "",
-            "console_url": ""
-        })
+        media = self._resolve_vm_source_media(asset, region_name=getattr(service, "service_region", None))
+        runtime = self._project_vm_source_media_runtime(runtime, media)
+        vm_connections = dict(connections or {"vnc_url": "", "console_url": ""})
         if not current_pod_ip:
             vm_connections["vnc_url"] = ""
             vm_connections["console_url"] = ""
         return {
-            "asset": self.serialize_vm_image(asset) if asset else self._build_vm_profile_asset_fallback(service, runtime),
-            "runtime": runtime,
-            "runtime_status": runtime_status or {},
-            "guest": normalize_vm_guest_status((runtime_status or {}).get("vm_guest")),
-            "current_pod_ip": current_pod_ip or "",
-            "network": self.get_vm_network_profile(service.service_id, current_pod_ip=current_pod_ip),
-            "connections": vm_connections
+            "asset":
+            self.serialize_vm_image(asset, source_media=media) if asset else self._build_vm_profile_asset_fallback(
+                service, runtime),
+            "runtime":
+            runtime,
+            "runtime_status":
+            runtime_status or {},
+            "guest":
+            normalize_vm_guest_status((runtime_status or {}).get("vm_guest")),
+            "current_pod_ip":
+            current_pod_ip or "",
+            "network":
+            self.get_vm_network_profile(service.service_id, current_pod_ip=current_pod_ip),
+            "connections":
+            vm_connections
         }
 
     def get_vm_network_profile(self, service_id: str, current_pod_ip: str = "") -> dict:
@@ -475,14 +630,39 @@ class VirtualMachineService(object):
             "live_migration_supported": not fixed_ip_enabled,
         }
 
+    def _get_vm_native_installer_media_selected(self, service: TenantServiceInfo) -> Optional[bool]:
+        try:
+            tenant = Tenants.objects.only("tenant_name", "enterprise_id").get(tenant_id=service.tenant_id)
+            response = region_api.check_service_status(service.service_region,
+                                                       tenant.tenant_name,
+                                                       service.service_alias,
+                                                       tenant.enterprise_id,
+                                                       polling=True)
+            if not isinstance(response, dict) or response.get("code", 200) != 200:
+                return None
+            bean = response.get("bean", {})
+            if not isinstance(bean, dict) or bean.get("service_id") != service.service_id:
+                return None
+            selected = bean.get("vm_installer_media_selected")
+            return selected if type(selected) is bool else None
+        except Exception:
+            return None
+
     def list_vm_disks(self, service: TenantServiceInfo, volumes: Optional[list] = None) -> list:
         if not service or getattr(service, "extend_method", "") != "vm":
             return []
         runtime = self.get_vm_runtime_config(service.service_id)
         asset = self.get_vm_asset_for_service(service, runtime.get("asset_id"))
+        media = self._resolve_vm_source_media(asset, region_name=getattr(service, "service_region", None))
+        runtime = self._project_vm_source_media_runtime(runtime, media)
         runtime["boot_source_format"] = self._resolve_vm_boot_source_format_for_runtime(runtime, asset)
+        declared = str(runtime.get("declared_boot_source_format") or "").lower()
+        if (media["vm_source_media"] == "iso" and declared != "iso" and runtime.get("disk_layout") and
+                self._normalize_vm_disk_layout_items(runtime["disk_layout"]) == self.build_initial_vm_disk_layout(declared)):
+            runtime["vm_installer_media_selected"] = self._get_vm_native_installer_media_selected(service)
         volume_items = self._build_vm_volume_disk_items(volumes or [])
         layout = self._resolve_vm_disk_layout_for_service(runtime, asset, volume_items)
+        runtime = {**runtime, "disk_layout": layout}
         return self._merge_vm_disk_layout_items(layout, volume_items, runtime, asset)
 
     def validate_vm_disk_layout(self, service: TenantServiceInfo, volumes: Any, disk_layout: Any) -> list:
@@ -540,14 +720,29 @@ class VirtualMachineService(object):
     def save_vm_disk_layout(self, tenant_id: str, service_id: str, disk_layout: Any,
                             sync_context: Optional[dict] = None) -> list:
         normalized = self._normalize_vm_disk_layout_items(disk_layout)
-        self._persist_managed_k8s_attribute(
-            tenant_id,
-            service_id,
-            "vm_disk_layout",
-            "json",
-            json.dumps(normalized),
-            sync_context=sync_context or self._get_vm_attr_sync_context(service_id)
-        )
+        context = sync_context or self._get_vm_attr_sync_context(service_id)
+        try:
+            service = TenantServiceInfo.objects.filter(tenant_id=tenant_id, service_id=service_id, extend_method="vm").first()
+            runtime = self.get_vm_runtime_config(service_id)
+            asset = self.get_vm_asset_for_service(service, runtime.get("asset_id")) if service else None
+            media = self._resolve_vm_source_media(asset, region_name=getattr(service, "service_region", None))
+        except Exception:
+            media, runtime = {}, {}
+        if media.get("vm_source_media") == "iso" and runtime.get("boot_source_format") != "iso":
+            # Existing field records the normal, explicit ISO layout intent.
+            # The original asset format/URI remain provenance, never rewritten.
+            self._persist_managed_k8s_attribute(tenant_id,
+                                                service_id,
+                                                "vm_boot_source_format",
+                                                "string",
+                                                "iso",
+                                                sync_context=context)
+        self._persist_managed_k8s_attribute(tenant_id,
+                                            service_id,
+                                            "vm_disk_layout",
+                                            "json",
+                                            json.dumps(normalized),
+                                            sync_context=context)
         return normalized
 
     def build_initial_vm_disk_layout(self, boot_source_format: str = "", asset: Any = None,
@@ -679,22 +874,35 @@ class VirtualMachineService(object):
         if usb_enabled and not usb_resources:
             raise ValueError("usb_enabled requires usb_resources")
 
-    def serialize_vm_image(self, vm_image: Optional[VirtualMachineImage],
-                           source_asset: Optional[VirtualMachineImage] = None) -> dict:
+    def serialize_vm_image(self,
+                           vm_image: Optional[VirtualMachineImage],
+                           source_asset: Optional[VirtualMachineImage] = None,
+                           source_media: Optional[dict] = None) -> dict:
         if not vm_image:
             return {}
         if vm_image.source_asset_id and not source_asset:
             # NOTE: source_asset_id is an int model field used as a str identifier (.ID-as-str pattern).
-            source_asset = vm_repo.get_vm_image_instance_by_id(
-                vm_image.tenant_id, vm_image.source_asset_id)  # type: ignore[arg-type]
+            source_asset = vm_repo.get_vm_image_instance_by_id(vm_image.tenant_id,
+                                                               vm_image.source_asset_id)  # type: ignore[arg-type]
+        media = source_media if source_media is not None else self._resolve_vm_source_media(vm_image)
         extra = self._load_json(vm_image.extra_json, {})
         disks = extra.get("disks", [])
-        display_name = (
-            extra.get("display_name") or
-            extra.get("source_service_cname") or
-            extra.get("source_service_alias") or
-            vm_image.name
-        )
+        if media["vm_source_media_status"] == "verified" and isinstance(disks, list):
+            # UIc5 prefers the root descriptor over the top-level format. These
+            # are response copies; source declarations in storage stay intact.
+            extra, projected = dict(extra), []
+            for disk in disks:
+                item = dict(disk) if isinstance(disk, dict) else disk
+                if isinstance(item, dict) and item.get("disk_role") == "root":
+                    item["declared_format"] = item.get("format", "")
+                    if self._vm_media_images_match(item.get("image_url") or vm_image.image_url, vm_image.image_url):
+                        item["format"] = media["effective_format"]
+                    else:
+                        item.pop("format", None)  # An unrelated descriptor cannot override this artifact.
+                projected.append(item)
+            disks, extra["disks"] = projected, projected
+        display_name = (extra.get("display_name") or extra.get("source_service_cname") or extra.get("source_service_alias")
+                        or vm_image.name)
         references = self.get_vm_asset_references(vm_image.tenant_id, vm_image)
         return {
             "id": vm_image.ID,
@@ -705,7 +913,11 @@ class VirtualMachineService(object):
             "source_uri": vm_image.source_uri or vm_image.image_url,
             "arch": vm_image.arch or "amd64",
             "os_name": vm_image.os_name or "",
-            "format": vm_image.format or self._infer_asset_format(vm_image.source_uri, vm_image.image_url, vm_image.name),
+            "format": media["effective_format"]
+            or self._infer_asset_format(vm_image.source_uri, vm_image.image_url, vm_image.name),
+            "declared_format": media["declared_format"],
+            "vm_source_media": media["vm_source_media"],
+            "vm_source_media_status": media["vm_source_media_status"],
             "size_bytes": int(vm_image.size_bytes or 0),
             "checksum": vm_image.checksum or "",
             "status": vm_image.status or "ready",
@@ -718,7 +930,8 @@ class VirtualMachineService(object):
             "labels": self._load_json(vm_image.labels_json, {}),
             "extra": extra,
             "asset_kind": extra.get("asset_kind", VM_DISK_ASSET_KIND),
-            "disk_count": extra.get("disk_count", len(disks) if disks else 0),
+            "disk_count": extra.get("disk_count",
+                                    len(disks) if disks else 0),
             "source_service_id": extra.get("source_service_id", ""),
             "disks": disks,
             "reference_count": len(references),
@@ -946,6 +1159,9 @@ class VirtualMachineService(object):
         # VDI/VHD/VHDX had no legacy converted-artifact path. Conflicting
         # client asset metadata must not disguise these sources as QCOW2.
         if asset:
+            media = self._resolve_vm_source_media(asset)
+            if media["vm_source_media_status"] == "verified":
+                return media["effective_format"]
             extra = self._load_json(getattr(asset, "extra_json", ""), {})
             origin = extra.get("source_format", "") if isinstance(extra, dict) else ""
             for value in (getattr(asset, "format", ""), origin):
@@ -1172,6 +1388,22 @@ class VirtualMachineService(object):
         ) or "").strip().lower()
         if resolved_boot_source_format == "iso":
             return None
+
+        media = self._resolve_vm_source_media(asset)
+        if (not builder_runtime_image and not template_payload and media.get("vm_source_media") == "disk"
+                and media.get("vm_source_media_status") == "verified"):
+            # An existing validated artifact's own result also governs its root
+            # descriptor; client extra cannot select a different image/format.
+            return {
+                "volume_name": "disk",
+                "disk_key": "rootdisk",
+                "disk_name": "rootdisk",
+                "source_type": "registry",
+                "image_url": media["source_delivered_path"],
+                "format": media["effective_format"],
+                "source_uri": source_uri or getattr(asset, "source_uri", ""),
+                "checksum": ""
+            }
 
         root_disk = self._extract_root_disk_payload(asset=asset, template_payload=template_payload)
         if resolved_boot_source_format in VM_BUILDER_REQUIRED_DISK_FORMATS or (
@@ -1432,6 +1664,17 @@ class VirtualMachineService(object):
     def _resolve_vm_disk_layout_for_service(self, runtime: dict, asset: Any, volume_items: list) -> list:
         current_layout = runtime.get("disk_layout") or []
         if current_layout:
+            declared = str(runtime.get("declared_boot_source_format") or "").lower()
+            automatic = self.build_initial_vm_disk_layout(boot_source_format=declared)
+            counts = [item.get("pvc_count") for item in volume_items if item.get("disk_key") == VM_DISK_ROOT_KEY]
+            unbound_root_observed = len(counts) == 1 and type(counts[0]) is int and counts[0] == 0
+            selected = runtime.get("vm_installer_media_selected")
+            if (runtime.get("vm_source_media") == "iso" and declared != "iso"
+                    and self._normalize_vm_disk_layout_items(current_layout) == automatic
+                    and (selected is True or (selected is None and unbound_root_observed))):
+                # Selected native template configuration is not a claim that
+                # the guest has mounted the CD or booted the installer.
+                return self.build_initial_vm_disk_layout(boot_source_format="iso")
             return self._normalize_vm_disk_layout_items(current_layout)
         if str(runtime.get("boot_source_format") or "").lower() == "iso":
             return self.build_initial_vm_disk_layout(

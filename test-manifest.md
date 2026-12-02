@@ -830,6 +830,7 @@
 | rainbond-console.vm-run.disk-asset-create | 从现有磁盘资产创建虚拟机时复用已就绪运行时镜像 | active | regression | console.views.app_create.vm_run.VMRunCreateView.post | console/tests/vm_asset_instantiation_test.py::VMAssetInstantiationTests::test_vm_run_create_from_existing_disk_asset_reuses_ready_runtime_image<br>console/tests/vm_asset_instantiation_test.py::VMAssetInstantiationTests::test_vm_run_create_uses_requested_format_for_suffixless_existing_disk_asset_import |
 | rainbond-console.vm-run.vm-export-ignore-stale-boot-mode | resolve_vm_boot_mode 对 Windows ISO 忽略过期资产启动模式 | active | regression | console.services.virtual_machine.VirtualMachineService.resolve_vm_boot_mode | console/tests/vm_create_flow_regression_test.py |
 | rainbond-console.vm-run.vm-export-multi-disk-create | 虚拟机运行创建支持多磁盘资产实例化 | active | regression | console.views.app_create.vm_run.VMRunCreateView.post | console/tests/vm_asset_instantiation_test.py |
+| rainbond-console.vm-source.trusted-media | 按可信构建媒体投影启动类型并保留原始来源 | active | regression | console.services.virtual_machine.VirtualMachineService._resolve_vm_source_media | console/tests/vm_source_media_test.py<br>console/tests/vm_source_media_layout_test.py |
 
 ## 详情
 
@@ -9092,3 +9093,13 @@
 - 业务入口: `console.views.app_create.vm_run.VMRunCreateView.post`
 - 代码路径: `console/views/app_create/vm_run.py`
 - 测试路径: `console/tests/vm_asset_instantiation_test.py`
+
+### 按可信构建媒体投影启动类型并保留原始来源
+
+- Capability ID: `rainbond-console.vm-source.trusted-media`
+- 状态: `active`
+- 测试类型: `regression`
+- 接口类型: `service_method`
+- 业务入口: `console.services.virtual_machine.VirtualMachineService._resolve_vm_source_media`
+- 代码路径: `console/services/app.py`, `console/services/virtual_machine.py`, `console/views/service_version.py`, `www/apiclient/regionapi.py`
+- 测试路径: `console/tests/vm_source_media_test.py`, `console/tests/vm_source_media_layout_test.py`

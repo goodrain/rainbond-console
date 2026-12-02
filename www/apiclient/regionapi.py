@@ -2431,6 +2431,7 @@ class RegionInvokeApi(RegionApiBaseHttpClient):
                version_id)
 
         self._set_headers(token)
+        data = {key: value for key, value in data.items() if key != "vm_source_media"}
         res, body = self._put(url, self.default_headers, region=region, body=json.dumps(data))
         return res, body
 
