@@ -8,7 +8,6 @@ from console.views.vm_snapshot import VMSnapshotListView, VMSnapshotDetailView, 
 from console.views.vm_jobs import VMActiveSnapshotJobView, VMJobCapabilityView, VMJobStatusView, VMSnapshotJobRetryView
 from console.views.delivery_templates import (
     DeliveryTemplatesView,
-    DeliveryMarketTemplatesView,
     DeliveryVMPreparationView,
     DeliverySourceView,
     DeliveryChangesView,
@@ -656,8 +655,6 @@ urlpatterns = [
     re_path(r'^teams/(?P<team_name>[\w\-]+)/recycle-bin/(?P<service_id>[a-zA-Z0-9\-]+)$',
             ComponentRecyclePurgeView.as_view()),
     re_path(r'^teams/(?P<team_name>[\w-]+)/groups/(?P<app_id>[\w-]+)/delivery-templates$', DeliveryTemplatesView.as_view()),
-    re_path(r'^teams/(?P<team_name>[\w-]+)/groups/(?P<app_id>[\w-]+)/delivery-templates/market-templates$',
-            DeliveryMarketTemplatesView.as_view()),
     re_path(r'^teams/(?P<team_name>[\w-]+)/groups/(?P<app_id>[\w-]+)/delivery-templates/vm-preparations$',
             DeliveryVMPreparationView.as_view()),
     re_path(r'^teams/(?P<team_name>[\w-]+)/groups/(?P<app_id>[\w-]+)/delivery-templates/vm-preparations/(?P<task_id>[\w-]+)$',

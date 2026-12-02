@@ -217,7 +217,7 @@ class AppManageService(AppManageBase):
             body["enterprise_id"] = tenant.enterprise_id
             try:
                 result = region_api.start_service(service.service_region, tenant.tenant_name, service.service_alias, body)
-                setattr(service, "_last_power_event_id", (result or {}).get("bean", {}).get("event_id", ""))
+                service._last_power_event_id = (result or {}).get("bean", {}).get("event_id", "")
                 logger.debug("user {0} start app !".format(user.nick_name))
             except region_api.CallApiError as e:
                 logger.exception(e)
@@ -277,7 +277,7 @@ class AppManageService(AppManageBase):
             body["enterprise_id"] = tenant.enterprise_id
             try:
                 result = region_api.stop_service(service.service_region, tenant.tenant_name, service.service_alias, body)
-                setattr(service, "_last_power_event_id", (result or {}).get("bean", {}).get("event_id", ""))
+                service._last_power_event_id = (result or {}).get("bean", {}).get("event_id", "")
                 logger.debug("user {0} stop app !".format(user.nick_name))
             except region_api.CallApiError as e:
                 logger.exception(e)
@@ -704,7 +704,7 @@ class AppManageService(AppManageBase):
                          action: str,
                          service_ids: Any,
                          oauth_instance: Any = None) -> Any:
-        services = list(service_repo.get_services_by_service_ids(service_ids))
+        services = service_repo.get_services_by_service_ids(service_ids)
         if not services:
             return
         vm_events = []
@@ -718,7 +718,7 @@ class AppManageService(AppManageBase):
             for service in vm_services:
                 if service.create_status != "complete":
                     continue
-                setattr(service, "_last_power_event_id", "")
+                service._last_power_event_id = ""
                 if action == "start":
                     power_code, power_msg = self.start(tenant, service, user, oauth_instance)
                     if power_code != 200:
@@ -728,7 +728,7 @@ class AppManageService(AppManageBase):
                 vm_events.append({
                     "service_id": service.service_id,
                     "operation": action,
-                    "event_id": getattr(service, "_last_power_event_id", ""),
+                    "event_id": service._last_power_event_id,
                     "status": "success",
                 })
             if not services:
