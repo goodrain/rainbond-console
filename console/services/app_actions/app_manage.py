@@ -892,10 +892,12 @@ class AppManageService(AppManageBase):
                     source_code["user"] = service_source.user_name
                     source_code["password"] = service_source.password
             # 镜像
-            elif kind == "build_from_image":
+            elif kind in ("build_from_image", "build_from_vm"):
                 source_image = dict()
                 source_image["image_url"] = service.image
                 source_image["cmd"] = service.cmd
+                if kind == "build_from_vm":
+                    source_image["vm_image_source"] = service.git_url
                 if service_source and (service_source.user_name or service_source.password):
                     source_image["user"] = service_source.user_name
                     source_image["password"] = service_source.password

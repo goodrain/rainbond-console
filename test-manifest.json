@@ -15449,6 +15449,24 @@
       "status": "active"
     },
     {
+      "id": "console.vm.bulk-build-source",
+      "title": "Preserve VM source in bulk builds",
+      "title_zh": "批量虚拟机构建保留镜像源",
+      "interface_type": "service_method",
+      "interface": "console.services.app_actions.app_manage.AppManageService.deploy_services_info",
+      "code_paths": [
+        "console/services/app_actions/app_manage.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/app_manage_test.py",
+          "selector": "AppManageBulkVMBuildTests"
+        }
+      ],
+      "test_type": "regression",
+      "status": "active"
+    },
+    {
       "id": "console.vm.disk-expansion-runtime-projection",
       "title": "Preserve observed PVC expansion fields in VM disk layout",
       "title_zh": "在虚拟机磁盘布局中保留 PVC 扩容观察字段",
@@ -15898,6 +15916,47 @@
       "tests": [
         {
           "path": "console/tests/vm_asset_instantiation_test.py"
+        }
+      ],
+      "test_type": "regression",
+      "status": "active"
+    },
+    {
+      "id": "rainbond-console.vm-source.qualified-existing-artifact",
+      "title": "Reuse qualified desktop disk artifacts without original input",
+      "title_zh": "已验证桌面磁盘制品复用无需原始来源",
+      "interface_type": "view_endpoint",
+      "interface": "console.views.app_create.vm_run.VMRunCreateView.post",
+      "code_paths": [
+        "console/views/app_create/vm_run.py",
+        "console/services/virtual_machine.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/vm_qualified_existing_test.py"
+        }
+      ],
+      "test_type": "regression",
+      "status": "active"
+    },
+    {
+      "id": "rainbond-console.vm-source.trusted-media",
+      "title": "Project trusted Builder media without overwriting source provenance",
+      "title_zh": "按可信构建媒体投影启动类型并保留原始来源",
+      "interface_type": "service_method",
+      "interface": "console.services.virtual_machine.VirtualMachineService._resolve_vm_source_media",
+      "code_paths": [
+        "console/services/app.py",
+        "console/services/virtual_machine.py",
+        "console/views/service_version.py",
+        "www/apiclient/regionapi.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/vm_source_media_test.py"
+        },
+        {
+          "path": "console/tests/vm_source_media_layout_test.py"
         }
       ],
       "test_type": "regression",
