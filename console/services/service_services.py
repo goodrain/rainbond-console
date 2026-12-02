@@ -56,7 +56,7 @@ class BaseService(object):
         except Exception as err:
             logger.debug("load enterprise cnb version policy failed: %s", err)
 
-        return build_cnb_version_policy(service.language, records, [])
+        return build_cnb_version_policy(service.language, records, [], target_architecture=getattr(service, "arch", "") or "")
 
     def get_services_list(self, team_id: str, region_name: str) -> Any:
         dsn = BaseConnection()

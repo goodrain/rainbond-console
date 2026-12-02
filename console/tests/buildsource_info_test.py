@@ -107,6 +107,29 @@ class BuildSourceInfoServiceTests(TestCase):
         service_module.env_var_repo = env_var_repo
         return service_module
 
+    # capability_id: console.cnb.architecture-policy
+    def test_service_architecture_is_attached_to_region_cnb_capability(self):
+        service = DummyService()
+        service.language = "PHP"
+        service.arch = "arm64"
+        service_module = self.import_service_module_with_service(service)
+        response = sys.modules["console.services.region_lang_version"].region_lang_version.show_long_version
+        response.return_value = {
+            "list": [{
+                "lang": "php",
+                "version": "8.3",
+                "build_strategy": "cnb",
+                "show": True,
+                "is_allowed": True,
+                "first_choice": True,
+                "supported_architectures": ["amd64"]
+            }]
+        }
+        policy = service_module.base_service._get_cnb_version_policy(DummyTenant(), service)
+        self.assertEqual(policy["php"]["php"]["supported_architectures"], ["amd64"])
+        self.assertEqual(policy["php"]["php"]["target_architecture"], "arm64")
+        self.assertEqual(policy["php"]["php"]["visible_versions"], ["8.3"])
+
     def test_build_infos_attach_cnb_version_policy(self):
         service_module = self.import_service_module()
 
