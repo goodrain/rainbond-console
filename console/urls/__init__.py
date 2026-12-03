@@ -644,6 +644,8 @@ from console.views.kubeblocks import (
     KubeBlocksClusterRestoreView,
 )
 
+from console.views.agent_scope import AgentApplicationScopeView
+
 urlpatterns = [
     re_path(r'^regions/(?P<region_name>[\w-]+)/teams/(?P<tenantName>[\w-]+)/apps/(?P<serviceAlias>[\w-]+)/vnc/(?P<vnc_path>.*)$',
             ComponentVNCView.as_view()),
@@ -961,6 +963,8 @@ urlpatterns = [
     re_path(r'^teams/(?P<team_name>[\w\-]+)/share/(?P<share_id>[\w\-]+)/complete$', ServiceShareCompleteView.as_view()),
     # 租户数据中心组信息
     re_path(r'^teams/(?P<tenantName>[\w\-]+)/groups$', TenantGroupView.as_view(), perms.APP_CREATE_PERMS),
+    re_path(r'^teams/(?P<tenantName>[\w\-]+)/groups/(?P<app_id>\d+)/agent-scope$', AgentApplicationScopeView.as_view(),
+            perms.APP_OVERVIEW_PERMS),
     re_path(r'^teams/(?P<tenantName>[\w\-]+)/groups/(?P<app_id>\d+)$', TenantGroupOperationView.as_view(),
             perms.APP_OVERVIEW_PERMS),
     re_path(r'^teams/(?P<tenantName>[\w\-]+)/groups/(?P<app_id>[\w\-]+)/handle$', TenantGroupHandleView.as_view(),

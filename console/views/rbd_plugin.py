@@ -24,7 +24,7 @@ from console.views.base import (
 from console.login.jwt_authentication import JSONWebTokenAuthentication
 from console.services.plugin_service import rbd_plugin_service
 from console.services.auth.authentication import InternalTokenAuthentication
-from console.utils.plugin_identity import is_gateway_monitoring_plugin
+from console.utils.plugin_identity import agent_plugin_scope_headers, is_gateway_monitoring_plugin
 from www.utils.return_message import general_message
 from www.apiclient.regionapi import RegionInvokeApi
 from www.models.main import RegionApp, ServiceGroup, Tenants
@@ -279,6 +279,7 @@ class RainbondPluginBackendView(JWTAuthApiView):
 
     def initial(self, request: Request, *args: Any, **kwargs: Any) -> None:
         super().initial(request, *args, **kwargs)
+        request.META.update(agent_plugin_scope_headers(kwargs.get("plugin_name"), kwargs.get("region_name", "")))
         if kwargs.get("plugin_name") not in ("rainbond-disk", "rainbond-disk-cleanup"):
             return
         region_name = kwargs.get("region_name")
