@@ -23,7 +23,7 @@ from console.services.cleanup_inventory import (template_resource, verify_source
                                                 reference_inventory_complete, version_inventory_missing_before_creation)
 from console.services.cleanup_upload_inventory import upload_resources, current_package_reference_events
 from www.apiclient.regionapi import RegionInvokeApi
-from www.models.main import ServiceGroup, ServiceGroupRelation, Tenants, TenantServiceInfo
+from www.models.main import ServiceGroup, ServiceGroupRelation, Tenants, TenantServiceInfo, TenantRegionInfo
 
 
 class CleanupInventoryView(APIView):
@@ -175,9 +175,11 @@ class CleanupInventoryView(APIView):
                 references_complete = False
                 failures.append("snapshot_references_unavailable")
             names = dict(teams.values_list("tenant_id", "tenant_name"))
+            region_teams = set(TenantRegionInfo.objects.filter(
+                tenant_id__in=names, region_name=region_name).values_list("tenant_id", flat=True))
             api = RegionInvokeApi()
             for component in page:
-                if not version_inventory_required(component):
+                if not version_inventory_required(component, region_attached=component["tenant_id"] in region_teams):
                     continue
                 try:
                     try:

@@ -346,8 +346,8 @@ IMAGE_OPTIONAL_SOURCES = frozenset(("package_build", "source_code", "third_party
 COMPONENT_IMAGE_OPTIONAL_SOURCES = frozenset(("kubeblocks", "source_code", "package_build", "third_party"))
 
 
-def version_inventory_required(component):
-    return component.get("create_status") != "creating"
+def version_inventory_required(component, region_attached=True):
+    return region_attached and component.get("create_status") != "creating"
 
 
 def version_inventory_missing_before_creation(component, status):

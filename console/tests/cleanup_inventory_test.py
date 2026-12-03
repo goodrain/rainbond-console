@@ -79,6 +79,16 @@ class CleanupInventoryProjectionTests(unittest.TestCase):
         self.assertTrue(version_inventory_required({"create_status": "complete"}))
         self.assertTrue(version_inventory_required({"create_status": None}))
 
+    def test_detached_team_has_no_collectable_region_versions(self):
+        from console.services.cleanup_inventory import version_inventory_required, registry_reference_resource
+        component = {"ID": 273, "create_status": "complete", "service_source": "docker_image",
+                     "image": "goodrain.me/retained:v1"}
+        self.assertFalse(version_inventory_required(component, region_attached=False))
+        self.assertTrue(version_inventory_required(component, region_attached=True))
+        reference = registry_reference_resource(component, "components", "r", bytes(32))
+        self.assertTrue(reference["observed"])
+        self.assertEqual(reference["images"], ["goodrain.me/retained:v1"])
+
     def test_uncreated_component_missing_versions_are_expected(self):
         from console.services.cleanup_inventory import version_inventory_missing_before_creation, version_inventory_required
         component = {"create_status": "checked", "deploy_version": ""}
@@ -129,7 +139,9 @@ class CleanupInventoryProjectionTests(unittest.TestCase):
                  for state, expected in (('checked', []), ('complete', ['component']))]
         cases += [('checked', ServiceError(status), ['component']) for status in (401, 403, 500, 503)]
         cases += [('checked', None, [])]
-        for state, failure, expected in cases:
+        cases = [(state, failure, expected, {'team'}) for state, failure, expected in cases]
+        cases.append(('complete', CallError(404), [], set()))
+        for state, failure, expected, region_teams in cases:
             def load(*args):
                 if failure:
                     raise failure
@@ -139,6 +151,7 @@ class CleanupInventoryProjectionTests(unittest.TestCase):
                                      service_id='component')], api=api,
                           ServiceHandleException=ServiceError, region_name='r', names={'team': 'team'},
                           protected_components=set(), references_complete=True, resources=[], failures=[],
+                          region_teams=region_teams,
                           version_inventory_required=version_inventory_required,
                           version_inventory_missing_before_creation=version_inventory_missing_before_creation,
                           version_resources=lambda component, payload, region: payload['list'],
