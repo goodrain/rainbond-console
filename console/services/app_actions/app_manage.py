@@ -9,7 +9,6 @@ import time
 from typing import Any, List, Optional, Tuple
 
 from django.db.models import QuerySet
-from django.core.serializers.json import DjangoJSONEncoder
 
 from console.cloud.services import check_account_quota
 from console.constants import AppConstants
@@ -18,8 +17,6 @@ from console.exception.main import AbortRequest, ServiceHandleException
 from console.models.main import ServiceShareRecordEvent
 from console.repositories.app import (
     delete_service_repo,
-    recycle_bin_repo,
-    relation_recycle_bin_repo,
     service_repo,
     service_source_repo,
 )
@@ -1109,25 +1106,17 @@ class AppManageService(AppManageBase):
         is_mounted, msg = self.__is_service_mnt_related(tenant, service)
         if is_mounted:
             return 412, "当前组件有存储被{0}组件挂载, 不可删除".format(msg)
-        # 组件在哪个应用下
+        # Keep the legacy flag argument compatible; every deletion uses the normal target path.
         app = self.get_app_by_service(service)
-        if not is_force:
-            # 如果不是真删除，将数据备份,删除tenant_service表中的数据
-            with transaction.atomic():
-                self.move_service_into_recycle_bin(service, tenant=tenant)
-                # 组件关系移除
-                self.move_service_relation_info_recycle_bin(tenant, service)
-            return 200, "success"
-        else:
-            try:
-                code, msg = self.truncate_service(tenant, service, user, app)
-                if code != 200:
-                    return code, msg
-                else:
-                    return code, "success"
-            except Exception as e:
-                logger.exception(e)
-                return 507, "删除异常"
+        try:
+            code, msg = self.truncate_service(tenant, service, user, app)
+            if code != 200:
+                return code, msg
+            else:
+                return code, "success"
+        except Exception as e:
+            logger.exception(e)
+            return 507, "删除异常"
 
     def get_app_by_service(self, service: TenantServiceInfo) -> Optional[ServiceGroup]:
         relation = group_service_relation_repo.get_group_by_service_id(service.service_id)
@@ -1265,66 +1254,6 @@ class AppManageService(AppManageBase):
         except Exception as e:
             logger.exception(e)
             return None
-
-    @transaction.atomic
-    def move_service_into_recycle_bin(self, service: TenantServiceInfo, tenant: Optional[Tenants] = None) -> Any:
-        """将组件移入回收站"""
-        data = service.toJSON()
-        data.pop("ID")
-        app = self.get_app_by_service(service)
-        data["recovery_metadata"] = {
-            "version": 1,
-            "service": json.loads(json.dumps(data, cls=DjangoJSONEncoder)),
-            "app_id": app.ID if app else None,
-            "app_k8s_name": app.k8s_app if app else None,
-        }
-        if service.extend_method == 'vm' and service.create_status == 'complete':
-            if tenant is None:
-                raise ServiceHandleException('missing recovery context', '无法确认原虚拟机，已停止回收', 409)
-            from console.services.component_recycle import ComponentRecycleService
-
-            data['recovery_metadata']['vm'] = ComponentRecycleService(region_api=region_api).capture_vm(tenant, service)
-        trash_service = recycle_bin_repo.create_trash_service(**data)
-
-        # 如果这个组件属于模型安装应用, 则删除最后一个组件后同时删除安装应用关系。
-        if service.tenant_service_group_id > 0:
-            count = service_repo.get_services_by_service_group_id(
-                service.tenant_service_group_id).count()  # type: ignore[arg-type]
-            if count <= 1:
-                tenant_service_group_repo.delete_tenant_service_group_by_pk(
-                    service.tenant_service_group_id)  # type: ignore[arg-type]
-
-        service.delete()
-        return trash_service
-
-    def move_service_relation_info_recycle_bin(self, tenant: Tenants, service: TenantServiceInfo) -> None:
-        # 1.如果组件依赖其他组件，将组件对应的关系放入回收站
-        relations = dep_relation_repo.get_service_dependencies(tenant.tenant_id, service.service_id)
-        if relations:
-            for r in relations:
-                r_data = r.to_dict()
-                r_data.pop("ID")
-                relation_recycle_bin_repo.create_trash_service_relation(**r_data)
-                r.delete()
-        # 如果组件被其他应用下的组件依赖，将组件对应的关系删除
-        relations = dep_relation_repo.get_dependency_by_dep_id(tenant.tenant_id, service.service_id)
-        if relations:
-            relations.delete()
-        # 如果组件关系回收站有被此组件依赖的组件，将信息及其对应的数据中心的依赖关系删除
-        recycle_relations = relation_recycle_bin_repo.get_by_dep_service_id(service.service_id)
-        if recycle_relations:
-            for recycle_relation in recycle_relations:
-                task: dict = dict()
-                task["dep_service_id"] = recycle_relation.dep_service_id
-                task["tenant_id"] = tenant.tenant_id
-                task["dep_service_type"] = "v"
-                task["enterprise_id"] = tenant.enterprise_id
-                try:
-                    region_api.delete_service_dependency(service.service_region, tenant.tenant_name, service.service_alias,
-                                                         task)
-                except Exception as e:
-                    logger.exception(e)
-                recycle_relation.delete()
 
     def __is_service_bind_domain(self, service: TenantServiceInfo) -> bool:
         domains = domain_repo.get_service_domains(service.service_id)
@@ -1465,46 +1394,30 @@ class AppManageService(AppManageBase):
                 return code, msg
         # 组件在哪个应用下
         app = self.get_app_by_service(service)
-        if not is_force:
-            # 如果不是真删除，将数据备份,删除tenant_service表中的数据
-            with transaction.atomic():
-                self.move_service_into_recycle_bin(service, tenant=tenant)
-                # 组件关系移除
-                self.move_service_relation_info_recycle_bin(tenant, service)
-            code = 200
-            msg = "success"
-            return code, msg
-        else:
-            try:
-                code, msg = self.truncate_service(tenant, service, user, app)
-                if code != 200:
-                    return code, msg
-                else:
-                    msg = "success"
-                    return code, msg
-            except Exception as e:
-                logger.exception(e)
-                code = 507
-                msg = "删除异常"
+        try:
+            code, msg = self.truncate_service(tenant, service, user, app)
+            if code != 200:
                 return code, msg
+            else:
+                msg = "success"
+                return code, msg
+        except Exception as e:
+            logger.exception(e)
+            code = 507
+            msg = "删除异常"
+            return code, msg
 
     @transaction.atomic
     def delete_again(self, user: Any, tenant: Tenants, service: TenantServiceInfo, is_force: bool) -> None:
         # 组件在哪个应用下
         app = self.get_app_by_service(service)
-        if not is_force:
-            # 如果不是真删除，将数据备份,删除tenant_service表中的数据
-            self.move_service_into_recycle_bin(service, tenant=tenant)
-            # 组件关系移除
-            self.move_service_relation_info_recycle_bin(tenant, service)
-        else:
-            try:
-                self.really_delete_service(tenant, service, user, app=app)
-            except ServiceHandleException as e:
-                raise e
-            except Exception as e:
-                logger.exception(e)
-                raise ServiceHandleException(msg="delete component {} failure".format(service.service_alias), msg_show="组件删除失败")
+        try:
+            self.really_delete_service(tenant, service, user, app=app)
+        except ServiceHandleException as e:
+            raise e
+        except Exception as e:
+            logger.exception(e)
+            raise ServiceHandleException(msg="delete component {} failure".format(service.service_alias), msg_show="组件删除失败")
 
     def really_delete_service(self,
                               tenant: Tenants,

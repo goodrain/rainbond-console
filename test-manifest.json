@@ -4577,6 +4577,24 @@
       "status": "active"
     },
     {
+      "id": "console.component-delete.normal-without-recycle",
+      "title": "Delete the selected component normally while retaining legacy recycle history",
+      "title_zh": "正常删除目标组件且保留旧回收历史",
+      "interface_type": "service_method",
+      "interface": "console.services.app_actions.app_manage.AppManageService.delete",
+      "code_paths": [
+        "console/services/app_actions/app_manage.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/component_delete_semantics_test.py",
+          "selector": "NormalComponentDeletionTests"
+        }
+      ],
+      "test_type": "regression",
+      "status": "active"
+    },
+    {
       "id": "console.component-delete.region-payload-isolation",
       "title": "Keep region-only deletion fields out of database records",
       "title_zh": "区域删除参数不写入数据库记录",
@@ -4589,6 +4607,24 @@
         {
           "path": "console/tests/app_manage_test.py",
           "selector": "AppManageDeleteRecordIdempotencyTests.test_delete_record_payload_excludes_region_only_fields_for_incomplete_service"
+        }
+      ],
+      "test_type": "regression",
+      "status": "active"
+    },
+    {
+      "id": "console.component-delete.removed-recycle-http",
+      "title": "Remove recycle mutations without removing VM snapshot restore routes",
+      "title_zh": "移除回收入口并保留虚拟机快照恢复路由",
+      "interface_type": "view_endpoint",
+      "interface": "/console/teams/{team}/recycle-bin",
+      "code_paths": [
+        "console/urls/__init__.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/component_delete_semantics_test.py",
+          "selector": "RemovedRecycleEndpointTests"
         }
       ],
       "test_type": "regression",
@@ -4659,50 +4695,6 @@
       "status": "active"
     },
     {
-      "id": "console.component-recycle.atomic-retry",
-      "title": "Roll back partial recycle changes and allow retries",
-      "title_zh": "回滚部分回收变更并允许重试",
-      "interface_type": "service_method",
-      "interface": "console.services.app_actions.app_manage.AppManageService.delete",
-      "code_paths": [
-        "console/services/app_actions/app_manage.py"
-      ],
-      "tests": [
-        {
-          "path": "console/tests/app_manage_test.py",
-          "selector": "AppManageRecycleFieldProjectionTests.test_recycle_failure_deleting_original_rolls_back_and_can_retry"
-        },
-        {
-          "path": "console/tests/app_manage_test.py",
-          "selector": "AppManageRecycleFieldProjectionTests.test_relation_move_failure_rolls_back_single_and_batch_delete_and_can_retry"
-        }
-      ],
-      "test_type": "regression",
-      "status": "active"
-    },
-    {
-      "id": "console.component-recycle.field-projection",
-      "title": "Project current component fields onto the recycle model",
-      "title_zh": "将当前组件字段投影到回收模型",
-      "interface_type": "dao_method",
-      "interface": "console.repositories.app.ServiceRecycleBinRepository.create_trash_service",
-      "code_paths": [
-        "console/repositories/app.py"
-      ],
-      "tests": [
-        {
-          "path": "console/tests/app_manage_test.py",
-          "selector": "AppManageRecycleFieldProjectionTests.test_recycle_preserves_declared_fields_and_removes_original_after_insert"
-        },
-        {
-          "path": "console/tests/app_manage_test.py",
-          "selector": "AppManageRecycleFieldProjectionTests.test_recycle_failure_before_insert_preserves_original_for_retry"
-        }
-      ],
-      "test_type": "regression",
-      "status": "active"
-    },
-    {
       "id": "console.component-recycle.original-vm-recovery",
       "title": "Recover original recycled VM",
       "title_zh": "回收站原虚拟机恢复与安全删除",
@@ -4721,7 +4713,7 @@
         }
       ],
       "test_type": "integration",
-      "status": "active"
+      "status": "retired"
     },
     {
       "id": "console.component-type.daemonset",
@@ -5530,6 +5522,25 @@
       "status": "active"
     },
     {
+      "id": "console.component.legacy-recycle-records",
+      "title": "Read existing legacy recycle records without exposing recovery mutations",
+      "title_zh": "只读兼容已有回收历史记录",
+      "interface_type": "dao_method",
+      "interface": "console.repositories.app.ServiceRecycleBinRepository.get_team_trash_services",
+      "code_paths": [
+        "console/models/main.py",
+        "console/repositories/app.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/service_recycle_fields_test.py",
+          "selector": "LegacyRecycleRecordReadTests"
+        }
+      ],
+      "test_type": "regression",
+      "status": "active"
+    },
+    {
       "id": "console.component.list",
       "title": "List components in application",
       "title_zh": "查看应用组件列表",
@@ -6054,25 +6065,6 @@
         {
           "path": "console/tests/mcp_query_service_test.py",
           "selector": "MCPQueryServiceApplicationToolTests.test_manage_component_probe_summary_returns_probe_snapshot"
-        }
-      ],
-      "test_type": "regression",
-      "status": "active"
-    },
-    {
-      "id": "console.component.recycle-model-fields",
-      "title": "Map component fields into recycle records",
-      "title_zh": "Map component fields into recycle records",
-      "interface_type": "service_method",
-      "interface": "console.repositories.app.ServiceRecycleBinRepository.create_trash_service",
-      "code_paths": [
-        "console/repositories/app.py",
-        "console/models/main.py"
-      ],
-      "tests": [
-        {
-          "path": "console/tests/service_recycle_fields_test.py",
-          "selector": "RecycleModelFieldsTests"
         }
       ],
       "test_type": "regression",
