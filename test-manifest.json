@@ -7409,6 +7409,111 @@
       "status": "active"
     },
     {
+      "id": "console.file-manager.scoped-batch-operations",
+      "title": "Proxy batch file operations within authenticated component scope",
+      "title_zh": "Proxy batch file operations within authenticated component scope",
+      "interface_type": "workflow",
+      "interface": "console.views.file_operate.FileOperateProxyView",
+      "code_paths": [
+        "console/views/file_operate.py",
+        "console/urls/__init__.py",
+        "console/views/app_overview.py",
+        "console/utils/realtime_proxy.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/file_operate_access_test.py",
+          "selector": "FileOperateAccessTests.test_batch_operations_use_authenticated_component_proxy_and_routes"
+        },
+        {
+          "path": "console/tests/file_operate_access_test.py",
+          "selector": "FileOperateAccessTests.test_metadata_only_file_context_does_not_list_the_container"
+        },
+        {
+          "path": "console/tests/file_operate_access_test.py",
+          "selector": "FileOperateAccessTests.test_automatic_file_upstream_uses_configured_region_host"
+        }
+      ],
+      "test_type": "regression",
+      "status": "active"
+    },
+    {
+      "id": "console.file-operate.authenticated-component-proxy",
+      "title": "Authenticate and authorize component file management",
+      "title_zh": "Authenticate and authorize component file management",
+      "interface_type": "view_endpoint",
+      "interface": "FileOperateProxyView",
+      "code_paths": [
+        "console/views/file_operate.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/file_operate_access_test.py",
+          "selector": "FileOperateAccessTests"
+        }
+      ],
+      "test_type": "regression",
+      "status": "active"
+    },
+    {
+      "id": "console.file-operate.generic-proxy-denial",
+      "title": "Prevent anonymous generic proxy access to container files",
+      "title_zh": "Prevent anonymous generic proxy access to container files",
+      "interface_type": "view_endpoint",
+      "interface": "RegionRealtimeProxyView.dispatch",
+      "code_paths": [
+        "console/views/realtime_proxy.py",
+        "console/utils/realtime_proxy.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/file_operate_access_test.py",
+          "selector": "FileOperateAccessTests"
+        }
+      ],
+      "test_type": "regression",
+      "status": "active"
+    },
+    {
+      "id": "console.file-operate.raw-authorized-transfer",
+      "title": "Preserve raw multipart and streaming transfers with trusted component credentials",
+      "title_zh": "Preserve raw multipart and streaming transfers with trusted component credentials",
+      "interface_type": "workflow",
+      "interface": "proxy_http_request(file_scope)",
+      "code_paths": [
+        "console/utils/realtime_proxy.py",
+        "console/views/file_operate.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/file_operate_access_test.py",
+          "selector": "FileOperateAccessTests"
+        }
+      ],
+      "test_type": "regression",
+      "status": "active"
+    },
+    {
+      "id": "console.file-operate.scoped-file-url",
+      "title": "Return a component file proxy address compatible with the existing UI",
+      "title_zh": "Return a component file proxy address compatible with the existing UI",
+      "interface_type": "view_endpoint",
+      "interface": "ManageFile.get",
+      "code_paths": [
+        "console/views/app_overview.py",
+        "console/urls/__init__.py",
+        "console/utils/realtime_proxy.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/file_operate_access_test.py",
+          "selector": "FileOperateAccessTests"
+        }
+      ],
+      "test_type": "regression",
+      "status": "active"
+    },
+    {
       "id": "console.first-deploy.concurrent-record-cleanup",
       "title": "Ignore concurrent first deploy tracker cleanup",
       "title_zh": "兼容首次部署追踪记录并发清理",
