@@ -250,3 +250,111 @@ class VMSourceMediaLayoutTests(SimpleTestCase):
                         mock.patch.object(vms, "_get_vm_native_installer_media_selected", return_value=None):
                     disks = vms.list_vm_disks(service, [volume])
                 self.assertEqual(["volume"], [v["source_kind"] for v in disks])
+
+    # capability_id: rainbond-console.vm-disks.native-selected-iso-layout
+    def test_normal_root_volume_round_trip_keeps_native_selected_verified_iso_visible(self):
+        import json
+        from console.tests.vm_source_media_test import make_version, build_list
+        from console.services.virtual_machine import region_api
+        asset, service = make_asset(), make_source()
+        runtime = {"asset_id": asset.ID, "boot_source_format": "img", "disk_layout": vms.build_initial_vm_disk_layout("img")}
+        volume = {"ID": 494, "volume_name": "disk", "volume_path": "/disk", "volume_type": "nfs-storage", "pvc_count": 1}
+        rows = []
+
+        def persist(_tenant, _service, name, _kind, value, **_kwargs):
+            if name == "vm_disk_layout":
+                runtime["disk_layout"] = json.loads(value)
+
+        with mock.patch.object(vms, "get_vm_runtime_config", side_effect=lambda _: copy.deepcopy(runtime)), \
+                mock.patch.object(vms, "get_vm_asset_for_service", return_value=asset), \
+                mock.patch.object(vms, "_get_vm_source_media_service", return_value=service), \
+                mock.patch("console.services.virtual_machine.Tenants.objects.only") as tenants, \
+                mock.patch("console.services.virtual_machine.TenantServiceInfo.objects.filter") as services, \
+                mock.patch.object(region_api, "get_service_build_versions", side_effect=lambda *_: build_list(rows)), \
+                mock.patch.object(region_api, "check_service_status", return_value={"bean": {
+                    "service_id": SID, "vm_installer_media_selected": True}}) as native, \
+                mock.patch.object(vms, "_persist_managed_k8s_attribute", side_effect=persist):
+            tenants.return_value.get.return_value = SimpleNamespace(tenant_name="team", enterprise_id="enterprise")
+            services.return_value.first.return_value = service
+            # The normal add_service_volume caller lists and saves this merged
+            # root before Builder has published its trusted media result.
+            initial = vms.list_vm_disks(service, [volume])
+            vms.save_vm_disk_layout(TENANT, SID, initial, sync_context={"region_name": REGION})
+            self.assertEqual("disk", runtime["disk_layout"][0]["disk_name"])
+            native.assert_not_called()
+            rows.append(make_version())
+            observed = vms.list_vm_disks(service, [volume])
+        self.assertEqual(["installer_media", "volume"], [d["source_kind"] for d in observed])
+        self.assertEqual(["cdrom", "disk"], [d["device_type"] for d in observed])
+        self.assertEqual([0, 1], [d["order_index"] for d in observed])
+        self.assertEqual([True, False], [d["boot"] for d in observed])
+        native.assert_called_once_with(REGION, "team", service.service_alias, "enterprise", polling=True)
+        self.assertEqual("img", runtime["boot_source_format"])
+        self.assertEqual("img", asset.format)
+        asset.save.assert_not_called()
+
+    def test_renamed_initial_root_uses_native_tristate_without_reinserting_ejected_iso(self):
+        asset, service = make_asset(), make_source()
+        for selected, count, expected in [(True, 1, 2), (False, 0, 1), (False, 1, 1), (None, 0, 2), (None, 1, 1)]:
+            with self.subTest(selected=selected, count=count):
+                layout = vms.build_initial_vm_disk_layout("img")
+                layout[0]["disk_name"] = "disk"
+                runtime = {"asset_id": asset.ID, "boot_source_format": "img", "disk_layout": layout}
+                volume = {"volume_name": "disk", "volume_path": "/disk", "pvc_count": count}
+                with mock.patch.object(vms, "get_vm_runtime_config", return_value=runtime), \
+                        mock.patch.object(vms, "get_vm_asset_for_service", return_value=asset), \
+                        mock.patch.object(vms, "_resolve_vm_source_media", return_value=projection()), \
+                        mock.patch.object(vms, "_get_vm_native_installer_media_selected", return_value=selected):
+                    self.assertEqual(expected, len(vms.list_vm_disks(service, [volume])))
+        runtime = {"asset_id": asset.ID, "boot_source_format": "iso", "disk_layout": layout}
+        with mock.patch.object(vms, "get_vm_runtime_config", return_value=runtime), \
+                mock.patch.object(vms, "get_vm_asset_for_service", return_value=asset), \
+                mock.patch.object(vms, "_resolve_vm_source_media", return_value=projection()), \
+                mock.patch.object(vms, "_get_vm_native_installer_media_selected", return_value=True) as native:
+            self.assertEqual(["volume"], [d["source_kind"] for d in vms.list_vm_disks(service, [volume])])
+        native.assert_not_called()
+
+    def test_initial_layout_semantics_ignore_only_the_display_name(self):
+        initial = vms.build_initial_vm_disk_layout("img")
+        renamed = copy.deepcopy(initial)
+        renamed[0]["disk_name"] = "disk"
+        self.assertTrue(vms._matches_initial_vm_disk_layout(renamed, "img"))
+        for field, value in [("device_type", "lun"), ("source_kind", "container_disk"), ("disk_role", "data")]:
+            with self.subTest(field=field):
+                altered = copy.deepcopy(renamed)
+                altered[0][field] = value
+                if field == "disk_role":
+                    altered[0]["disk_key"] = "data"
+                self.assertFalse(vms._matches_initial_vm_disk_layout(altered, "img"))
+        extra = copy.deepcopy(renamed)
+        extra.append({
+            "disk_key": "data",
+            "disk_role": "data",
+            "source_kind": "volume",
+            "device_type": "disk",
+            "order_index": 1
+        })
+        self.assertFalse(vms._matches_initial_vm_disk_layout(extra, "img"))
+
+    def test_client_media_and_unknown_version_cannot_promote_renamed_root_layout(self):
+        import json
+        from console.tests.vm_source_media_test import make_version, build_list
+        from console.services.virtual_machine import region_api
+        asset = make_asset(extra_json=json.dumps({"vm_source_media": "iso", "vm_source_media_status": "verified"}))
+        service = make_source()
+        layout = vms.build_initial_vm_disk_layout("img")
+        layout[0]["disk_name"] = "disk"
+        runtime = {"asset_id": asset.ID, "boot_source_format": "img", "disk_layout": layout}
+        volume = {"volume_name": "disk", "volume_path": "/disk", "pvc_count": 1}
+        for row in [make_version(""), make_version(final_status="failure"), make_version(service_id="f" * 32)]:
+            with self.subTest(row=row), \
+                    mock.patch.object(vms, "get_vm_runtime_config", return_value=copy.deepcopy(runtime)), \
+                    mock.patch.object(vms, "get_vm_asset_for_service", return_value=asset), \
+                    mock.patch.object(vms, "_get_vm_source_media_service", return_value=service), \
+                    mock.patch("console.services.virtual_machine.Tenants.objects.only") as tenants, \
+                    mock.patch.object(region_api, "get_service_build_versions", return_value=build_list([row])), \
+                    mock.patch.object(vms, "_get_vm_native_installer_media_selected", return_value=True) as native:
+                tenants.return_value.get.return_value = SimpleNamespace(tenant_name="team")
+                self.assertEqual(["volume"], [d["source_kind"] for d in vms.list_vm_disks(service, [volume])])
+                native.assert_not_called()
+        asset.save.assert_not_called()

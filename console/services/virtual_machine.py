@@ -660,8 +660,8 @@ class VirtualMachineService(object):
         runtime = self._project_vm_source_media_runtime(runtime, media)
         runtime["boot_source_format"] = self._resolve_vm_boot_source_format_for_runtime(runtime, asset)
         declared = str(runtime.get("declared_boot_source_format") or "").lower()
-        if (media["vm_source_media"] == "iso" and declared != "iso" and runtime.get("disk_layout") and
-                self._normalize_vm_disk_layout_items(runtime["disk_layout"]) == self.build_initial_vm_disk_layout(declared)):
+        if (media["vm_source_media"] == "iso" and declared != "iso" and runtime.get("disk_layout")
+                and self._matches_initial_vm_disk_layout(runtime["disk_layout"], declared)):
             runtime["vm_installer_media_selected"] = self._get_vm_native_installer_media_selected(service)
         volume_items = self._build_vm_volume_disk_items(volumes or [])
         layout = self._resolve_vm_disk_layout_for_service(runtime, asset, volume_items)
@@ -1678,16 +1678,28 @@ class VirtualMachineService(object):
                     items[-1][field] = volume_data[field]
         return items
 
+    def _matches_initial_vm_disk_layout(self, disk_layout: Any, boot_source_format: str) -> bool:
+        # Normal volume list/save replaces the initial display name with the
+        # volume name. Only that label is irrelevant to the initial selection.
+        actual = self._normalize_vm_disk_layout_items(disk_layout)
+        initial = self.build_initial_vm_disk_layout(boot_source_format)
+        return [{
+            key: value
+            for key, value in item.items() if key != "disk_name"
+        } for item in actual] == [{
+            key: value
+            for key, value in item.items() if key != "disk_name"
+        } for item in initial]
+
     def _resolve_vm_disk_layout_for_service(self, runtime: dict, asset: Any, volume_items: list) -> list:
         current_layout = runtime.get("disk_layout") or []
         if current_layout:
             declared = str(runtime.get("declared_boot_source_format") or "").lower()
-            automatic = self.build_initial_vm_disk_layout(boot_source_format=declared)
             counts = [item.get("pvc_count") for item in volume_items if item.get("disk_key") == VM_DISK_ROOT_KEY]
             unbound_root_observed = len(counts) == 1 and type(counts[0]) is int and counts[0] == 0
             selected = runtime.get("vm_installer_media_selected")
             if (runtime.get("vm_source_media") == "iso" and declared != "iso"
-                    and self._normalize_vm_disk_layout_items(current_layout) == automatic
+                    and self._matches_initial_vm_disk_layout(current_layout, declared)
                     and (selected is True or (selected is None and unbound_root_observed))):
                 # Selected native template configuration is not a claim that
                 # the guest has mounted the CD or booted the installer.

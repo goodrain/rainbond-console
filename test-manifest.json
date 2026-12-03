@@ -15848,6 +15848,24 @@
       "status": "active"
     },
     {
+      "id": "rainbond-console.vm-disks.native-selected-iso-layout",
+      "title": "Keep verified native ISO visible after normal root volume save",
+      "title_zh": "Keep verified native ISO visible after normal root volume save",
+      "interface_type": "workflow",
+      "interface": "VirtualMachineService.list_vm_disks",
+      "code_paths": [
+        "console/services/virtual_machine.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/vm_source_media_layout_test.py",
+          "selector": "VMSourceMediaLayoutTests::test_normal_root_volume_round_trip_keeps_native_selected_verified_iso_visible"
+        }
+      ],
+      "test_type": "regression",
+      "status": "active"
+    },
+    {
       "id": "rainbond-console.vm-export.asset-ready-storage-status",
       "title": "VM asset readiness requires ready status and image url",
       "title_zh": "虚拟机资产就绪需要 ready 状态与镜像地址",
