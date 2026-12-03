@@ -76,10 +76,29 @@ def prepare_managed_installation(tenant, region, backend, plugin_id, region_app_
     }
     for name, value in values.items():
         existing = env_var_service.get_env_by_attr_name(tenant, backend, name)
-        if existing and existing.attr_value == value:
-            continue
         if existing:
-            code, _, _ = env_var_service.update_env_by_env_id(tenant, backend, str(existing.ID), name, value, 'plugin-install')
+            # A failed application upgrade can roll back Region rows while the
+            # Console still records the requested values. Reconcile both stores.
+            try:
+                code, _, _ = env_var_service.update_env_by_env_id(
+                    tenant, backend, str(existing.ID), name, value, 'plugin-install')
+            except api.CallApiError as error:
+                if (not isinstance(error.body, dict)
+                        or 'record not found' not in str(error.body.get('msg', ''))):
+                    raise
+                try:
+                    api.add_service_env(region.region_name, tenant.tenant_name, backend.service_alias, {
+                        'service_id': backend.service_id, 'container_port': existing.container_port,
+                        'name': name, 'attr_name': name, 'attr_value': value, 'is_change': True,
+                        'env_name': name, 'env_value': value, 'scope': existing.scope,
+                        'enterprise_id': tenant.enterprise_id, 'operator': 'plugin-install',
+                    })
+                except api.CallApiError as create_error:
+                    if (not isinstance(create_error.body, dict)
+                            or 'record already exist' not in str(create_error.body.get('msg', ''))):
+                        raise
+                code, _, _ = env_var_service.update_env_by_env_id(
+                    tenant, backend, str(existing.ID), name, value, 'plugin-install')
         else:
             code, _, _ = env_var_service.add_service_env_var(tenant=tenant,
                                                              service=backend,
