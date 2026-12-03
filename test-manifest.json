@@ -4446,6 +4446,29 @@
       "status": "active"
     },
     {
+      "id": "console.cnb.architecture-policy",
+      "title": "Preserve verified CNB architecture capabilities and component target",
+      "title_zh": "Preserve verified CNB architecture capabilities and component target",
+      "interface_type": "workflow",
+      "interface": "console.utils.cnb_build.build_cnb_version_policy",
+      "code_paths": [
+        "console/utils/cnb_build.py",
+        "console/services/service_services.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/cnb_architecture_policy_test.py",
+          "selector": "CNBArchitecturePolicyTests"
+        },
+        {
+          "path": "console/tests/buildsource_info_test.py",
+          "selector": "BuildSourceInfoServiceTests.test_service_architecture_is_attached_to_region_cnb_capability"
+        }
+      ],
+      "test_type": "regression",
+      "status": "active"
+    },
+    {
       "id": "console.code-webhook.null-commit-message",
       "title": "Handle null code webhook commit messages",
       "title_zh": "处理代码仓库 Webhook 空提交消息",
