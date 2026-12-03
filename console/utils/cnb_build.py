@@ -532,7 +532,12 @@ def extract_cnb_envs_from_runtime_info(runtime_info):
     return cnb_envs
 
 
-def build_cnb_version_policy(language, records, fallback_versions):
+def _normalize_cnb_architecture(value):
+    value = str(value or "").strip().lower()
+    return {"x86_64": "amd64", "x64": "amd64", "aarch64": "arm64"}.get(value, value)
+
+
+def build_cnb_version_policy(language, records, fallback_versions, target_architecture=""):
     definition = get_cnb_policy_definition(language)
     if not definition:
         return {}
@@ -540,6 +545,7 @@ def build_cnb_version_policy(language, records, fallback_versions):
     visible_versions = []
     allowed_versions = []
     default_version = ""
+    architecture_sets = []
 
     for record in records or []:
         if not isinstance(record, dict):
@@ -551,6 +557,11 @@ def build_cnb_version_policy(language, records, fallback_versions):
         if not normalized_version:
             continue
 
+        if "supported_architectures" in record:
+            declared = record["supported_architectures"]
+            architectures = {_normalize_cnb_architecture(value) for value in declared} if isinstance(declared, list) else set()
+            architecture_sets.append(architectures.intersection({"amd64", "arm64"}))
+
         if _is_truthy(record.get("show", record.get("is_show", True))):
             _append_unique(visible_versions, normalized_version)
         if _is_truthy(record.get("is_allowed", True)):
@@ -561,15 +572,18 @@ def build_cnb_version_policy(language, records, fallback_versions):
     visible_versions = _sort_cnb_policy_versions(visible_versions)
     allowed_versions = _sort_cnb_policy_versions(allowed_versions)
 
-    return {
-        definition["policy_key"]: {
-            definition["runtime_key"]: {
-                "visible_versions": visible_versions,
-                "allowed_versions": allowed_versions,
-                "default_version": default_version,
-            }
-        }
+    runtime_policy = {
+        "visible_versions": visible_versions,
+        "allowed_versions": allowed_versions,
+        "default_version": default_version,
     }
+    if architecture_sets:
+        # A language-level capability must not overclaim a version's support.
+        # Omit metadata entirely for older Region responses; absence is unknown.
+        runtime_policy["supported_architectures"] = sorted(set.intersection(*architecture_sets))
+        if target_architecture:
+            runtime_policy["target_architecture"] = _normalize_cnb_architecture(target_architecture)
+    return {definition["policy_key"]: {definition["runtime_key"]: runtime_policy}}
 
 
 def policy_summary_to_snapshot(language, summary):
@@ -581,7 +595,7 @@ def policy_summary_to_snapshot(language, summary):
     if not runtime_block:
         return {}
 
-    return {
+    snapshot = {
         "version": 1,
         "languages": {
             definition["policy_key"]: {
@@ -592,6 +606,13 @@ def policy_summary_to_snapshot(language, summary):
             }
         }
     }
+
+    policy_snapshot = snapshot["languages"][definition["policy_key"]]
+    if "supported_architectures" in runtime_block:
+        policy_snapshot["supported_architectures"] = list(runtime_block["supported_architectures"])
+    if "target_architecture" in runtime_block:
+        policy_snapshot["target_architecture"] = runtime_block["target_architecture"]
+    return snapshot
 
 
 def normalize_source_build_config(language,
