@@ -873,6 +873,7 @@ class AppService(object):
     def get_service_status(self, tenant: Tenants, service: TenantServiceInfo, polling: bool = False) -> dict:
         """获取组件状态"""
         start_time = ""
+        vm_installer_media_selected = None
         vm_guest = normalize_vm_guest_status(None, fallback_reason="read_failed")
         try:
             body = region_api.check_service_status(service.service_region,
@@ -885,6 +886,8 @@ class AppService(object):
             status = bean["cur_status"]
             start_time = bean["start_time"]
             vm_restore = bean.get("vm_restore", {})
+            if type(bean.get("vm_installer_media_selected")) is bool:
+                vm_installer_media_selected = bean["vm_installer_media_selected"]
             vm_guest = normalize_vm_guest_status(bean.get("vm_guest"))
         except Exception as e:
             logger.exception(e)
@@ -895,6 +898,8 @@ class AppService(object):
         status_info_map["vm_restore"] = vm_restore
         if getattr(service, "extend_method", "") == "vm":
             status_info_map["vm_guest"] = vm_guest
+            if vm_installer_media_selected is not None:
+                status_info_map["vm_installer_media_selected"] = vm_installer_media_selected
         return status_info_map
 
     def create_region_service(self,
