@@ -26,6 +26,7 @@ from console.views.delivery_templates import (
     DeliveryTaskRetryView,
     DeliveryTaskUpgradeView,
     DeliveryListingWithdrawalView,
+    DeliveryReviewPolicyView,
 )
 from console.views.team_applications import TeamApplicationsView, TeamApplicationReviewView
 from console.captcha.captcha_code import CaptchaView
@@ -679,6 +680,8 @@ urlpatterns = [
     re_path(
         r'^teams/(?P<team_name>[\w-]+)/groups/(?P<app_id>[\w-]+)/delivery-templates/versions/(?P<version_id>[\w-]+)'
         r'/(?P<operation>installations|exports|listing-requests)$', DeliveryOperationView.as_view()),
+    re_path(r'^enterprises/(?P<enterprise_id>[\w-]+)/development-deliveries/review-policy$',
+            DeliveryReviewPolicyView.as_view()),
     re_path(r'^enterprises/(?P<enterprise_id>[\w-]+)/development-deliveries$', DevelopmentDeliveriesView.as_view()),
     re_path(r'^enterprises/(?P<enterprise_id>[\w-]+)/listing-requests/(?P<request_id>[\w-]+)/review$',
             DeliveryReviewView.as_view()),

@@ -166,7 +166,7 @@ class DeliveryWorkflowTest(unittest.TestCase):
     def setUpClass(cls):
         cls.tables = [
             models.DeliveryTemplate, models.DeliveryTemplateVersion, models.DeliveryTask, models.DeliveryTaskItem,
-            models.DeliveryListingRequest
+            models.DeliveryListingRequest, models.DeliveryReviewPolicy
         ]
         from django.db.migrations.state import ProjectState
         migration_path = Path(__file__).parents[1] / "migrations/0011_independent_delivery_templates.py"
@@ -195,7 +195,29 @@ class DeliveryWorkflowTest(unittest.TestCase):
                 Path(__file__).parents[1] / "migrations/0013_delivery_template_details.py")
             details_module = importlib.util.module_from_spec(details_spec)
             details_spec.loader.exec_module(details_module)
-            details_module.Migration("0013_delivery_template_details", "console").apply(state, editor)
+            state = details_module.Migration("0013_delivery_template_details", "console").apply(state, editor)
+            policy_spec = importlib.util.spec_from_file_location(
+                "delivery_policy_migration", Path(__file__).parents[1] / "migrations/0014_delivery_review_policy.py")
+            policy_module = importlib.util.module_from_spec(policy_spec)
+            policy_spec.loader.exec_module(policy_module)
+            legacy_template = state.apps.get_model("console", "DeliveryTemplate").objects.create(
+                enterprise_id="legacy", team_name="team", region_name="region", app_id="1", app_name="Legacy")
+            legacy_version = state.apps.get_model("console", "DeliveryTemplateVersion").objects.create(
+                template=legacy_template, version="1.0", creator_id=1, creator_name="Legacy", manifest={},
+                source_baseline={}, digest="legacy")
+            legacy_listing = state.apps.get_model("console", "DeliveryListingRequest").objects.create(
+                version_id=legacy_version.id, destination={}, reason="Legacy", applicant_id=1, applicant_name="Legacy")
+            approved_listing = state.apps.get_model("console", "DeliveryListingRequest").objects.create(
+                version_id=legacy_version.id, destination={"type": "local"}, reason="Approved", applicant_id=1,
+                applicant_name="Legacy", status="approved", publication_status="published", reviewer_name="Reviewer")
+            policy_module.Migration("0014_delivery_review_policy", "console").apply(state, editor)
+            approved = models.DeliveryListingRequest.objects.get(id=approved_listing.id)
+            assert approved.review_required is True and approved.status == "approved"
+            assert approved.publication_status == "published" and approved.reviewer_name == "Reviewer"
+            migrated = models.DeliveryListingRequest.objects.get(id=legacy_listing.id)
+            assert migrated.review_required is True and migrated.status == "pending"
+            assert migrated.publication_task_id is None
+            assert not models.DeliveryReviewPolicy.objects.exists()
 
     def setUp(self):
         with connection.cursor() as cursor:
@@ -203,6 +225,8 @@ class DeliveryWorkflowTest(unittest.TestCase):
                 cursor.execute('DELETE FROM "{}"'.format(table._meta.db_table))
         self.gateway = Gateway()
         self.service = DeliveryService(models=models, gateway=self.gateway)
+        # Existing scenarios explicitly exercise the opt-in review workflow.
+        self.service.update_review_policy(SCOPE["enterprise_id"], True)
 
     def create_version(self, data, request_key=None):
         if not self.service.repo.templates(SCOPE).exists():
@@ -214,6 +238,157 @@ class DeliveryWorkflowTest(unittest.TestCase):
         self.service.advance(job.id)
         self.service.advance(job.id)
         return self.service.publish(USER, SCOPE, job.id)
+
+    def test_policy_defaults_off_and_is_isolated_by_enterprise(self):
+        self.assertFalse(self.service.review_policy("new-enterprise")["local_market_review_enabled"])
+        self.service.update_review_policy("new-enterprise", True)
+        self.assertTrue(self.service.review_policy("new-enterprise")["local_market_review_enabled"])
+        self.assertFalse(self.service.review_policy("another-enterprise")["local_market_review_enabled"])
+        for invalid in (None, 0, 1, "false", "true", {}, []):
+            with self.subTest(invalid=invalid), self.assertRaises(DeliveryError):
+                self.service.update_review_policy("new-enterprise", invalid)
+        self.service.update_review_policy("new-enterprise", False)
+        self.assertFalse(self.service.review_policy("new-enterprise")["local_market_review_enabled"])
+
+    def test_review_disabled_publishes_without_reason_and_preserves_approved_history(self):
+        self.service.update_review_policy(SCOPE["enterprise_id"], False)
+        version = self.create_version(PAYLOAD)
+        listing = self.service.listing(USER, SCOPE, version.id, {})
+        self.assertEqual(listing.status, "approved")
+        self.assertFalse(listing.review_required)
+        self.assertEqual(listing.publication_status, "publishing")
+        self.assertEqual(listing.reviewer_name, "")
+        self.assertIsNotNone(listing.reviewed_at)
+        self.service.advance(listing.publication_task_id)
+        self.service.advance(listing.publication_task_id)
+        listing.refresh_from_db()
+        self.assertEqual(listing.publication_status, "published")
+        self.service.update_review_policy(SCOPE["enterprise_id"], True)
+        result = self.service.listing_data(listing)
+        self.assertEqual(result["status"], "approved")
+        self.assertTrue(result["auto_approved"])
+        self.assertFalse(result["review_required"])
+        with self.assertRaises(DeliveryError):
+            self.service.review(USER, listing.id, "approved", "", admin=True)
+        with self.assertRaises(DeliveryError):
+            self.service.listing(USER, SCOPE, version.id, {"reason": "Again"})
+
+    def test_disabling_review_keeps_pending_until_cancelled_and_resubmitted(self):
+        version = self.create_version(PAYLOAD)
+        old = self.service.listing(USER, SCOPE, version.id, {"reason": "Review"})
+        self.service.update_review_policy(SCOPE["enterprise_id"], False)
+        old.refresh_from_db()
+        self.assertEqual(old.status, "pending")
+        self.assertTrue(old.review_required)
+        self.assertIsNone(old.publication_task_id)
+        with self.assertRaises(DeliveryError):
+            self.service.listing(USER, SCOPE, version.id, {})
+        self.service.withdraw_listing(USER, SCOPE, version.id, old.id, "cancel")
+        new = self.service.listing(USER, SCOPE, version.id, {})
+        self.assertNotEqual(new.id, old.id)
+        self.assertEqual(new.status, "approved")
+        self.assertFalse(new.review_required)
+        self.assertEqual(new.publication_status, "publishing")
+        old.refresh_from_db()
+        self.assertEqual(old.status, "cancelled")
+        self.assertEqual(version.listings.count(), 2)
+
+    def test_pending_request_can_still_be_reviewed_after_policy_is_disabled(self):
+        version = self.create_version(PAYLOAD)
+        listing = self.service.listing(USER, SCOPE, version.id, {"reason": "Review"})
+        self.service.update_review_policy(SCOPE["enterprise_id"], False)
+        self.service.review(USER, listing.id, "approved", "Reviewed", admin=True)
+        listing.refresh_from_db()
+        self.assertTrue(self.service.listing_data(listing)["review_required"])
+        self.assertFalse(self.service.listing_data(listing)["auto_approved"])
+        self.assertEqual(listing.reviewer_name, "Publisher")
+
+    def test_enabled_review_cannot_be_bypassed_by_client_flags(self):
+        version = self.create_version(PAYLOAD)
+        with self.assertRaises(DeliveryError):
+            self.service.listing(USER, SCOPE, version.id, {"review_required": False})
+        listing = self.service.listing(USER, SCOPE, version.id, {"reason": "Review", "review_required": False})
+        self.assertEqual(listing.status, "pending")
+        self.assertTrue(listing.review_required)
+        self.assertIsNone(listing.publication_task_id)
+
+    def test_failed_automatic_publication_can_retry_without_becoming_pending(self):
+        from unittest import mock
+        self.service.update_review_policy(SCOPE["enterprise_id"], False)
+        listing = self.service.listing(USER, SCOPE, self.create_version(PAYLOAD).id, {})
+        with mock.patch.object(self.gateway, "prepare_catalog", side_effect=DeliveryError("Unavailable", 502)):
+            self.service.advance(listing.publication_task_id)
+        listing.refresh_from_db()
+        self.assertEqual(listing.publication_status, "failed")
+        self.assertEqual(listing.status, "approved")
+        import sys
+        from rest_framework.views import APIView
+        view_spec = importlib.util.spec_from_file_location(
+            "isolated_retry_views", Path(__file__).parents[1] / "views/delivery_templates.py")
+        module = importlib.util.module_from_spec(view_spec)
+        with mock.patch.dict(sys.modules, {"console.views.base": SimpleNamespace(JWTAuthApiView=APIView)}):
+            view_spec.loader.exec_module(module)
+        view = module.DeliveryTaskRetryView()
+        view.user, view.delivery, view.is_enterprise_admin = USER, self.service, False
+        with self.assertRaises(DeliveryError):
+            view.post(SimpleNamespace(), listing.publication_task_id)
+        view.is_enterprise_admin = True
+        view.post(SimpleNamespace(), listing.publication_task_id)
+        self.service.update_review_policy(SCOPE["enterprise_id"], True)
+        self.service.advance(listing.publication_task_id)
+        self.service.advance(listing.publication_task_id)
+        listing.refresh_from_db()
+        self.assertEqual(listing.publication_status, "published")
+        self.assertFalse(self.service.listing_data(listing)["review_required"])
+
+    def test_policy_endpoint_requires_current_enterprise_administrator(self):
+        import sys
+        from unittest import mock
+        from rest_framework.views import APIView
+        # Isolate platform login infrastructure; exercise the real delivery view and DB service.
+        view_spec = importlib.util.spec_from_file_location(
+            "isolated_policy_views", Path(__file__).parents[1] / "views/delivery_templates.py")
+        module = importlib.util.module_from_spec(view_spec)
+        with mock.patch.dict(sys.modules, {"console.views.base": SimpleNamespace(JWTAuthApiView=APIView)}):
+            view_spec.loader.exec_module(module)
+        view = module.DeliveryReviewPolicyView()
+        view.user, view.delivery = USER, self.service
+        request = SimpleNamespace(data={"local_market_review_enabled": False})
+        for admin, enterprise in ((False, USER.enterprise_id), (True, "another-enterprise")):
+            view.is_enterprise_admin = admin
+            for method in (view.get, view.put):
+                with self.assertRaises(DeliveryError) as error:
+                    method(request, enterprise)
+                self.assertEqual(error.exception.status, 403)
+            self.assertTrue(self.service.review_policy(USER.enterprise_id)["local_market_review_enabled"])
+        view.is_enterprise_admin = True
+        response = view.put(request, USER.enterprise_id)
+        self.assertFalse(response.data["data"]["bean"]["local_market_review_enabled"])
+        self.assertFalse(view.get(request, USER.enterprise_id).data["data"]["bean"]["local_market_review_enabled"])
+        with self.assertRaises(DeliveryError):
+            view.put(SimpleNamespace(data={}), USER.enterprise_id)
+
+    def test_legacy_pending_destination_requires_cancel_before_automatic_listing(self):
+        version = self.create_version(PAYLOAD)
+        old = models.DeliveryListingRequest.objects.create(
+            version=version, destination={}, reason="Legacy", applicant_id=1, applicant_name="Publisher")
+        self.service.update_review_policy(USER.enterprise_id, False)
+        for destination in ({"type": "local"}, {"type": "local", "review_required": False}):
+            with self.assertRaises(DeliveryError):
+                self.service.listing(USER, SCOPE, version.id, {"destination": destination})
+        self.service.withdraw_listing(USER, SCOPE, version.id, old.id, "cancel")
+        new = self.service.listing(USER, SCOPE, version.id, {})
+        self.assertEqual(new.status, "approved")
+        self.assertTrue(old.review_required)
+
+    def test_automatic_listing_is_atomic_when_publication_task_creation_fails(self):
+        from unittest import mock
+        version = self.create_version(PAYLOAD)
+        self.service.update_review_policy(USER.enterprise_id, False)
+        with mock.patch.object(models.DeliveryTask.objects, "create", side_effect=RuntimeError("Unavailable")):
+            with self.assertRaises(RuntimeError):
+                self.service.listing(USER, SCOPE, version.id, {})
+        self.assertFalse(version.listings.exists())
 
     def test_independent_publish_freezes_source_and_has_no_snapshot_fields(self):
         job = self.service.start(USER, SCOPE, PAYLOAD, "request-1")
