@@ -470,6 +470,7 @@ from console.views.protocols import RegionProtocolView
 from console.views.posthog_proxy import PostHogProxyView
 from console.views.proxy import ProxyPassView, ProxySSEView
 from console.views.realtime_proxy import RegionRealtimeProxyView
+from console.views.file_operate import FileOperateProxyView
 from console.views.sentry_proxy import SentryProxyView
 from console.views.mcp_query import MCPQueryHTTPView, MCPQueryMessageView, MCPQuerySSEView
 from console.views.internal_rainskills_audit import (
@@ -1732,6 +1733,9 @@ urlpatterns = [
     re_path(r'^teams/(?P<tenantName>[\w\-]+)/apps/(?P<serviceAlias>[\w\-]+)/job_strategy$', JobStrategy.as_view()),
     # 文件上传下载
     re_path(r'^teams/(?P<tenantName>[\w\-]+)/apps/(?P<serviceAlias>[\w\-]+)/file-manage$', ManageFile.as_view()),
+    re_path(r'^regions/(?P<region_name>[\w\-]+)/teams/(?P<tenantName>[\w\-]+)/apps/(?P<serviceAlias>[\w\-]+)/'
+            r'file-proxy/(?P<proxy_path>v2/file-operate/(?:list|upload|mkdir|archive|delete|download/[^/]+))$',
+            FileOperateProxyView.as_view()),
     # 针对target 查看日志
     re_path(r'^teams/(?P<tenantName>[\w\-]+)/events$', AppEventsView.as_view()),
     re_path(r'^teams/(?P<tenantName>[\w\-]+)/events/(?P<eventId>[\w\-]+)/log$', AppEventsLogView.as_view()),

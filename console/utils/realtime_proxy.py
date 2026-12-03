@@ -1,7 +1,9 @@
 # -*- coding: utf-8 -*-
 import logging
 import os
+import posixpath
 import time
+from urllib.parse import quote, unquote, urlsplit
 
 import requests
 from django.http import HttpResponse, HttpResponseBadRequest, StreamingHttpResponse
@@ -64,6 +66,18 @@ def build_console_realtime_proxy_url(request, region_name, proxy_path="", scheme
     )
 
 
+def build_console_file_proxy_url(request, region_name, tenant_name, service_alias):
+    scheme = "wss" if _request_is_secure(request) else "ws"
+    parts = [quote(str(value), safe="") for value in (region_name, tenant_name, service_alias)]
+    path = "/console/regions/{}/teams/{}/apps/{}/file-proxy".format(*parts)
+    return "{}://{}{}".format(scheme, request.get_host(), path)
+
+
+def is_file_operation_path(proxy_path):
+    path = posixpath.normpath("/" + unquote(proxy_path or "").lstrip("/"))
+    return path == "/v2/file-operate" or path.startswith("/v2/file-operate/")
+
+
 def _auto_region_wsurl(request):
     if request is None:
         raise ValueError("request is required when region websocket url is auto")
@@ -102,6 +116,23 @@ def build_region_realtime_proxy_url(region_name, proxy_path="", query_string="",
     if query_string:
         target_url = target_url + "?" + query_string
     return target_url
+
+
+def build_region_file_proxy_url(region_name, proxy_path, query_string=""):
+    try:
+        return build_region_realtime_proxy_url(region_name, proxy_path, query_string, scheme_type="http")
+    except ValueError:
+        # Automatic websocket addressing must use a server-configured host.
+        # Never send Region credentials to a host selected by the browser.
+        region = region_repo.get_region_by_region_name(region_name)
+        configured = urlsplit(getattr(region, "url", "") or "")
+        if configured.scheme not in ("http", "https") or not configured.hostname:
+            raise ValueError("file proxy upstream is not configured")
+        host = configured.hostname
+        if ":" in host:
+            host = "[{}]".format(host)
+        target_url = "http://{}:6060{}".format(host, normalize_proxy_path(proxy_path))
+        return target_url + ("?" + query_string if query_string else "")
 
 
 def build_region_status_probe_url(api_host, token):
@@ -204,15 +235,35 @@ def _is_interrupted_client_upload(error):
     return False
 
 
-def proxy_http_request(request, region_name, proxy_path):
-    target_url = build_region_realtime_proxy_url(
-        region_name,
-        proxy_path,
-        request.META.get("QUERY_STRING", ""),
-        request=request,
-        scheme_type="http",
-    )
+def proxy_http_request(request, region_name, proxy_path, file_scope=None, file_actor=None):
+    try:
+        # A request-derived Host must never select an upstream receiving the
+        # server's region credentials. File transfers require a configured URL.
+        if file_scope is not None:
+            target_url = build_region_file_proxy_url(region_name, proxy_path, request.META.get("QUERY_STRING", ""))
+        else:
+            target_url = build_region_realtime_proxy_url(
+                region_name, proxy_path, request.META.get("QUERY_STRING", ""), request=request, scheme_type="http")
+    except ValueError:
+        if file_scope is None:
+            raise
+        return HttpResponse("file proxy upstream is not configured", status=503)
     headers = build_forward_headers(request)
+    if file_scope is not None:
+        region = region_repo.get_region_by_region_name(region_name)
+        token = getattr(region, "token", "") or os.environ.get("REGION_TOKEN", "")
+        if not token or len(token.split()) != 2:
+            return HttpResponse("file proxy credentials are not configured", status=503)
+        protected_headers = {"authorization", "x-original-authorization", "x-rainbond-file-tenant", "x-rainbond-file-service",
+                             "x-rainbond-file-actor"}
+        headers = {key: value for key, value in headers.items() if key.lower() not in protected_headers}
+        headers.update({
+            "Authorization": token,
+            "X-Rainbond-File-Tenant": file_scope[0],
+            "X-Rainbond-File-Service": file_scope[1],
+        })
+        if file_actor is not None:
+            headers["X-Rainbond-File-Actor"] = str(file_actor)
     data = _request_body_stream(request)
     files = None
     if request.method in ("POST", "PUT", "PATCH") and _is_multipart_request(request):

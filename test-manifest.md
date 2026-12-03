@@ -384,6 +384,11 @@
 | console.external-http.unavailable-response | 统一外部 HTTP 连接故障响应 | active | regression | console.utils.external_http_errors.is_retryable_external_http_error | console/tests/regionapibaseclient_test.py::RegionApiBaseHttpClientTestCase.test_external_http_failure_returns_retryable_502<br>console/tests/sentry_config_test.py::test_before_send_groups_external_http_failures_by_host_and_path |
 | console.file-manage.region-request-timeout | 文件管理区域请求使用选定容器与更长超时 | active | regression | www.apiclient.regionapi.RegionInvokeApi.get_files | console/tests/file_manage_service_test.py::test_region_api_get_files_uses_container_name_and_longer_timeout |
 | console.file-manage.selected-container-forwarding | 列出文件管理内容时透传用户选择的容器名 | active | regression | console.services.group_service.GroupService.get_file_and_dir | console/tests/file_manage_service_test.py::test_get_file_and_dir_forwards_selected_container_name |
+| console.file-manager.scoped-batch-operations | Proxy batch file operations within authenticated component scope | active | regression | console.views.file_operate.FileOperateProxyView | console/tests/file_operate_access_test.py::FileOperateAccessTests.test_batch_operations_use_authenticated_component_proxy_and_routes<br>console/tests/file_operate_access_test.py::FileOperateAccessTests.test_metadata_only_file_context_does_not_list_the_container<br>console/tests/file_operate_access_test.py::FileOperateAccessTests.test_automatic_file_upstream_uses_configured_region_host |
+| console.file-operate.authenticated-component-proxy | Authenticate and authorize component file management | active | regression | FileOperateProxyView | console/tests/file_operate_access_test.py::FileOperateAccessTests |
+| console.file-operate.generic-proxy-denial | Prevent anonymous generic proxy access to container files | active | regression | RegionRealtimeProxyView.dispatch | console/tests/file_operate_access_test.py::FileOperateAccessTests |
+| console.file-operate.raw-authorized-transfer | Preserve raw multipart and streaming transfers with trusted component credentials | active | regression | proxy_http_request(file_scope) | console/tests/file_operate_access_test.py::FileOperateAccessTests |
+| console.file-operate.scoped-file-url | Return a component file proxy address compatible with the existing UI | active | regression | ManageFile.get | console/tests/file_operate_access_test.py::FileOperateAccessTests |
 | console.first-deploy.concurrent-record-cleanup | 兼容首次部署追踪记录并发清理 | active | regression | console.repositories.first_deploy_repo.EnterpriseFirstDeployRepository.update_payload | console/tests/first_deploy_repo_test.py::EnterpriseFirstDeployRepositoryConcurrencyTests |
 | console.first-deploy.vm-create-tracking | VM create tracking preserves the real database transaction | active | regression | console.views.app_create.vm_run.VMRunCreateView.post | console/tests/deploy_diagnostics_extended_entrypoints_test.py::ExtendedDeployDiagnosticsEntrypointTests.test_vm_create_tracks_and_marks_success_without_deploy_event |
 | console.gateway.certificate-delete-idempotent | Delete missing gateway certificate idempotently | active | regression | DELETE /console/teams/{tenant}/certificates/{certificate_id} | console/tests/app_domain_certificate_test.py::TenantCertificateDeleteTests::test_delete_missing_certificate_is_idempotent |
@@ -4628,6 +4633,56 @@
 - 业务入口: `console.services.group_service.GroupService.get_file_and_dir`
 - 代码路径: `console/services/group_service.py`, `console/views/app_overview.py`
 - 测试路径: `console/tests/file_manage_service_test.py::test_get_file_and_dir_forwards_selected_container_name`
+
+### Proxy batch file operations within authenticated component scope
+
+- Capability ID: `console.file-manager.scoped-batch-operations`
+- 状态: `active`
+- 测试类型: `regression`
+- 接口类型: `workflow`
+- 业务入口: `console.views.file_operate.FileOperateProxyView`
+- 代码路径: `console/views/file_operate.py`, `console/urls/__init__.py`, `console/views/app_overview.py`, `console/utils/realtime_proxy.py`
+- 测试路径: `console/tests/file_operate_access_test.py::FileOperateAccessTests.test_batch_operations_use_authenticated_component_proxy_and_routes`, `console/tests/file_operate_access_test.py::FileOperateAccessTests.test_metadata_only_file_context_does_not_list_the_container`, `console/tests/file_operate_access_test.py::FileOperateAccessTests.test_automatic_file_upstream_uses_configured_region_host`
+
+### Authenticate and authorize component file management
+
+- Capability ID: `console.file-operate.authenticated-component-proxy`
+- 状态: `active`
+- 测试类型: `regression`
+- 接口类型: `view_endpoint`
+- 业务入口: `FileOperateProxyView`
+- 代码路径: `console/views/file_operate.py`
+- 测试路径: `console/tests/file_operate_access_test.py::FileOperateAccessTests`
+
+### Prevent anonymous generic proxy access to container files
+
+- Capability ID: `console.file-operate.generic-proxy-denial`
+- 状态: `active`
+- 测试类型: `regression`
+- 接口类型: `view_endpoint`
+- 业务入口: `RegionRealtimeProxyView.dispatch`
+- 代码路径: `console/views/realtime_proxy.py`, `console/utils/realtime_proxy.py`
+- 测试路径: `console/tests/file_operate_access_test.py::FileOperateAccessTests`
+
+### Preserve raw multipart and streaming transfers with trusted component credentials
+
+- Capability ID: `console.file-operate.raw-authorized-transfer`
+- 状态: `active`
+- 测试类型: `regression`
+- 接口类型: `workflow`
+- 业务入口: `proxy_http_request(file_scope)`
+- 代码路径: `console/utils/realtime_proxy.py`, `console/views/file_operate.py`
+- 测试路径: `console/tests/file_operate_access_test.py::FileOperateAccessTests`
+
+### Return a component file proxy address compatible with the existing UI
+
+- Capability ID: `console.file-operate.scoped-file-url`
+- 状态: `active`
+- 测试类型: `regression`
+- 接口类型: `view_endpoint`
+- 业务入口: `ManageFile.get`
+- 代码路径: `console/views/app_overview.py`, `console/urls/__init__.py`, `console/utils/realtime_proxy.py`
+- 测试路径: `console/tests/file_operate_access_test.py::FileOperateAccessTests`
 
 ### 兼容首次部署追踪记录并发清理
 
