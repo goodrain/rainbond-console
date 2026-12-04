@@ -51,3 +51,5 @@ settings.write_text(settings.read_text()+'''\n_cleanup_context_middleware = 'con
 if _cleanup_context_middleware not in MIDDLEWARE:
     MIDDLEWARE = list(MIDDLEWARE) + [_cleanup_context_middleware]
 ''')
+
+transplant('/app/ui/console/views/rbd_plugin.py','/tmp/cleanup-plugin-view-source.py','RainbondPluginBackendView',set(),replace=('initial',),baseline_path='/tmp/cleanup-plugin-view-baseline.py')
