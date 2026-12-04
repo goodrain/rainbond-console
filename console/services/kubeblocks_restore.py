@@ -147,18 +147,18 @@ def reconcile(service, tenant, user, operation, target):
             stage = "waiting_connection"
             target.create_status = "complete"
             target.save(update_fields=["create_status"])
-            service._add_database_env_vars(tenant,
-                                           user,
-                                           operation.region,
-                                           target,
-                                           connect_ctx=connection,
-                                           database_type=operation.engine)
             service._configure_service_ports(tenant,
                                              user,
                                              operation.region,
                                              target,
                                              connect_ctx=connection,
                                              database_type=operation.engine)
+            service._add_database_env_vars(tenant,
+                                           user,
+                                           operation.region,
+                                           target,
+                                           connect_ctx=connection,
+                                           database_type=operation.engine)
             stage = "waiting_deploy"
             if not operation.progress.get("deploy"):
                 result = service._deploy_component(tenant, target, user)

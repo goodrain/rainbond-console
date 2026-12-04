@@ -23,7 +23,7 @@ from console.repositories.group import group_repo
 from console.repositories.kubeblocks_backup_repo import kubeblocks_backup_repo_repo
 from console.repositories.region_app import region_app_repo
 from www.apiclient.regionapi import RegionInvokeApi
-from www.models.main import Tenants, TenantServiceInfo
+from www.models.main import Tenants, TenantServiceInfo, TenantServicesPort
 
 logger = logging.getLogger("default")
 region_api = RegionInvokeApi()
@@ -100,8 +100,8 @@ class KubeBlocksService(object):
                 msg_show="获取数据库连接信息失败"
             )
 
-            # 添加数据库连接账号信息
-            self._add_database_env_vars(
+            # 配置端口信息,传递数据库类型
+            self._configure_service_ports(
                 tenant,
                 user,
                 region_name,
@@ -110,8 +110,8 @@ class KubeBlocksService(object):
                 database_type=database_type
             )
 
-            # 配置端口信息,传递数据库类型
-            self._configure_service_ports(
+            # 添加数据库连接账号信息
+            self._add_database_env_vars(
                 tenant,
                 user,
                 region_name,
@@ -597,24 +597,31 @@ class KubeBlocksService(object):
             "scope": "outer"
         }]
 
-        host = connect_info.get("host")
         ports = connect_info.get("ports") or []
-        if host and ports:
-            first = ports[0]
-            values = {f"{db_type_upper}_HOST": host, f"{db_type_upper}_PORT": str(first["port"])}
-            scheme = first.get("protocol", "tcp")
-            address = f"{host}:{first['port']}"
-            values[f"{db_type_upper}_ENDPOINT"] = f"{scheme}://{address}" if scheme in ("http", "https") else address
-            if database_type == "kafka":
-                values["KAFKA_BOOTSTRAP_SERVERS"] = address
-            if database_type == "mongodb":
-                values["MONGODB_AUTH_SOURCE"] = connect_info.get("options", {}).get("authSource", "admin")
+        if ports:
+            # HOST/PORT belong to Rainbond's port bindings. Never replace them
+            # with the native KubeBlocks Service returned for engine discovery.
+            bindings = {port.container_port: port for port in self.port_service.get_service_ports(service) or []}
+            endpoints = [self._get_database_port_endpoint(tenant, service, bindings.get(port["port"])) for port in ports]
+            values = {}
+            if endpoints[0] is not None:
+                host, port = endpoints[0]
+                address = f"{host}:{port}"
+                scheme = ports[0].get("protocol", "tcp")
+                values[f"{db_type_upper}_ENDPOINT"] = f"{scheme}://{address}" if scheme in ("http", "https") else address
+                if database_type == "kafka":
+                    values["KAFKA_BOOTSTRAP_SERVERS"] = address
+                if database_type == "mongodb":
+                    values["MONGODB_AUTH_SOURCE"] = connect_info.get("options", {}).get("authSource", "admin")
             if database_type == "minio":
                 values["MINIO_ACCESS_KEY"] = connect_info.get("username", "")
                 values["MINIO_SECRET_KEY"] = connect_info.get("password", "")
-            for port_info in ports[1:]:
+            for port_info, endpoint in zip(ports[1:], endpoints[1:]):
+                if endpoint is None:
+                    continue
+                host, port = endpoint
                 suffix = "CONSOLE_ENDPOINT" if port_info.get("name") == "minio-console" else "HTTP_ENDPOINT"
-                values[f"{db_type_upper}_{suffix}"] = f"{port_info.get('protocol', 'http')}://{host}:{port_info['port']}"
+                values[f"{db_type_upper}_{suffix}"] = f"{port_info.get('protocol', 'http')}://{host}:{port}"
             env_vars.extend({
                 "name": key,
                 "attr_name": key,
@@ -640,14 +647,42 @@ class KubeBlocksService(object):
                                                                   user_name=user.get_username())
 
             if code == 412 and env is not None and str(env.attr_value) != str(env_var["attr_value"]):
-                code, msg, env = self.env_service.update_env_by_env_id(
-                    tenant, service, str(env.ID), env_var["name"], str(env_var["attr_value"]),
-                    user_name=user.get_username())
+                code, msg, env = self.env_service.update_env_by_env_id(tenant,
+                                                                       service,
+                                                                       str(env.ID),
+                                                                       env_var["name"],
+                                                                       str(env_var["attr_value"]),
+                                                                       user_name=user.get_username())
             # 检查环境变量添加结果
             if code != 200 and code != 412:  # 412表示环境变量已存在，这是可接受的
                 raise ServiceHandleException(msg=f"failed to add env var {env_var['attr_name']}: {msg}",
                                              msg_show="添加数据库环境变量失败",
                                              status_code=code)
+
+    def _get_database_port_endpoint(self, tenant: Tenants, service: TenantServiceInfo,
+                                    port: Optional[TenantServicesPort]) -> Optional[Tuple[str, int]]:
+        if port is None:
+            raise ServiceHandleException(msg="database platform port is not configured",
+                                         msg_show="数据库内部端口尚未就绪",
+                                         status_code=503)
+        if not port.is_inner_service:
+            return None
+        variables = self.port_service.get_port_variables(tenant, service, port)
+        values = {item.get("name"): item.get("value") for item in variables.get("environment", [])}
+        prefix = (port.port_alias or "").upper()
+        host = values.get(prefix + "_HOST")
+        number = values.get(prefix + "_PORT")
+        if not isinstance(host, str) or not host.strip() or isinstance(number, bool) or not isinstance(number, (str, int)):
+            raise ServiceHandleException(msg="database platform port variables are not ready",
+                                         msg_show="数据库内部连接信息尚未就绪",
+                                         status_code=503)
+        try:
+            number = int(number)
+        except (TypeError, ValueError, OverflowError):
+            number = 0
+        if not 1 <= number <= 65535:
+            raise ServiceHandleException(msg="invalid database platform port", msg_show="数据库内部连接端口无效", status_code=503)
+        return host, number
 
     def _get_database_connect_info(self,
                                    service: TenantServiceInfo,
