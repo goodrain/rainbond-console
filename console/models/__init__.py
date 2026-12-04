@@ -11,3 +11,4 @@ DeliveryTemplateVersion = delivery_template.DeliveryTemplateVersion
 DeliveryTask = delivery_template.DeliveryTask
 DeliveryTaskItem = delivery_template.DeliveryTaskItem
 DeliveryListingRequest = delivery_template.DeliveryListingRequest
+DeliveryReviewPolicy = delivery_template.DeliveryReviewPolicy

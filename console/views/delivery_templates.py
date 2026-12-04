@@ -201,8 +201,20 @@ class DeliveryApplicationRecordsView(DeliveryAPI):
                                                                                                   "version", "template")
         return self.reply({
             "listings": [self.delivery.listing_data(row) for row in listings],
-            "deployments": [self.delivery.task_data(task) for task in tasks]
+            "deployments": [self.delivery.task_data(task) for task in tasks],
+            **self.delivery.review_policy(scope["enterprise_id"])
         })
+
+
+class DeliveryReviewPolicyView(DeliveryAPI):
+    def get(self, request: Request, enterprise_id: str) -> Response:
+        self.admin(enterprise_id)
+        return self.reply(self.delivery.review_policy(enterprise_id))
+
+    def put(self, request: Request, enterprise_id: str) -> Response:
+        self.admin(enterprise_id)
+        return self.reply(self.delivery.update_review_policy(
+            enterprise_id, request.data.get("local_market_review_enabled")))
 
 
 class DevelopmentDeliveriesView(DeliveryAPI):
