@@ -159,7 +159,6 @@ from console.views.app_create.source_outer import (
     ThirdPartyUpdateSecretKeyView,
 )
 from console.views.app_create.vm_run import VMRunCreateView
-from console.views.component_recycle import ComponentRecycleListView, ComponentRecycleRestoreView, ComponentRecyclePurgeView
 from console.views.app_create.kubeblocks_create import KubeBlocksComponentCreateView
 from console.views.app_event import (
     AppEventLogView,
@@ -650,11 +649,6 @@ urlpatterns = [
             ComponentVNCView.as_view()),
     re_path(r'^delivery-targets$', DeliveryTargetsView.as_view()),
     # Delivery templates are independent of application snapshot routes and records.
-    re_path(r'^teams/(?P<team_name>[\w\-]+)/recycle-bin$', ComponentRecycleListView.as_view()),
-    re_path(r'^teams/(?P<team_name>[\w\-]+)/recycle-bin/(?P<service_id>[a-zA-Z0-9\-]+)/restore$',
-            ComponentRecycleRestoreView.as_view()),
-    re_path(r'^teams/(?P<team_name>[\w\-]+)/recycle-bin/(?P<service_id>[a-zA-Z0-9\-]+)$',
-            ComponentRecyclePurgeView.as_view()),
     re_path(r'^teams/(?P<team_name>[\w-]+)/groups/(?P<app_id>[\w-]+)/delivery-templates$', DeliveryTemplatesView.as_view()),
     re_path(r'^teams/(?P<team_name>[\w-]+)/groups/(?P<app_id>[\w-]+)/delivery-templates/vm-preparations$',
             DeliveryVMPreparationView.as_view()),

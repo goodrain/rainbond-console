@@ -244,13 +244,13 @@
 | console.component-check.duplicate-port-noise | 组件检测重复端口按预期处理 | active | regression | console.services.app_check_service.AppCheckService.update_service_check_info | console/tests/app_check_service_build_strategy_test.py::AppCheckServiceBuildStrategyTests.test_update_service_check_info_logs_duplicate_detected_port_as_info |
 | console.component-delete.idempotent-record | 幂等保存组件删除记录 | active | regression | console.repositories.app.TenantServiceDeleteRepository.create_delete_service | console/tests/app_manage_test.py::AppManageDeleteRecordIdempotencyTests.test_create_delete_service_updates_existing_record_for_repeated_delete |
 | console.component-delete.missing-app-relation | 删除缺少应用关系的组件 | active | regression | console.services.app_actions.app_manage.AppManageService.get_app_by_service | console/tests/app_manage_test.py::AppManageDeleteRecordIdempotencyTests.test_get_app_by_service_returns_none_when_group_relation_is_missing |
+| console.component-delete.normal-without-recycle | 正常删除目标组件且保留旧回收历史 | active | regression | console.services.app_actions.app_manage.AppManageService.delete | console/tests/component_delete_semantics_test.py::NormalComponentDeletionTests |
 | console.component-delete.region-payload-isolation | 区域删除参数不写入数据库记录 | active | regression | console.services.app_actions.app_manage.AppManageService._build_delete_record_data | console/tests/app_manage_test.py::AppManageDeleteRecordIdempotencyTests.test_delete_record_payload_excludes_region_only_fields_for_incomplete_service |
+| console.component-delete.removed-recycle-http | 移除回收入口并保留虚拟机快照恢复路由 | active | regression | /console/teams/{team}/recycle-bin | console/tests/component_delete_semantics_test.py::RemovedRecycleEndpointTests |
 | console.component-delete.skip-incomplete-backup | 未完成组件删除跳过回收记录并保留清理 | active | regression | console.services.app_actions.app_manage.AppManageService._truncate_service | console/tests/app_manage_test.py::AppManageIncompleteVMCleanupTests.test_incomplete_cleanup_skips_backup_and_removes_component_relations<br>console/tests/app_manage_test.py::AppManageIncompleteVMCleanupTests.test_complete_cleanup_preserves_backup_and_transient_lock_retry |
 | console.component-env.delete-missing-404 | 删除不存在的环境变量时返回受控 404 | active | regression | console.services.app_config.env_service.AppEnvVarService.delete_env_by_env_id | console/tests/app_env_service_test.py::TenantServiceEnvVarRepositoryUpdateTestCase.test_404_lookup_rejects_non_numeric_environment_id_before_querying<br>console/tests/app_env_service_test.py::AppEnvVarServiceUpdateTestCase.test_delete_env_by_env_id_uses_404_aware_lookup_and_returns_deleted_env |
 | console.component-env.field-length-validation | 持久化前校验环境变量字段长度 | active | regression | console.services.app_config.env_service.AppEnvVarService.add_service_env_var | console/tests/app_env_service_test.py::AppEnvVarServiceUpdateTestCase.test_add_env_rejects_overlong_description_before_region_or_database_write |
-| console.component-recycle.atomic-retry | 回滚部分回收变更并允许重试 | active | regression | console.services.app_actions.app_manage.AppManageService.delete | console/tests/app_manage_test.py::AppManageRecycleFieldProjectionTests.test_recycle_failure_deleting_original_rolls_back_and_can_retry<br>console/tests/app_manage_test.py::AppManageRecycleFieldProjectionTests.test_relation_move_failure_rolls_back_single_and_batch_delete_and_can_retry |
-| console.component-recycle.field-projection | 将当前组件字段投影到回收模型 | active | regression | console.repositories.app.ServiceRecycleBinRepository.create_trash_service | console/tests/app_manage_test.py::AppManageRecycleFieldProjectionTests.test_recycle_preserves_declared_fields_and_removes_original_after_insert<br>console/tests/app_manage_test.py::AppManageRecycleFieldProjectionTests.test_recycle_failure_before_insert_preserves_original_for_retry |
-| console.component-recycle.original-vm-recovery | 回收站原虚拟机恢复与安全删除 | active | integration | /console/teams/{team}/recycle-bin | console/tests/component_recycle_recovery_test.py::ComponentRecycleRecoveryTests |
+| console.component-recycle.original-vm-recovery | 回收站原虚拟机恢复与安全删除 | retired | integration | /console/teams/{team}/recycle-bin | console/tests/component_recycle_recovery_test.py::ComponentRecycleRecoveryTests |
 | console.component-type.daemonset | DaemonSet 组件类型支持 | active | regression | console.enum.component_enum.ComponentType | console/tests/app_manage_test.py::ComponentDaemonSetSupportTests.test_daemonset_component_type_is_supported<br>console/tests/app_manage_test.py::ComponentDaemonSetSupportTests.test_extend_method_name_supports_daemonset<br>console/tests/app_manage_test.py::ComponentDaemonSetSupportTests.test_change_service_type_blocks_daemonset_transition |
 | console.component.autoscaler-invalid-metrics | manage_component_autoscaler 在调用服务前拒绝不完整指标 | active | regression | console.services.mcp_query_service.call_tool[console.component.autoscaler-invalid-metrics] | console/tests/mcp_query_service_test.py::MCPQueryServiceApplicationToolTests.test_manage_component_autoscaler_create_rejects_incomplete_metric_before_service_call |
 | console.component.autoscaler-summary | 查看组件伸缩概览 | active | regression | console.services.mcp_query_service.call_tool[rainbond_manage_component_autoscaler] | console/tests/mcp_query_service_test.py::MCPQueryServiceApplicationToolTests.test_manage_component_autoscaler_summary_returns_rules_and_records |
@@ -293,6 +293,7 @@
 | console.component.events | 查询组件事件 | active | regression | console.services.mcp_query_service.call_tool[rainbond_get_component_events] | console/tests/mcp_query_service_test.py::MCPQueryServiceApplicationToolTests.test_get_component_events_returns_paginated_events |
 | console.component.extend-method-upsert | 按组件版本覆盖保存伸缩规则配置 | active | regression | console.repositories.app_config.ServiceExtendRepository | console/tests/app_config_test.py::ServiceExtendRepositoryTests.test_create_extend_method_replaces_existing_version_record<br>console/tests/app_config_test.py::ServiceExtendRepositoryTests.test_get_extend_method_by_service_uses_latest_record<br>console/tests/app_config_test.py::ServiceExtendRepositoryTests.test_bulk_create_or_update_replaces_existing_version_records_by_business_key |
 | console.component.horizontal-scale | 水平伸缩组件 | active | regression | console.services.mcp_query_service.call_tool[rainbond_horizontal_scale_component] | console/tests/mcp_query_service_test.py::MCPQueryServiceApplicationToolTests.test_horizontal_scale_component_calls_app_manage_service |
+| console.component.legacy-recycle-records | 只读兼容已有回收历史记录 | active | regression | console.repositories.app.ServiceRecycleBinRepository.get_team_trash_services | console/tests/service_recycle_fields_test.py::LegacyRecycleRecordReadTests |
 | console.component.list | 查看应用组件列表 | active | regression | console.services.mcp_query_service.call_tool[rainbond_query_components] | console/tests/mcp_query_service_test.py::MCPQueryServiceApplicationToolTests.test_query_components_uses_existing_service_repo_method |
 | console.component.logs | 查看组件日志 | active | regression | console.services.mcp_query_service.call_tool[rainbond_get_component_logs] | console/tests/mcp_query_service_test.py::MCPQueryServiceApplicationToolTests.test_get_component_logs_returns_component_logs |
 | console.component.logs-console-shape | 兼容控制台风格实例结构读取日志 | active | regression | console.services.mcp_query_service.get_component_logs console pod shape fallback | console/tests/mcp_query_service_test.py::MCPQueryServiceApplicationToolTests.test_get_component_logs_service_supports_console_style_pod_shape |
@@ -320,7 +321,6 @@
 | console.component.port-summary | 查看组件端口概览 | active | regression | console.services.mcp_query_service.call_tool[rainbond_manage_component_ports] | console/tests/mcp_query_service_test.py::MCPQueryServiceApplicationToolTests.test_manage_component_ports_summary_delegates_to_port_handler |
 | console.component.port-toggle-events | 记录组件端口开关事件 | active | regression | console.services.app_config.port_service.AppPortService.manage_port | console/tests/port_service_delete_test.py::PortServiceDeleteTests::test_open_outer_port_synchronizes_region_component_event<br>console/tests/port_service_delete_test.py::PortServiceDeleteTests::test_close_outer_port_synchronizes_region_component_event<br>console/tests/port_service_delete_test.py::PortServiceDeleteTests::test_inner_port_toggle_keeps_region_component_event_path |
 | console.component.probe-summary | 查看组件探针概览 | active | regression | console.services.mcp_query_service.call_tool[rainbond_manage_component_probe] | console/tests/mcp_query_service_test.py::MCPQueryServiceApplicationToolTests.test_manage_component_probe_summary_returns_probe_snapshot |
-| console.component.recycle-model-fields | Map component fields into recycle records | active | regression | console.repositories.app.ServiceRecycleBinRepository.create_trash_service | console/tests/service_recycle_fields_test.py::RecycleModelFieldsTests |
 | console.component.recycle-schema-upgrade | Safely widen legacy recycle string columns | active | regression | console.management.commands.migrate_service_recycle_fields.migrate_service_recycle_fields | console/tests/recycle_schema_upgrade_test.py::RecycleSchemaUpgradeTests<br>console/tests/recycle_schema_upgrade_test.py::RecycleMySQLUpgradePlanTests |
 | console.component.shared-config-mount-consistency | 保持共享配置文件挂载状态一致 | active | regression | console.views.app_config.app_mnt.AppMntView | console/tests/app_mnt_consistency_test.py::AppMntViewConsistencyTests::test_get_passes_mounted_pagination_to_service<br>console/tests/app_mnt_consistency_test.py::AppMntServiceConsistencyTests::test_batch_mount_stops_and_propagates_first_failure<br>console/tests/app_mnt_consistency_test.py::AppMntServiceConsistencyTests::test_batch_mount_rejects_missing_source_before_creating_any_relation<br>console/tests/app_mnt_consistency_test.py::AppMntServiceConsistencyTests::test_batch_mount_rolls_back_first_relation_when_second_mount_fails<br>console/tests/app_mnt_consistency_test.py::AppMntServiceConsistencyTests::test_batch_mount_logs_rollback_failure_and_preserves_original_error<br>console/tests/app_mnt_consistency_test.py::AppMntServiceConsistencyTests::test_batch_mount_logs_region_rollback_error_without_masking_mount_error<br>console/tests/app_mnt_consistency_test.py::AppMntServiceConsistencyTests::test_add_mount_compensates_region_when_console_persistence_fails<br>console/tests/app_mnt_consistency_test.py::AppMntServiceConsistencyTests::test_existing_config_mount_relation_remains_visible<br>console/tests/app_mnt_consistency_test.py::AppMntServiceConsistencyTests::test_existing_config_mount_relation_can_be_cancelled<br>console/tests/app_mnt_consistency_test.py::AppMntServiceConsistencyTests::test_cancel_mount_propagates_non_404_region_error<br>console/tests/app_mnt_consistency_test.py::AppMntServiceConsistencyTests::test_cancel_mount_cleans_console_relation_when_region_returns_404 |
 | console.component.storage-create-mount | 创建组件共享存储挂载 | active | regression | console.services.mcp_query_service.call_tool[rainbond_manage_component_storage#create_mnt] | console/tests/mcp_query_storage_ops_test.py::ManageComponentStorageTests.test_create_mnt_batches_mounts |
@@ -3234,6 +3234,16 @@
 - 代码路径: `console/services/app_actions/app_manage.py`
 - 测试路径: `console/tests/app_manage_test.py::AppManageDeleteRecordIdempotencyTests.test_get_app_by_service_returns_none_when_group_relation_is_missing`
 
+### 正常删除目标组件且保留旧回收历史
+
+- Capability ID: `console.component-delete.normal-without-recycle`
+- 状态: `active`
+- 测试类型: `regression`
+- 接口类型: `service_method`
+- 业务入口: `console.services.app_actions.app_manage.AppManageService.delete`
+- 代码路径: `console/services/app_actions/app_manage.py`
+- 测试路径: `console/tests/component_delete_semantics_test.py::NormalComponentDeletionTests`
+
 ### 区域删除参数不写入数据库记录
 
 - Capability ID: `console.component-delete.region-payload-isolation`
@@ -3243,6 +3253,16 @@
 - 业务入口: `console.services.app_actions.app_manage.AppManageService._build_delete_record_data`
 - 代码路径: `console/services/app_actions/app_manage.py`
 - 测试路径: `console/tests/app_manage_test.py::AppManageDeleteRecordIdempotencyTests.test_delete_record_payload_excludes_region_only_fields_for_incomplete_service`
+
+### 移除回收入口并保留虚拟机快照恢复路由
+
+- Capability ID: `console.component-delete.removed-recycle-http`
+- 状态: `active`
+- 测试类型: `regression`
+- 接口类型: `view_endpoint`
+- 业务入口: `/console/teams/{team}/recycle-bin`
+- 代码路径: `console/urls/__init__.py`
+- 测试路径: `console/tests/component_delete_semantics_test.py::RemovedRecycleEndpointTests`
 
 ### 未完成组件删除跳过回收记录并保留清理
 
@@ -3274,30 +3294,10 @@
 - 代码路径: `console/services/app_config/env_service.py`
 - 测试路径: `console/tests/app_env_service_test.py::AppEnvVarServiceUpdateTestCase.test_add_env_rejects_overlong_description_before_region_or_database_write`
 
-### 回滚部分回收变更并允许重试
-
-- Capability ID: `console.component-recycle.atomic-retry`
-- 状态: `active`
-- 测试类型: `regression`
-- 接口类型: `service_method`
-- 业务入口: `console.services.app_actions.app_manage.AppManageService.delete`
-- 代码路径: `console/services/app_actions/app_manage.py`
-- 测试路径: `console/tests/app_manage_test.py::AppManageRecycleFieldProjectionTests.test_recycle_failure_deleting_original_rolls_back_and_can_retry`, `console/tests/app_manage_test.py::AppManageRecycleFieldProjectionTests.test_relation_move_failure_rolls_back_single_and_batch_delete_and_can_retry`
-
-### 将当前组件字段投影到回收模型
-
-- Capability ID: `console.component-recycle.field-projection`
-- 状态: `active`
-- 测试类型: `regression`
-- 接口类型: `dao_method`
-- 业务入口: `console.repositories.app.ServiceRecycleBinRepository.create_trash_service`
-- 代码路径: `console/repositories/app.py`
-- 测试路径: `console/tests/app_manage_test.py::AppManageRecycleFieldProjectionTests.test_recycle_preserves_declared_fields_and_removes_original_after_insert`, `console/tests/app_manage_test.py::AppManageRecycleFieldProjectionTests.test_recycle_failure_before_insert_preserves_original_for_retry`
-
 ### 回收站原虚拟机恢复与安全删除
 
 - Capability ID: `console.component-recycle.original-vm-recovery`
-- 状态: `active`
+- 状态: `retired`
 - 测试类型: `integration`
 - 接口类型: `view_endpoint`
 - 业务入口: `/console/teams/{team}/recycle-bin`
@@ -3724,6 +3724,16 @@
 - 代码路径: `console/services/mcp_query_service.py`, `console/services/app_actions/app_manage.py`
 - 测试路径: `console/tests/mcp_query_service_test.py::MCPQueryServiceApplicationToolTests.test_horizontal_scale_component_calls_app_manage_service`
 
+### 只读兼容已有回收历史记录
+
+- Capability ID: `console.component.legacy-recycle-records`
+- 状态: `active`
+- 测试类型: `regression`
+- 接口类型: `dao_method`
+- 业务入口: `console.repositories.app.ServiceRecycleBinRepository.get_team_trash_services`
+- 代码路径: `console/models/main.py`, `console/repositories/app.py`
+- 测试路径: `console/tests/service_recycle_fields_test.py::LegacyRecycleRecordReadTests`
+
 ### 查看应用组件列表
 
 - Capability ID: `console.component.list`
@@ -3993,16 +4003,6 @@
 - 业务入口: `console.services.mcp_query_service.call_tool[rainbond_manage_component_probe]`
 - 代码路径: `console/services/mcp_query_service.py`, `console/services/app_config/probe_service.py`
 - 测试路径: `console/tests/mcp_query_service_test.py::MCPQueryServiceApplicationToolTests.test_manage_component_probe_summary_returns_probe_snapshot`
-
-### Map component fields into recycle records
-
-- Capability ID: `console.component.recycle-model-fields`
-- 状态: `active`
-- 测试类型: `regression`
-- 接口类型: `service_method`
-- 业务入口: `console.repositories.app.ServiceRecycleBinRepository.create_trash_service`
-- 代码路径: `console/repositories/app.py`, `console/models/main.py`
-- 测试路径: `console/tests/service_recycle_fields_test.py::RecycleModelFieldsTests`
 
 ### Safely widen legacy recycle string columns
 
