@@ -489,6 +489,18 @@ class DeliveryService:
             destination = {"type": "local"}
         if destination["type"] == "market":
             self.gateway.validate_market(scope["enterprise_id"], destination["market_id"], user.user_id)
+            mode = destination.get("mode")
+            if mode not in (None, "existing", "new"):
+                raise DeliveryError("请选择发布方式")
+            if mode == "existing" and not destination.get("app_id"):
+                raise DeliveryError("请选择已有商店模板")
+            if mode == "new" and destination.get("app_id"):
+                raise DeliveryError("新建模板不能指定已有模板")
+            if destination.get("app_id"):
+                version = self.repo.version(scope, version_id)
+                self.gateway.validate_market_target(scope["enterprise_id"], destination["market_id"], user.user_id,
+                                                    destination["app_id"], version.version)
+            destination = {key: destination[key] for key in ("type", "market_id", "mode", "app_id") if key in destination}
         with transaction.atomic():
             version = self.repo.version(scope, version_id)
             version = self.m.DeliveryTemplateVersion.objects.select_for_update().get(id=version.id)
@@ -536,7 +548,8 @@ class DeliveryService:
                                                                   actor_id=user.user_id,
                                                                   actor_name=actor(user),
                                                                   request_key="listing:" + str(row.id),
-                                                                  payload={"destination": row.destination})
+                                                                  payload={"destination": row.destination,
+                                                                           "metadata": self.metadata_data(row.version.template)})
         row.publication_status = "publishing"
 
     def withdraw_listing(self, user, scope, version_id, request_id, action):
@@ -594,7 +607,10 @@ class DeliveryService:
 
     def listing_data(self, row):
         template = row.version.template
+        publication = row.publication_task.result if row.publication_task_id else {}
         return {
+            "market_app_id": row.destination.get("app_id") or publication.get("market_app_id", ""),
+            "market_app_name": publication.get("market_app_name", ""),
             "id":
             str(row.id),
             "group_id":
