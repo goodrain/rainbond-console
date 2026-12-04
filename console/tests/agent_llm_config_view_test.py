@@ -20,7 +20,7 @@ def _load_test_dependencies():
 
     django.setup()
 
-    from console.views.agent_llm_config import (AgentLLMConfigView, AgentLLMRuntimeConfigView, AgentFeishuRuntimeIdentityView,
+    from console.views.agent_llm_config import (AgentLLMRuntimeConfigView, AgentFeishuRuntimeIdentityView,
                                                 AgentMCPDelegatedCredentialsView, AgentMCPGroupDelegatedCredentialsView,
                                                 AgentMCPRuntimeCredentialsView, AgentMCPServiceCredentialsView)
     return (
@@ -29,7 +29,6 @@ def _load_test_dependencies():
         override_settings,
         APIRequestFactory,
         force_authenticate,
-        AgentLLMConfigView,
         AgentLLMRuntimeConfigView,
         AgentFeishuRuntimeIdentityView,
         AgentMCPDelegatedCredentialsView,
@@ -45,7 +44,6 @@ def _load_test_dependencies():
     override_settings,
     APIRequestFactory,
     force_authenticate,
-    AgentLLMConfigView,
     AgentLLMRuntimeConfigView,
     AgentFeishuRuntimeIdentityView,
     AgentMCPDelegatedCredentialsView,
@@ -63,7 +61,6 @@ else:
 class AgentLLMConfigViewTests(SimpleTestCase):
     def setUp(self):
         self.factory = APIRequestFactory()
-        self.manage_view = AgentLLMConfigView.as_view()
         self.runtime_view = AgentLLMRuntimeConfigView.as_view()
         self.mcp_credentials_view = AgentMCPRuntimeCredentialsView.as_view()
         self.service_credentials_view = AgentMCPServiceCredentialsView.as_view()
@@ -77,88 +74,6 @@ class AgentLLMConfigViewTests(SimpleTestCase):
     def _normal_user(self):
         return SimpleNamespace(user_id=2, nick_name="user", enterprise_id="eid", is_authenticated=True)
 
-    def test_get_returns_masked_config_for_enterprise_admin(self):
-        request = self.factory.get("/console/enterprise/eid/agent-llm-config")
-        force_authenticate(request, user=self._admin_user())
-
-        with mock.patch("console.views.base.TenantEnterprise.objects.filter") as enterprise_filter, \
-                mock.patch("console.views.base.enterprise_user_perm_repo.is_admin", return_value=True), \
-                mock.patch("console.views.base.user_services.list_roles", return_value=[]), \
-                mock.patch("console.views.base.perms.list_enterprise_perm_codes_by_roles", return_value=[]), \
-                mock.patch("console.views.agent_llm_config.agent_llm_config_service.get_masked_config",
-                           return_value={"openai_api_key_set": True, "openai_api_key_masked": "sk-****abcd"}):
-            enterprise_filter.return_value.first.return_value = SimpleNamespace(enterprise_id="eid")
-            response = self.manage_view(request, eid="eid")
-
-        self.assertEqual(response.status_code, 200)
-        self.assertTrue(response.data["data"]["bean"]["openai_api_key_set"])
-        self.assertNotIn("OPENAI_API_KEY", json.dumps(response.data))
-
-    def test_get_returns_masked_config_for_non_admin_user(self):
-        request = self.factory.get("/console/enterprise/eid/agent-llm-config")
-        force_authenticate(request, user=self._normal_user())
-
-        with mock.patch("console.views.base.TenantEnterprise.objects.filter") as enterprise_filter, \
-                mock.patch("console.views.base.enterprise_user_perm_repo.is_admin", return_value=False), \
-                mock.patch("console.views.base.user_services.list_roles", return_value=[]), \
-                mock.patch("console.views.base.perms.list_enterprise_perm_codes_by_roles", return_value=[]), \
-                mock.patch("console.views.agent_llm_config.agent_llm_config_service.get_masked_config",
-                           return_value={"openai_api_key_set": True, "openai_api_key_masked": "sk-****abcd"}):
-            enterprise_filter.return_value.first.return_value = SimpleNamespace(enterprise_id="eid")
-            response = self.manage_view(request, eid="eid")
-
-        self.assertEqual(response.status_code, 200)
-        self.assertTrue(response.data["data"]["bean"]["openai_api_key_set"])
-        self.assertNotIn("OPENAI_API_KEY", json.dumps(response.data))
-
-    def test_put_requires_enterprise_admin(self):
-        request = self.factory.put(
-            "/console/enterprise/eid/agent-llm-config",
-            data=json.dumps({"openai_model": "gpt-4o-mini"}),
-            content_type="application/json",
-        )
-        force_authenticate(request, user=self._admin_user())
-
-        with mock.patch("console.views.base.TenantEnterprise.objects.filter") as enterprise_filter, \
-                mock.patch("console.views.base.enterprise_user_perm_repo.is_admin", return_value=False), \
-                mock.patch("console.views.base.user_services.list_roles", return_value=[]), \
-                mock.patch("console.views.base.perms.list_enterprise_perm_codes_by_roles", return_value=[]):
-            enterprise_filter.return_value.first.return_value = SimpleNamespace(enterprise_id="eid")
-            response = self.manage_view(request, eid="eid")
-
-        self.assertEqual(response.status_code, 403)
-
-    def test_delete_clears_config_for_enterprise_admin(self):
-        request = self.factory.delete("/console/enterprise/eid/agent-llm-config")
-        force_authenticate(request, user=self._admin_user())
-
-        with mock.patch("console.views.base.TenantEnterprise.objects.filter") as enterprise_filter, \
-                mock.patch("console.views.base.enterprise_user_perm_repo.is_admin", return_value=True), \
-                mock.patch("console.views.base.user_services.list_roles", return_value=[]), \
-                mock.patch("console.views.base.perms.list_enterprise_perm_codes_by_roles", return_value=[]), \
-                mock.patch("console.views.agent_llm_config.agent_llm_config_service.clear_config",
-                           return_value={"openai_api_key_set": False, "openai_api_key_masked": ""}) as clear_config:
-            enterprise_filter.return_value.first.return_value = SimpleNamespace(enterprise_id="eid")
-            response = self.manage_view(request, eid="eid")
-
-        self.assertEqual(response.status_code, 200)
-        self.assertFalse(response.data["data"]["bean"]["openai_api_key_set"])
-        clear_config.assert_called_once()
-
-    def test_delete_requires_enterprise_admin(self):
-        request = self.factory.delete("/console/enterprise/eid/agent-llm-config")
-        force_authenticate(request, user=self._admin_user())
-
-        with mock.patch("console.views.base.TenantEnterprise.objects.filter") as enterprise_filter, \
-                mock.patch("console.views.base.enterprise_user_perm_repo.is_admin", return_value=False), \
-                mock.patch("console.views.base.user_services.list_roles", return_value=[]), \
-                mock.patch("console.views.base.perms.list_enterprise_perm_codes_by_roles", return_value=[]):
-            enterprise_filter.return_value.first.return_value = SimpleNamespace(enterprise_id="eid")
-            response = self.manage_view(request, eid="eid")
-
-        self.assertEqual(response.status_code, 403)
-
-    @override_settings(INTERNAL_API_TOKEN=None)
     def test_runtime_config_accepts_cluster_internal_enterprise_token(self):
         request = self.factory.get(
             "/console/internal/agent-llm-config/runtime",

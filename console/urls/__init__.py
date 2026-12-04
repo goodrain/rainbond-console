@@ -45,8 +45,10 @@ from console.views.agent_kubernetes import (
     AgentKubernetesEncryptionKeyView,
     AgentKubernetesEncryptionResetView,
 )
+from console.views.agent_model_config import (
+    AgentModelDefaultsView, AgentModelProviderView, AgentModelProvidersView, AgentModelRuntimeView,
+)
 from console.views.agent_llm_config import (
-    AgentLLMConfigView,
     AgentLLMRuntimeConfigView,
     AgentFeishuRuntimeIdentityView,
     AgentMCPDelegatedCredentialsView,
@@ -55,11 +57,6 @@ from console.views.agent_llm_config import (
     AgentMCPServiceCredentialsView,
 )
 from console.views.agent_feishu_identity import AgentFeishuEligibleUsersView
-from console.views.agent_web_search_config import (
-    AgentWebSearchConfigView,
-    AgentWebSearchRuntimeConfigView,
-)
-from console.views.agent_web_search import AgentWebSearchRuntimeView
 from console.views.rainskills_access import RainSkillsAccessView
 from console.views.app_autoscaler import (
     AppAutoscalerView,
@@ -723,10 +720,10 @@ urlpatterns = [
     re_path(r'^mcp/query/message/$', MCPQueryMessageView.as_view()),
     re_path(r'^agent/access$', AgentAccessView.as_view()),
     re_path(r'^rainskills/access$', RainSkillsAccessView.as_view()),
-    re_path(r'^enterprise/(?P<eid>[^/]+)/agent-llm-config$', AgentLLMConfigView.as_view()),
-    re_path(r'^enterprise/(?P<eid>[^/]+)/agent-web-search-config$', AgentWebSearchConfigView.as_view()),
-    re_path(r'^internal/agent-web-search-config/runtime$', AgentWebSearchRuntimeConfigView.as_view()),
-    re_path(r'^internal/agent-web-search$', AgentWebSearchRuntimeView.as_view()),
+    re_path(r'^enterprise/(?P<eid>[^/]+)/agent-model-providers$', AgentModelProvidersView.as_view()),
+    re_path(r'^enterprise/(?P<eid>[^/]+)/agent-model-providers/(?P<connection_id>[a-f0-9]{32})$', AgentModelProviderView.as_view()),
+    re_path(r'^enterprise/(?P<eid>[^/]+)/agent-model-defaults$', AgentModelDefaultsView.as_view()),
+    re_path(r'^internal/agent-model-config/runtime$', AgentModelRuntimeView.as_view()),
     re_path(r'^internal/agent-llm-config/runtime$', AgentLLMRuntimeConfigView.as_view()),
     re_path(r'^internal/agent-mcp-credentials/runtime$', AgentMCPRuntimeCredentialsView.as_view()),
     re_path(r'^internal/agent-mcp-credentials/service$', AgentMCPServiceCredentialsView.as_view()),

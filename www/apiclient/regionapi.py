@@ -4635,6 +4635,26 @@ class RegionInvokeApi(RegionApiBaseHttpClient):
         res, response_body = self._post(url, headers, body=json.dumps(data), region=region_name)
         return res, response_body
 
+    def validate_agent_model_config(self, enterprise_id, region_name, plugin_name, user, data):
+        url, token = self.__get_region_access_info_by_enterprise_id(enterprise_id, region_name)
+        headers = {
+            "Content-Type": "application/json",
+            "X-Copilot-User-Id": str(user.user_id),
+            "X-Copilot-Username": str(getattr(user, "nick_name", "") or user.user_id),
+            "X-Copilot-Roles": "enterprise_admin",
+            "X-Copilot-Source-System": "rainbond-console",
+            "X-Copilot-Enterprise-Id": enterprise_id,
+            "X-Region-Name": region_name,
+        }
+        if settings.MODULES["RegionToken"]:
+            headers["Authorization"] = token or ""
+        status, content = self._request(
+            "{}/v2/platform/backend/plugins/{}/api/v1/model-config/validate".format(
+                url.rstrip("/"), quote(plugin_name, safe="")),
+            "POST", headers=headers, body=json.dumps(data), connect_timeout=3, timeout=5, region=region_name,
+        )
+        return int(status), self._jsondecode(content) if content else None
+
     def get_agent_plugin_encryption_status(self, enterprise_id: str, region_name: str,
                                            user: Any) -> Tuple[Any, Optional[Dict[str, Any]]]:
         """Read rainbond-agent credential encryption state without returning key material."""
