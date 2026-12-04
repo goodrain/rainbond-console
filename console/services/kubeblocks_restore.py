@@ -92,7 +92,7 @@ def restore(service, tenant, user, region, source, backup):
             # was allocated. Never issue a Cluster delete for an ambiguous result.
             operation.phase = "rejected"
             operation.save()
-            target.delete()
+            service._delete_local_component_metadata(target)
             return response(operation)
     if target is None:
         return 409, {"msg_show": "恢复组件不存在；恢复记录已保留，请检查后处理", "bean": {"restore_state": operation.phase}}

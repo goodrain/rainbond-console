@@ -966,13 +966,19 @@ class KubeBlocksService(object):
         try:
             if new_service and new_service.service_id:
                 # 清理KubeBlocks集群
-                self.delete_kubeblocks_cluster([new_service.service_id], region_name)
+                self.delete_kubeblocks_cluster([new_service.service_id], region_name, strict=True)
 
                 # 清理组件（如果已创建）
                 if new_service.pk:
-                    new_service.delete()
+                    self._delete_local_component_metadata(new_service)
         except Exception as e:
             logger.exception(f"清理失败资源时出错: {str(e)}")
+
+    def _delete_local_component_metadata(self, service: TenantServiceInfo) -> None:
+        """Remove failed allocation metadata and its app membership together."""
+        with transaction.atomic():
+            self.group_service.delete_service_group_relation_by_service_id(service.service_id)
+            service.delete()
 
     def restore_component_from_backup(self, tenant: Tenants, user: Any, region_name: str,
                                       old_service: TenantServiceInfo, backup_name: str) -> Tuple[int, dict]:
@@ -1277,7 +1283,7 @@ class KubeBlocksService(object):
             logger.exception(f"解析 KubeBlocks manage_cluster_status 响应异常: {e}")
         return status_code, message
 
-    def delete_kubeblocks_cluster(self, service_ids: Any, region_name: str) -> None:
+    def delete_kubeblocks_cluster(self, service_ids: Any, region_name: str, strict: bool = False) -> None:
         """
         删除 KubeBlocks 集群
 
@@ -1299,10 +1305,16 @@ class KubeBlocksService(object):
                 status_code = res.get("status", 500)
                 logger.error("删除 KubeBlocks 集群 API 调用返回非 200 状态: status=%s, service_ids=%s",
                              status_code, str(service_ids))
+                if strict:
+                    raise ServiceHandleException(msg="database cleanup was not confirmed",
+                                                 msg_show="数据库资源清理未完成，组件记录已保留",
+                                                 status_code=status_code)
 
         except Exception as e:
             logger.exception("删除 KubeBlocks 集群发生异常: service_ids=%s, region=%s, 错误=%s",
                              str(service_ids), region_name, str(e))
+            if strict:
+                raise
 
     def get_kubeblocks_service_status(self, region_name: str, service_id: str,
                                       cluster_detail: Optional[dict] = None, polling: bool = False) -> Optional[dict]:
