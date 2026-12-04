@@ -159,6 +159,7 @@
 | console.app-version.snapshot-delete-history | 删除历史应用版本快照 | active | regression | console.services.app_version_service.delete_snapshot | console/tests/app_version_test.py::AppVersionServiceDeleteSnapshotTestCase.test_delete_snapshot_removes_historical_version |
 | console.app-version.snapshot-detail | 查看应用版本快照详情 | active | regression | console.services.app_version_service.get_snapshot_detail | console/tests/app_version_test.py::AppVersionServiceSnapshotDetailTestCase.test_get_snapshot_detail_includes_previous_version_and_field_diff |
 | console.app-version.snapshot-no-change | 无变更时跳过创建快照 | active | regression | console.views.app_version.AppVersionSnapshotListView.post | console/tests/app_version_test.py::AppVersionSnapshotListViewPostTestCase.test_post_returns_no_change_message_when_snapshot_not_created |
+| console.app-version.snapshot-pagination | 应用快照历史分页与跨页差异 | active | regression | console.views.app_version.AppVersionSnapshotListView.get | console/tests/app_version_test.py::AppVersionSnapshotPaginationTests |
 | console.app-version.snapshot-resource-datetime | Serialize snapshot Kubernetes resource timestamps | active | regression | console.services.app_version_service.AppVersionService.create_snapshot | console/tests/app_snapshot_resource_datetime_test.py::SnapshotResourceDatetimeTests |
 | console.app-version.snapshot-share-image-fallback | App Version Snapshot Share Image Fallback | active | regression | console.services.app_version_service | console/tests/app_version_test.py::AppVersionServiceTemplateNormalizationTestCase.test_assemble_app_template_falls_back_to_image_when_share_image_missing |
 | console.app-version.snapshot-source-version-dedup | 快照去重保留组件库来源版本变化 | active | regression | console.services.app_version_service.AppVersionService.create_snapshot | console/tests/app_version_test.py::AppVersionSnapshotSourceVersionTests |
@@ -2383,6 +2384,16 @@
 - 业务入口: `console.views.app_version.AppVersionSnapshotListView.post`
 - 代码路径: `console/views/app_version.py`
 - 测试路径: `console/tests/app_version_test.py::AppVersionSnapshotListViewPostTestCase.test_post_returns_no_change_message_when_snapshot_not_created`
+
+### 应用快照历史分页与跨页差异
+
+- Capability ID: `console.app-version.snapshot-pagination`
+- 状态: `active`
+- 测试类型: `regression`
+- 接口类型: `view_endpoint`
+- 业务入口: `console.views.app_version.AppVersionSnapshotListView.get`
+- 代码路径: `console/views/app_version.py`, `console/services/app_version_service.py`
+- 测试路径: `console/tests/app_version_test.py::AppVersionSnapshotPaginationTests`
 
 ### Serialize snapshot Kubernetes resource timestamps
 

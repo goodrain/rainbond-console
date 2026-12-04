@@ -16099,6 +16099,25 @@
       ],
       "test_type": "regression",
       "status": "active"
+    },
+    {
+      "id": "console.app-version.snapshot-pagination",
+      "title": "Paginated application snapshot history",
+      "title_zh": "应用快照历史分页与跨页差异",
+      "interface_type": "view_endpoint",
+      "interface": "console.views.app_version.AppVersionSnapshotListView.get",
+      "code_paths": [
+        "console/views/app_version.py",
+        "console/services/app_version_service.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/app_version_test.py",
+          "selector": "AppVersionSnapshotPaginationTests"
+        }
+      ],
+      "test_type": "regression",
+      "status": "active"
     }
   ]
 }

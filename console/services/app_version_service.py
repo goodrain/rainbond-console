@@ -4,7 +4,7 @@ import hashlib
 import json
 import logging
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 from django.core.serializers.json import DjangoJSONEncoder
 from django.db.models import QuerySet
@@ -947,6 +947,9 @@ class AppVersionService(object):
             "template_type": version_obj.template_type,
             "arch": version_obj.arch,
             "diff_summary": diff_summary or self._empty_diff_summary(),
+            "component_names": list(dict.fromkeys(
+                self._format_component_name(component) for component in app_template.get("apps", [])
+                if self._format_component_name(component))),
         }
         result.update(self._rollback_support_info(app_template))
         return result
@@ -955,7 +958,7 @@ class AppVersionService(object):
         return list(
             rainbond_app_repo.get_rainbond_app_versions(app_model_id).filter(
                 template_type=self.SNAPSHOT_TEMPLATE_TYPE
-            ).order_by("-create_time")
+            ).order_by("-create_time", "-ID")
         )
 
     @staticmethod
@@ -1052,6 +1055,27 @@ class AppVersionService(object):
             result.append(self._serialize_version(version, previous_version))
         return result
 
+    def list_snapshot_versions_page(self, app_id: str, page: Union[str, int] = 1,
+                                    page_size: Union[str, int] = 10) -> dict:
+        try:
+            page, page_size = int(page), int(page_size)
+        except (TypeError, ValueError):
+            raise ServiceHandleException("invalid pagination", "分页参数不正确", status_code=400)
+        if page < 1 or page_size < 1 or page_size > 100:
+            raise ServiceHandleException("invalid pagination", "分页参数不正确", status_code=400)
+        relation, _ = self.get_hidden_template(app_id)
+        versions = rainbond_app_repo.get_rainbond_app_versions(relation.app_model_id).filter(
+            template_type=self.SNAPSHOT_TEMPLATE_TYPE).order_by("-create_time", "-ID") if relation else None
+        total = versions.count() if versions is not None else 0
+        page = min(page, max(1, (total + page_size - 1) // page_size))
+        offset = (page - 1) * page_size
+        # One lookahead preserves the previous-version diff at a page boundary.
+        rows = list(versions[offset:offset + page_size + 1]) if versions is not None and total else []
+        items = [self._serialize_version(version, rows[index + 1] if index + 1 < len(rows) else None)
+                 for index, version in enumerate(rows[:page_size])]
+        return {"list": items, "has_template": bool(relation), "total": total, "page": page,
+                "page_size": page_size, "has_more": offset + len(items) < total}
+
     def get_overview(self, tenant: Tenants, region: RegionConfig, user: Users, app: ServiceGroup) -> dict:
         # NOTE: ServiceGroup.ID is int AutoField; these id params are typed str.
         relation, hidden_app = self.get_hidden_template(app.ID)  # type: ignore[arg-type]
@@ -1130,6 +1154,8 @@ class AppVersionService(object):
             # NOTE: baseline_version is non-None here (empty-versions case handled above).
             "current_version": baseline_version.version,  # type: ignore[union-attr]
             "current_version_id": baseline_version.ID,  # type: ignore[union-attr]
+            "current_version_create_time": baseline_version.create_time.strftime('%Y-%m-%d %H:%M:%S')
+            if baseline_version and baseline_version.create_time else None,
             "latest_snapshot_version": latest_version.version,
             "latest_snapshot_version_id": latest_version.ID,
             "latest_publish_time": latest_publish.create_time.strftime('%Y-%m-%d %H:%M:%S') if latest_publish else None,
@@ -1281,7 +1307,7 @@ class AppVersionService(object):
         versions = list(
             RainbondCenterAppVersion.objects.filter(
                 app_id=relation.app_model_id, template_type=self.SNAPSHOT_TEMPLATE_TYPE
-            ).order_by("-create_time")
+            ).order_by("-create_time", "-ID")
         )
         previous_version = None
         for index, item in enumerate(versions):
