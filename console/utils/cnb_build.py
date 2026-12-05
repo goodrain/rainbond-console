@@ -543,8 +543,11 @@ def build_cnb_version_policy(language, records, fallback_versions, target_archit
         return {}
 
     visible_versions = []
+    available_versions = []
+    availability_known = any(isinstance(record, dict) and record.get("build_strategy") == "cnb" and "is_available" in record
+                             for record in records or [])
     allowed_versions = []
-    default_version = ""
+    default_versions = []
     architecture_sets = []
 
     for record in records or []:
@@ -553,10 +556,14 @@ def build_cnb_version_policy(language, records, fallback_versions, target_archit
         if str(record.get("build_strategy") or "").lower() != "cnb":
             continue
 
+        if record.get("is_available") is False:
+            continue
+
         normalized_version = _normalize_cnb_policy_version(definition, record.get("version", ""))
         if not normalized_version:
             continue
 
+        _append_unique(available_versions, normalized_version)
         if "supported_architectures" in record:
             declared = record["supported_architectures"]
             architectures = {_normalize_cnb_architecture(value) for value in declared} if isinstance(declared, list) else set()
@@ -567,7 +574,7 @@ def build_cnb_version_policy(language, records, fallback_versions, target_archit
         if _is_truthy(record.get("is_allowed", True)):
             _append_unique(allowed_versions, normalized_version)
         if _is_truthy(record.get("first_choice")):
-            default_version = normalized_version
+            _append_unique(default_versions, normalized_version)
 
     visible_versions = _sort_cnb_policy_versions(visible_versions)
     allowed_versions = _sort_cnb_policy_versions(allowed_versions)
@@ -575,8 +582,10 @@ def build_cnb_version_policy(language, records, fallback_versions, target_archit
     runtime_policy = {
         "visible_versions": visible_versions,
         "allowed_versions": allowed_versions,
-        "default_version": default_version,
+        "default_version": default_versions[0] if len(default_versions) == 1 else "",
     }
+    if availability_known:
+        runtime_policy["available_versions"] = _sort_cnb_policy_versions(available_versions)
     if architecture_sets:
         # A language-level capability must not overclaim a version's support.
         # Omit metadata entirely for older Region responses; absence is unknown.
