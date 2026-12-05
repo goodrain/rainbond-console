@@ -40,6 +40,8 @@ os.environ.setdefault("DJANGO_SETTINGS_MODULE", "goodrain_web.settings")
 
 import django  # noqa: E402
 from django.test import TestCase as DatabaseTestCase  # noqa: E402
+from django.test.utils import CaptureQueriesContext  # noqa: E402
+from django.db import connection  # noqa: E402
 from django.utils import timezone  # noqa: E402
 from rest_framework.test import APIRequestFactory  # noqa: E402
 
@@ -1453,6 +1455,52 @@ class MarketDeploymentSnapshotHookTests(TestCase):
             app_version_service._latest_successful_rollback_record(42)
         self.assertEqual(records.call_args.kwargs["upgrade_group_id"], 0)
         self.assertEqual(records.call_args.kwargs["parent_id"], 0)
+
+
+# capability_id: console.app-version.snapshot-pagination
+class AppVersionSnapshotPaginationTests(DatabaseTestCase):
+    def setUp(self):
+        self.relation = mock.patch.object(app_version_service, "get_hidden_template", return_value=(
+            SimpleNamespace(app_model_id="page-template"), None))
+        self.relation.start()
+        self.addCleanup(self.relation.stop)
+        model = app_version_service_module.RainbondCenterAppVersion
+        for index in range(23):
+            model.objects.create(
+                app_id="page-template", version=str(index), record_id=0, share_user=1, share_team="team", group_id=42,
+                template_type=app_version_service.SNAPSHOT_TEMPLATE_TYPE,
+                app_template=json.dumps({"apps": [{"service_id": "web", "service_cname": "Web", "version": str(index)}]}))
+        model.objects.create(app_id="other-template", version="other", record_id=0, share_user=1, share_team="team",
+                             app_template="{}", template_type=app_version_service.SNAPSHOT_TEMPLATE_TYPE)
+
+    def test_page_is_bounded_and_keeps_previous_version_across_page_boundary(self):
+        with CaptureQueriesContext(connection) as queries:
+            page = app_version_service.list_snapshot_versions_page(42, page=2, page_size=10)
+        self.assertTrue(any("LIMIT 11 OFFSET 10" in query["sql"] for query in queries.captured_queries))
+        self.assertEqual((page["total"], page["page"], page["page_size"]), (23, 2, 10))
+        self.assertEqual([row["version"] for row in page["list"]], [str(i) for i in range(12, 2, -1)])
+        self.assertEqual(page["list"][-1]["diff_summary"]["updated_count"], 1)
+        self.assertEqual(page["list"][0]["component_names"], ["Web"])
+        self.assertNotIn("template", page["list"][0])
+
+    def test_last_page_and_empty_history_have_consistent_metadata(self):
+        page = app_version_service.list_snapshot_versions_page(42, page=99, page_size=10)
+        self.assertEqual((page["page"], len(page["list"])), (3, 3))
+        self.assertFalse(page["has_more"])
+        with mock.patch.object(app_version_service, "get_hidden_template", return_value=(None, None)):
+            empty = app_version_service.list_snapshot_versions_page(42)
+        self.assertEqual((empty["list"], empty["total"], empty["page"], empty["has_template"]), ([], 0, 1, False))
+
+    def test_view_defaults_to_ten_rows_and_rejects_invalid_pagination(self):
+        view = AppVersionSnapshotListView()
+        view.app = SimpleNamespace(ID=42)
+        factory = APIRequestFactory()
+        response = view.get(factory.get("/snapshots"), "42")
+        self.assertEqual(len(response.data["data"]["list"]), 10)
+        self.assertEqual(response.data["data"]["bean"]["total"], 23)
+        for query in ["page=0", "page=bad", "page_size=0", "page_size=101"]:
+            with self.assertRaises(ServiceHandleException):
+                view.get(factory.get("/snapshots?" + query), "42")
 
 
 class AppVersionSnapshotListViewPostTestCase(TestCase):

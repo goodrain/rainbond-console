@@ -21,12 +21,12 @@ class AppVersionOverviewView(ApplicationView):
 
 class AppVersionSnapshotListView(ApplicationView):
     def get(self, request: Request, group_id: str, *args: Any, **kwargs: Any) -> MessageResponse:
-        # NOTE: ServiceGroup.ID is an int AutoField but service expects str (systemic int-as-str; backlog).
-        versions = app_version_service.list_snapshot_versions(self.app.ID)  # type: ignore[arg-type]
+        page = app_version_service.list_snapshot_versions_page(
+            str(self.app.ID), page=request.GET.get("page", 1), page_size=request.GET.get("page_size", 10))
         return MessageResponse(
             msg="success",
-            list=versions,
-            bean={"has_template": bool(app_version_service.get_relation(self.app.ID))}  # type: ignore[arg-type]
+            list=page.pop("list"),
+            bean=page,
         )
 
     def post(self, request: Request, group_id: str, *args: Any, **kwargs: Any) -> MessageResponse:
