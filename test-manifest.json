@@ -2914,6 +2914,25 @@
       "status": "active"
     },
     {
+      "id": "console.app-version.snapshot-pagination",
+      "title": "Paginated application snapshot history",
+      "title_zh": "应用快照历史分页与跨页差异",
+      "interface_type": "view_endpoint",
+      "interface": "console.views.app_version.AppVersionSnapshotListView.get",
+      "code_paths": [
+        "console/views/app_version.py",
+        "console/services/app_version_service.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/app_version_test.py",
+          "selector": "AppVersionSnapshotPaginationTests"
+        }
+      ],
+      "test_type": "regression",
+      "status": "active"
+    },
+    {
       "id": "console.app-version.snapshot-resource-datetime",
       "title": "Serialize snapshot Kubernetes resource timestamps",
       "title_zh": "Serialize snapshot Kubernetes resource timestamps",
@@ -3604,6 +3623,24 @@
         {
           "path": "console/tests/source_auth_switch_test.py",
           "selector": "SourceAuthSwitchTests"
+        }
+      ],
+      "test_type": "regression",
+      "status": "active"
+    },
+    {
+      "id": "console.build-source.empty-architectures",
+      "title": "Keep build source queries available when cluster architectures are empty",
+      "title_zh": "集群架构为空时构建源查询正常返回",
+      "interface_type": "view_endpoint",
+      "interface": "console.views.app_overview.BuildSourceinfo.get",
+      "code_paths": [
+        "console/views/app_overview.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/buildsource_arch_test.py",
+          "selector": "BuildSourceArchTests"
         }
       ],
       "test_type": "regression",
@@ -15348,6 +15385,24 @@
       "status": "active"
     },
     {
+      "id": "console.vm-source.raw-format-inference",
+      "title": "Infer native raw and compressed VM media consistently with creation hints",
+      "title_zh": "正确识别原始及压缩虚拟机镜像格式",
+      "interface_type": "service_method",
+      "interface": "VirtualMachineService._infer_asset_format",
+      "code_paths": [
+        "console/services/virtual_machine.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/virtual_machine_service_test.py",
+          "selector": "VMImageFormatInferenceTests"
+        }
+      ],
+      "test_type": "regression",
+      "status": "active"
+    },
+    {
       "id": "console.vm-storage-any-access-mode",
       "title": "Allow VM storage with any access mode",
       "title_zh": "允许虚拟机使用任意访问模式的存储",
@@ -16095,25 +16150,6 @@
         },
         {
           "path": "console/tests/vm_source_media_layout_test.py"
-        }
-      ],
-      "test_type": "regression",
-      "status": "active"
-    },
-    {
-      "id": "console.app-version.snapshot-pagination",
-      "title": "Paginated application snapshot history",
-      "title_zh": "应用快照历史分页与跨页差异",
-      "interface_type": "view_endpoint",
-      "interface": "console.views.app_version.AppVersionSnapshotListView.get",
-      "code_paths": [
-        "console/views/app_version.py",
-        "console/services/app_version_service.py"
-      ],
-      "tests": [
-        {
-          "path": "console/tests/app_version_test.py",
-          "selector": "AppVersionSnapshotPaginationTests"
         }
       ],
       "test_type": "regression",

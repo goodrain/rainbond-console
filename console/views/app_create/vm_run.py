@@ -4,6 +4,7 @@
 """
 import logging
 from typing import Any, List, Optional, cast
+from urllib.parse import unquote, urlsplit
 
 from console.utils.cache_decorators import never_cache
 from rest_framework.request import Request
@@ -418,9 +419,10 @@ class VMRunCreateView(RegionTenantHeaderView):
             builder_runtime_image = ""
             if boot_source_format in VM_BUILDER_REQUIRED_DISK_FORMATS and not (vm_url or event_id or qualified_disk_media):
                 raise ValueError("VM disk source requires validated publication")
-            wrapper_hint = vms._infer_asset_format(vm_url or event_id)
-            if ((vm_url or event_id) and boot_source_format in VM_PLAIN_DISK_FORMATS
-                    and wrapper_hint not in VM_SOURCE_WRAPPER_FORMATS):
+            # Media inference retains the inner format; transport still selects the import path.
+            source_path = unquote(urlsplit(vm_url or event_id or "").path).lower()
+            wrapped_source = source_path.endswith(tuple("." + suffix for suffix in VM_SOURCE_WRAPPER_FORMATS))
+            if ((vm_url or event_id) and boot_source_format in VM_PLAIN_DISK_FORMATS and not wrapped_source):
                 # All new plain disks bind to the server-owned Builder target, even
                 # when disk bytes were renamed as IMG/QCOW2. Wrapper/ISO and
                 # old no-build RAW/QCOW2 assets retain their existing paths.

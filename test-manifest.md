@@ -196,6 +196,7 @@
 | console.auth.get-user-no-legacy-middleware | 解析会话用户时不访问已废弃的 MIDDLEWARE_CLASSES | active | regression | console.services.auth.get_user | console/tests/auth_get_user_test.py::GetUserNoLegacyMiddlewareTests.test_returns_user_without_touching_middleware_classes<br>console/tests/auth_get_user_test.py::GetUserNoLegacyMiddlewareTests.test_returns_anonymous_user_when_no_session |
 | console.build-env.duplicate-update | 重复构建环境变量统一更新 | active | regression | console.repositories.app_config.TenantServiceEnvVarRepository.update_or_create_env_var | console/tests/app_config_test.py::TenantServiceEnvVarRepositoryTests.test_update_or_create_env_var_updates_all_duplicate_rows<br>console/tests/app_config_test.py::TenantServiceEnvVarRepositoryTests.test_update_or_create_env_var_creates_row_when_no_match_exists |
 | console.build-source.clear-oauth-on-explicit-git-switch | Clear stale OAuth binding when switching to Git authentication | active | regression | BuildSourceinfo.put and MCPQueryService.update_component_build_source | console/tests/source_auth_switch_test.py::SourceAuthSwitchTests |
+| console.build-source.empty-architectures | 集群架构为空时构建源查询正常返回 | active | regression | console.views.app_overview.BuildSourceinfo.get | console/tests/buildsource_arch_test.py::BuildSourceArchTests |
 | console.build-source.preserve-source-type | OAuth构建源更新保持Git类型并兼容普通源码 | active | regression | console.views.app_overview.BuildSourceinfo.put | console/tests/buildsource_update_test.py::BuildSourceUpdateTests |
 | console.build-source.single-transaction-boundary | 构建源更新使用单一事务边界 | active | regression | console.views.app_overview.BuildSourceinfo.put | console/tests/buildsource_transaction_test.py::BuildSourceTransactionTests.test_build_source_update_uses_atomic_rollback_without_manual_savepoints |
 | console.cache.atomic-increment | Atomic expiring cache increment | active | regression | console.utils.cache.Cache.increment | console/tests/utils/cache_test.py::CacheAtomicIncrementTests |
@@ -795,6 +796,7 @@
 | console.vm-snapshot.region-client | 虚拟机快照 Region 调用与受理状态契约 | active | regression | www.apiclient.regionapi.RegionInvokeApi.prepare_vm_snapshot | console/tests/vm_snapshot_region_client_test.py::VMSnapshotRegionClientTestCase |
 | console.vm-snapshot.region-client-path-validation | 传输前拒绝非法虚拟机快照路径 | active | regression | RegionInvokeApi snapshot request path validation | console/tests/vm_snapshot_region_client_path_test.py::VMSnapshotRegionClientPathTestCase |
 | console.vm-snapshot.sdk-hooks | Bounded snapshot SDK raw status and private transport | active | integration | RegionInvokeApi snapshot methods | console/tests/vm_snapshot_create_api_test.py |
+| console.vm-source.raw-format-inference | 正确识别原始及压缩虚拟机镜像格式 | active | regression | VirtualMachineService._infer_asset_format | console/tests/virtual_machine_service_test.py::VMImageFormatInferenceTests |
 | console.vm-storage-any-access-mode | 允许虚拟机使用任意访问模式的存储 | active | regression | console.services.app_config.volume_service.AppVolumeService.build_vm_live_migration_volume_settings | console/tests/vm_live_migration_storage_test.py::VMLiveMigrationStorageTests |
 | console.vm-storage.managed-snapshot-projection | Strict managed snapshot storage eligibility projection | active | regression | AppVolumeService.get_vm_persistent_storage_options -> project_creation_storage_option | console/tests/vm_managed_storage_projection_test.py |
 | console.vm-storage.snapshot-capability | 虚拟机存储快照能力透传 | active | regression | console.services.app_config.volume_service.AppVolumeService.get_vm_persistent_storage_options | console/tests/vm_storage_snapshot_capability_test.py::VMStorageSnapshotCapabilityTestCase |
@@ -2754,6 +2756,16 @@
 - 业务入口: `BuildSourceinfo.put and MCPQueryService.update_component_build_source`
 - 代码路径: `console/services/mcp_query_service.py`, `console/views/app_overview.py`
 - 测试路径: `console/tests/source_auth_switch_test.py::SourceAuthSwitchTests`
+
+### 集群架构为空时构建源查询正常返回
+
+- Capability ID: `console.build-source.empty-architectures`
+- 状态: `active`
+- 测试类型: `regression`
+- 接口类型: `view_endpoint`
+- 业务入口: `console.views.app_overview.BuildSourceinfo.get`
+- 代码路径: `console/views/app_overview.py`
+- 测试路径: `console/tests/buildsource_arch_test.py::BuildSourceArchTests`
 
 ### OAuth构建源更新保持Git类型并兼容普通源码
 
@@ -8744,6 +8756,16 @@
 - 业务入口: `RegionInvokeApi snapshot methods`
 - 代码路径: `www/apiclient/regionapi.py`
 - 测试路径: `console/tests/vm_snapshot_create_api_test.py`
+
+### 正确识别原始及压缩虚拟机镜像格式
+
+- Capability ID: `console.vm-source.raw-format-inference`
+- 状态: `active`
+- 测试类型: `regression`
+- 接口类型: `service_method`
+- 业务入口: `VirtualMachineService._infer_asset_format`
+- 代码路径: `console/services/virtual_machine.py`
+- 测试路径: `console/tests/virtual_machine_service_test.py::VMImageFormatInferenceTests`
 
 ### 允许虚拟机使用任意访问模式的存储
 
