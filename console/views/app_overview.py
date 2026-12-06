@@ -765,8 +765,7 @@ class BuildSourceinfo(AppBaseView):
             if package_names:
                 bean["package_name"] = package_names[0]
         res, body = region_api.get_cluster_nodes_arch(self.region_name)
-        # NOTE: regionapi body typed Optional; legacy code assumes dict (backlog).
-        bean["arch"] = list(set(body.get("list")))  # type: ignore[union-attr, arg-type]
+        bean["arch"] = list(set((body or {}).get("list") or []))
         result = general_message(200, "success", "查询成功", bean=bean)
         return Response(result, status=result["code"])
 

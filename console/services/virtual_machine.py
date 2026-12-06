@@ -2077,17 +2077,25 @@ class VirtualMachineService(object):
         return json.dumps(raw_value)
 
     def _infer_asset_format(self, *candidates: Any) -> str:
-        known_suffixes = (".qcow2", ".raw", ".img", ".iso", ".tar.gz", ".tar.xz", ".gz", ".xz", ".tar")
+        archive_suffixes = (".tar.gz", ".tar.xz", ".gz", ".xz", ".tar")
         single_file_suffixes = tuple("." + disk_format + wrapper for disk_format in sorted(VM_BUILDER_REQUIRED_DISK_FORMATS)
                                      for wrapper in ("", ".gz", ".xz", ".tar", ".tar.gz", ".tar.xz"))
         for candidate in candidates:
-            candidate = str(candidate or "").strip().lower()
-            if candidate.startswith(("http://", "https://")):
-                try:
-                    candidate = unquote(urlsplit(candidate).path)
-                except ValueError:
-                    continue
-            for suffix in single_file_suffixes + known_suffixes:
+            candidate = str(candidate or "").strip()
+            try:
+                candidate = unquote(urlsplit(candidate).path).lower()
+            except ValueError:
+                continue
+            for suffix in single_file_suffixes:
+                if candidate.endswith(suffix):
+                    return suffix.lstrip(".")
+            transport = re.search(r"\.(img\.gz|raw\.gz)$", candidate)
+            if transport:
+                return transport.group(1)
+            media = re.search(r"\.(qcow2|raw|img|iso)(?:\.(?:gz|xz))?$", candidate)
+            if media:
+                return media.group(1)
+            for suffix in archive_suffixes:
                 if candidate.endswith(suffix):
                     return suffix.lstrip(".")
         return ""
