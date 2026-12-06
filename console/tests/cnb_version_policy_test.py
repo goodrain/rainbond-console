@@ -199,3 +199,19 @@ class CNBVersionPolicyTests(TestCase):
 
     def test_non_cnb_language_has_no_policy(self):
         self.assertEqual(build_cnb_version_policy("dockerfile", [], []), {})
+
+    def test_unavailable_records_cannot_become_ui_or_build_defaults(self):
+        records = [dict(version="1.25", build_strategy="cnb", show=True, is_allowed=True, first_choice=True, is_available=False),
+                   dict(version="1.26", build_strategy="cnb", show=True, is_allowed=False, first_choice=True, is_available=True),
+                   dict(version="1.27", build_strategy="cnb", show=True, is_allowed=True, first_choice=False, is_available=True)]
+        policy = build_cnb_version_policy("Golang", records, [])
+        runtime = policy["golang"]["go"]
+        self.assertEqual(runtime["available_versions"], ["1.26", "1.27"])
+        self.assertEqual(runtime["visible_versions"], ["1.26", "1.27"])
+        self.assertEqual(runtime["allowed_versions"], ["1.27"])
+        self.assertEqual(runtime["default_version"], "1.26")
+
+    def test_multiple_declared_defaults_fail_closed(self):
+        records = [dict(version=version, build_strategy="cnb", show=True, is_allowed=True, first_choice=True)
+                   for version in ["1.26", "1.27"]]
+        self.assertEqual(build_cnb_version_policy("Golang", records, [])["golang"]["go"]["default_version"], "")
