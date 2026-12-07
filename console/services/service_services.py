@@ -41,7 +41,7 @@ def strip_url_userinfo(url: Optional[str]) -> str:
 
 
 class BaseService(object):
-    def _get_cnb_version_policy(self, tenant: Tenants, service: TenantServiceInfo, language=None) -> dict:
+    def _get_cnb_version_policy(self, tenant: Tenants, service: TenantServiceInfo, language: Optional[str] = None) -> dict:
         language = language or service.language
         definition = get_cnb_policy_definition(language)
         if not definition:
@@ -60,8 +60,9 @@ class BaseService(object):
 
         return build_cnb_version_policy(language, records, [], target_architecture=getattr(service, "arch", "") or "")
 
-    def reconcile_cnb_build_envs(self, tenant, service, envs, summary=None, current_envs=None,
-                                 validate=True, persist=False, language=None):
+    def reconcile_cnb_build_envs(self, tenant: Tenants, service: TenantServiceInfo, envs: Optional[dict],
+                                 summary: Optional[dict] = None, current_envs: Optional[dict] = None,
+                                 validate: bool = True, persist: bool = False, language: Optional[str] = None) -> dict:
         language = language or service.language
         if summary is None:
             summary = self._get_cnb_version_policy(tenant, service, language=language)

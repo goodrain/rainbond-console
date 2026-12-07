@@ -327,7 +327,7 @@ class AppCheckService(object):
             raise ServiceHandleException(
                 status_code=400, msg="handle check service code info failure", msg_show="处理检测结果失败")
 
-    def reconcile_service_check_runtime(self, tenant, service, data):
+    def reconcile_service_check_runtime(self, tenant: Tenants, service: TenantServiceInfo, data: dict) -> None:
         """Overlay automatic cached detection with the current policy for display/save.
 
         This does not overwrite an existing explicit build configuration or the
