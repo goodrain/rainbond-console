@@ -91,6 +91,7 @@ class GatewayMonitoringPluginProxyTests(TestCase):
     def test_plugin_query_token_authentication_accepts_iframe_token(self):
         request = mock.Mock()
         request.META = {}
+        request.headers = {}
         request.COOKIES = {}
         request.GET = {"token": "iframe-token"}
         request.query_params = {}
