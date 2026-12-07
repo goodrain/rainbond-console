@@ -7,6 +7,22 @@ ARG IMAGE_VERSION=v6.0.0-release
 ARG PYTHON_BASE=python:3.11.18-trixie@sha256:540a82a61964e04df689de5f0a278cf15e192b5689df41a252f76b46786c6867
 ARG PYTHON_SLIM_BASE=python:3.11.18-slim-trixie@sha256:7032841967d07aa3353905945dc186901c89b6b319c61425f4439f677a4a8a34
 
+# Build the reviewed libacl/tar/cp maintenance on the existing native Trixie base.
+FROM ${PYTHON_BASE} AS acl-build
+WORKDIR /acl-security
+COPY build/acl-security/ /acl-security/helpers/
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    gpgv binutils dpkg-dev gcc make patch libtool pkgconf gettext bison gperf \
+    libattr1-dev libselinux1-dev libsystemd-dev libgmp-dev libssl-dev && \
+    rm -rf /var/lib/apt/lists/* && \
+    python helpers/fetch-inputs.py /acl-security/inputs && \
+    python helpers/prepare_source.py /acl-security/inputs /acl-security/source && \
+    useradd --system --uid 10001 --user-group --home-dir /acl-security/native-build --no-create-home aclbuild && \
+    mkdir /acl-security/native-build && chown 10001:10001 /acl-security/native-build && \
+    chown -R 10001:10001 /acl-security/source && \
+    runuser -u aclbuild -- sh -ec 'test "$(id -u)" -eq 10001; sh helpers/build-only.sh /acl-security/source /acl-security/native-build/work /acl-security/native-build/out' && \
+    mv /acl-security/native-build/out /out && chown -hR 0:0 /out
+
 # Build only the official infocmp functional fix; retain ncurses libraries and databases.
 FROM ${PYTHON_BASE} AS ncurses-build
 WORKDIR /ncurses-security
@@ -112,7 +128,7 @@ RUN find /app/ui/py_venv/lib/python3.11/site-packages -depth -type d \( -name __
 FROM dependencies AS build-console
 COPY . /app/ui
 # Linux runtime binaries are supplied by the verified build stage below.
-RUN rm -rf /app/ui/bin/darwin /app/ui/build/helm-security /app/ui/build/promql-security /app/ui/build/sqlite-security /app/ui/build/os-security /app/ui/build/util-linux-security /app/ui/build/ncurses-security && \
+RUN rm -rf /app/ui/bin/darwin /app/ui/build/helm-security /app/ui/build/promql-security /app/ui/build/sqlite-security /app/ui/build/os-security /app/ui/build/util-linux-security /app/ui/build/ncurses-security /app/ui/build/acl-security && \
     rm -f /app/ui/bin/linux/promql-parser /app/ui/bin/linux/promql-parser-arm64
 COPY --from=ui /dist /tmp/ui-dist
 RUN mv /tmp/ui-dist/index.html /app/ui/www/templates/index.html && \
@@ -195,6 +211,13 @@ COPY --from=build-console /tmp/runtime-static/collected /app/ui/static
 COPY --from=build-console /app/ui /app/ui
 COPY --from=promql-build /out/promql-parser /app/ui/bin/linux/promql-parser
 COPY --from=promql-build /out/promql-parser-arm64 /app/ui/bin/linux/promql-parser-arm64
+
+# Validate all final physical ACL consumers before replacing the three reviewed artifacts.
+COPY --from=acl-build /out /opt/rainbond-acl-fixed
+COPY build/acl-security/install_fixed.py build/acl-security/elf_identity.py build/acl-security/source-lock.json build/acl-security/runtime-policy.json build/acl-security/check_normal.py /tmp/acl-security/
+RUN python /tmp/acl-security/install_fixed.py /opt/rainbond-acl-fixed && \
+    python /tmp/acl-security/check_normal.py && \
+    rm -rf /opt/rainbond-acl-fixed /tmp/acl-security
 WORKDIR /app/ui
 
 ENV PATH=/app/ui/py_venv/bin:$PATH
