@@ -4,6 +4,7 @@ import logging
 import os
 from typing import Any
 
+from rest_framework import serializers
 from rest_framework.request import Request
 
 from console.enum.enterprise_enum import EnterpriseRolesEnum
@@ -12,7 +13,6 @@ from console.exception.exceptions import UserNotExistError
 from console.exception.main import AbortRequest, ServiceHandleException
 from console.login.login_event import LoginEvent
 from console.repositories.login_event import login_event_repo
-from console.repositories.oauth_repo import oauth_user_repo
 from console.repositories.region_repo import region_repo
 from console.repositories.team_repo import team_repo
 from console.repositories.user_repo import user_repo
@@ -24,6 +24,7 @@ from console.services.perm_services import user_kind_role_service
 from console.services.region_services import region_services
 from console.services.team_services import team_services
 from console.services.user_services import user_services
+from console.services.user_deletion import user_deletion_service
 from console.utils.reqparse import parse_item
 from console.utils.validation import normalize_name_for_k8s_namespace
 from console.views.base import (AlowAnyApiView, BaseApiView, EnterpriseAdminView, JWTAuthApiView, TeamOwnerView)
@@ -33,7 +34,7 @@ from django.db import transaction
 from console.utils.cache_decorators import never_cache
 from rest_framework.response import Response
 from www.apiclient.baseclient import HttpClient
-from www.models.main import AnonymousUser
+from www.models.main import AnonymousUser, PermRelTenant, TenantEnterprise, Tenants, Users
 from www.services import user_svc
 from www.utils.return_message import error_message, general_message
 
@@ -172,6 +173,7 @@ class UserLogoutView(JWTAuthApiView):
 
 
 class UserPemTraView(TeamOwnerView):
+    @transaction.atomic
     def post(self, request: Request, team_name: str, *args: Any, **kwargs: Any) -> Response:
         """
         移交团队管理权
@@ -182,17 +184,30 @@ class UserPemTraView(TeamOwnerView):
               required: true
               type: string
               paramType: path
-            - name: user_name
-              description: 被赋予权限的用户名
+            - name: user_id
+              description: 接收团队所有权的用户ID
               required: true
-              type: string
+              type: integer
               paramType: body
         """
-        user_id = request.data.get("user_id")
-        self.tenant.creater = user_id  # type: ignore[assignment]
-        self.tenant.save()
+        user_id = serializers.IntegerField(min_value=1, max_value=2147483647).run_validation(request.data.get("user_id"))
+        # Match bulk offboarding's lock order so a concurrently deleted recipient cannot become an orphaned owner.
+        users = {user.pk: user for user in Users.objects.select_for_update().filter(
+            user_id__in=[self.user.user_id, user_id]).order_by("user_id")}
+        actor = users.get(self.user.user_id)
+        user = users.get(user_id)
+        tenant = Tenants.objects.select_for_update().get(ID=self.tenant.pk, enterprise_id=self.user.enterprise_id)
+        if not actor or not actor.is_active or actor.enterprise_id != tenant.enterprise_id or tenant.creater != actor.pk:
+            raise ServiceHandleException("team owner required", "团队归属已变化，请刷新后重试", status_code=403)
+        if not user or not user.is_active or user.enterprise_id != tenant.enterprise_id or user.pk == actor.pk:
+            raise ServiceHandleException("invalid team receiver", "请选择本企业其他有效用户作为接收人")
+        enterprise = TenantEnterprise.objects.get(enterprise_id=tenant.enterprise_id)
+        if not PermRelTenant.objects.filter(tenant_id=tenant.pk, user_id=user.pk).exists():
+            PermRelTenant.objects.create(tenant_id=tenant.pk, user_id=user.pk, identity="", enterprise_id=enterprise.pk)
+        tenant.creater = user.pk
+        tenant.save(update_fields=["creater"])
+        self.tenant = tenant
         result = general_message(msg="success", msg_show="移交成功", code=200)
-        user = user_services.get_user_by_user_id(user_id)  # type: ignore[arg-type]
         comment = operation_log_service.generate_team_comment(
             operation=Operation.TRUN_OVER,
             module_name=self.tenant.tenant_alias,  # type: ignore[arg-type]
@@ -400,22 +415,8 @@ class EnterPriseUsersUDView(JWTAuthApiView):
         return Response(result, status=200)
 
     def delete(self, request: Request, enterprise_id: str, user_id: str, *args: Any, **kwargs: Any) -> Response:
-        user = user_repo.get_enterprise_user_by_id(enterprise_id, user_id)
-        if not user:
-            result = general_message(400, "fail", "未找到该用户")
-            return Response(result, 403)
-        user_services.delete_user(user_id)
-        oauth_instance, oauth_user = user_services.check_user_is_enterprise_center_user(user_id)
-        if oauth_instance:
-            oauth_instance.delete_user(enterprise_id, user.enterprise_center_user_id)  # type: ignore[attr-defined]
-        all_oauth_user = oauth_user_repo.get_all_user_oauth(user_id)
-        all_oauth_user.delete()
-        result = general_message(200, "success", "删除用户成功")
-        comment = operation_log_service.generate_generic_comment(
-            operation=Operation.DELETE, module=OperationModule.USER, module_name="{}".format(user.get_name()))
-        operation_log_service.create_enterprise_log(user=self.user, comment=comment,
-                                                    enterprise_id=self.user.enterprise_id)  # type: ignore[arg-type]
-        return Response(result, status=200)
+        result = user_deletion_service.delete(enterprise_id, user_id, self.user, request.data)
+        return Response(general_message(200, "success", "删除用户成功", bean=result), status=200)
 
 
 class AdministratorJoinTeamView(EnterpriseAdminView):

@@ -14182,6 +14182,28 @@
       "status": "active"
     },
     {
+      "id": "console.users.delete-with-team-transfer",
+      "title": "Delete enterprise users with atomic team ownership transfer",
+      "title_zh": "删除用户时批量交接团队所有权",
+      "interface_type": "workflow",
+      "interface": "console.services.user_deletion.UserDeletionService.delete",
+      "code_paths": [
+        "console/services/user_deletion.py",
+        "console/services/user_services.py",
+        "console/views/user.py",
+        "console/views/user_deletion.py",
+        "console/urls/__init__.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/user_deletion_transfer_test.py",
+          "selector": "UserDeletionTransferTests"
+        }
+      ],
+      "test_type": "integration",
+      "status": "active"
+    },
+    {
       "id": "console.users.numeric-username",
       "title": "Numeric username creation and unambiguous login",
       "title_zh": "Numeric username creation and unambiguous login",

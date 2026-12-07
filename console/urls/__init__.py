@@ -632,6 +632,7 @@ from console.views.webhook import (
 from console.views.yaml_resource import YamlResourceName, YamlResourceDetailed
 from console.views.platform_settings import PlatformSettingsView, PlatformSettingsUpdateView
 from console.views.team_overview import UserTeamDetailsView
+from console.views.user_deletion import UserDeletionCandidatesView, UserDeletionPreviewView
 from console.views.sms_config import SMSConfigView
 from console.views.sms_verification import SMSVerificationView
 from console.views.user_operation import RegisterByPhoneView, LoginByPhoneView
@@ -1574,6 +1575,10 @@ urlpatterns = [
     re_path(r'^enterprise/(?P<enterprise_id>[\w\-]+)/users$', EnterPriseUsersCLView.as_view()),
     re_path(r'^enterprise/(?P<enterprise_id>[\w\-]+)/agent/feishu/eligible-users$', AgentFeishuEligibleUsersView.as_view()),
     re_path(r'^enterprise/(?P<enterprise_id>[\w\-]+)/user/(?P<user_id>[\d\-]+)$', EnterPriseUsersUDView.as_view()),
+    re_path(r'^enterprise/(?P<enterprise_id>[\w\-]+)/user/(?P<user_id>[\d\-]+)/deletion-preview$',
+            UserDeletionPreviewView.as_view()),
+    re_path(r'^enterprise/(?P<enterprise_id>[\w\-]+)/user/(?P<user_id>[\d\-]+)/deletion-candidates$',
+            UserDeletionCandidatesView.as_view()),
     re_path(r'^enterprise/(?P<enterprise_id>[\w\-]+)/user/(?P<user_id>[\d\-]+)/teams$', EnterpriseUserTeams.as_view()),
     re_path(r'^enterprise/(?P<enterprise_id>[\w\-]+)/myteams$', EnterpriseMyTeams.as_view()),
     re_path(r'^enterprise/(?P<enterprise_id>[\w\-]+)/user/favorite$', UserFavoriteLCView.as_view()),

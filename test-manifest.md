@@ -741,6 +741,7 @@
 | console.user.favorite-delete-log | 删除收藏视图时记录收藏名称 | active | regression | console.views.user_operation.UserFavoriteUDView.delete | console/tests/user_favorite_delete_log_test.py::UserFavoriteDeleteLogTest |
 | console.user.get-users-by-ids | 通过用户仓储按用户 ID 列表批量查询用户 | active | regression | console.services.user_services.UserService.get_users_by_user_ids | console/tests/user_services_get_by_ids_test.py::GetUsersByUserIdsTest.test_delegates_to_repo_get_by_user_ids |
 | console.user.password-reset-invalid-link | Reject invalid password reset links without server errors | active | regression | POST /console/users/begin_password_reset | console/tests/password_reset_view_test.py::PasswordResetViewTestCase |
+| console.users.delete-with-team-transfer | 删除用户时批量交接团队所有权 | active | integration | console.services.user_deletion.UserDeletionService.delete | console/tests/user_deletion_transfer_test.py::UserDeletionTransferTests |
 | console.users.numeric-username | Numeric username creation and unambiguous login | active | regression | console.services.user_identity | console/tests/numeric_username_test.py::NumericUsernameTests |
 | console.validation.display-name | 校验用户展示名称的中英文数字与连接符规则 | active | regression | console.utils.validation.validate_name | console/tests/utils/validation_test.py::NamespaceNormalizationTests.test_validate_name |
 | console.validation.k8s-qualified-name | 校验 Kubernetes 合法资源名称格式 | active | regression | console.utils.validation.is_qualified_name | console/tests/utils/validation_test.py::NamespaceNormalizationTests.test_is_qualified_name |
@@ -8207,6 +8208,16 @@
 - 业务入口: `POST /console/users/begin_password_reset`
 - 代码路径: `console/views/user_operation.py`
 - 测试路径: `console/tests/password_reset_view_test.py::PasswordResetViewTestCase`
+
+### 删除用户时批量交接团队所有权
+
+- Capability ID: `console.users.delete-with-team-transfer`
+- 状态: `active`
+- 测试类型: `integration`
+- 接口类型: `workflow`
+- 业务入口: `console.services.user_deletion.UserDeletionService.delete`
+- 代码路径: `console/services/user_deletion.py`, `console/services/user_services.py`, `console/views/user.py`, `console/views/user_deletion.py`, `console/urls/__init__.py`
+- 测试路径: `console/tests/user_deletion_transfer_test.py::UserDeletionTransferTests`
 
 ### Numeric username creation and unambiguous login
 
