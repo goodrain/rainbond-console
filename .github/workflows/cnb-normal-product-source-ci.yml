@@ -151,13 +151,19 @@ jobs:
       run: pip install -r requirements-typing.txt
     - name: Run mypy strict gate (whitelisted modules must stay error-free)
       run: make typecheck-gate > "$RUNNER_TEMP/normal-product-typecheck.log" 2>&1
+    - name: Record only public source locations and typed error categories
+      if: failure()
+      shell: python3 {0}
+      run: "import json,os,re\nfrom pathlib import Path\np=Path(os.environ['RUNNER_TEMP'])/'normal-product-typecheck.log';text=p.read_text(errors='replace')if p.is_file()else'';rows=[]\nfor line in text.splitlines():\n match=re.match(r'^((?:console|www|openapi|goodrain_web|region_client|backends|scripts)/[A-Za-z0-9_./-]+[.]py):(\\d+)(?::\\d+)?: (?:error|note): .*?\\[([a-z0-9-]+)\\]$',line)\n if match:\n  file,number,code=match.groups()\n  if '..'not in Path(file).parts and Path(file).is_file():rows.append({'path':file,'line':int(number),'error_code':code})\nrecord={'kind':'normal_product_mypy_gate_failure','standard_source_errors':rows[:100],'error_count_observed':len(rows),'log_bytes':p.stat().st_size if p.is_file() else 0,'log_exists':p.is_file()}\n# Only fixed status labels; never echo raw tracebacks, environment or full log bodies.\nrecord['tool_state']='mypy_missing'if 'mypy: not found'in text or 'No module named mypy'in text else'gate_command_failed'if not rows else 'source_type_errors'\nprint('::error title=Console typecheck gate::'+json.dumps(record,sort_keys=True));(Path(os.environ['RUNNER_TEMP'])/'normal-product-typecheck-safe.json').write_text(json.dumps(record,indent=2)+'\\n')\n"
     - uses: actions/upload-artifact@v4
       if: always()
       with:
         name: normal-product-console-typecheck-${{ github.run_id }}-${{ github.run_attempt }}
         path: '${{ runner.temp }}/normal-product-source-identity.json
 
-          ${{ runner.temp }}/normal-product-*.log'
+          ${{ runner.temp }}/normal-product-*.log
+
+          ${{ runner.temp }}/normal-product-typecheck-safe.json'
         if-no-files-found: warn
         retention-days: 7
     timeout-minutes: 60
