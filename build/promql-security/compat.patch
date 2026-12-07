@@ -1,0 +1,28 @@
+--- a/ensure.go
++++ b/ensure.go
+@@ -1,12 +1,12 @@
+ package main
+ 
+ import (
+-	"github.com/prometheus/prometheus/pkg/labels"
++	"github.com/prometheus/prometheus/model/labels"
+ 	"github.com/prometheus/prometheus/promql/parser"
+ )
+ 
+ func ensureServiceID(promql string, serviceID string) (string, error) {
+-	expr, err := parser.ParseExpr(promql)
++	expr, err := parser.NewParser(parser.Options{}).ParseExpr(promql)
+ 	if err != nil {
+ 		return "", err
+ 	}
+--- a/ensure_test.go
++++ b/ensure_test.go
+@@ -29,7 +29,7 @@
+ 			name:      "cat",
+ 			promql:    "sum(rate(container_cpu_usage_seconds_total{name=~\"k8s_1aa695008a85f6aacf3b9ed6342279c5.*\"}[1m])) by (pod, namespace) / (sum(container_spec_cpu_quota{name=~\"k8s_1aa695008a85f6aacf3b9ed6342279c5.*\"}/container_spec_cpu_period{name=~\"k8s_1aa695008a85f6aacf3b9ed6342279c5.*\"}) by (pod,namespace)) * 100",
+ 			serviceID: "foobar",
+-			want:      "sum by(pod, namespace) (rate(container_cpu_usage_seconds_total{name=~\"k8s_1aa695008a85f6aacf3b9ed6342279c5.*\",service_id=\"foobar\"}[1m])) / (sum by(pod, namespace) (container_spec_cpu_quota{name=~\"k8s_1aa695008a85f6aacf3b9ed6342279c5.*\",service_id=\"foobar\"} / container_spec_cpu_period{name=~\"k8s_1aa695008a85f6aacf3b9ed6342279c5.*\",service_id=\"foobar\"})) * 100",
++			want:      "sum by (pod, namespace) (rate(container_cpu_usage_seconds_total{name=~\"k8s_1aa695008a85f6aacf3b9ed6342279c5.*\",service_id=\"foobar\"}[1m])) / (sum by (pod, namespace) (container_spec_cpu_quota{name=~\"k8s_1aa695008a85f6aacf3b9ed6342279c5.*\",service_id=\"foobar\"} / container_spec_cpu_period{name=~\"k8s_1aa695008a85f6aacf3b9ed6342279c5.*\",service_id=\"foobar\"})) * 100",
+ 		},
+ 	}
+ 

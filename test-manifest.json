@@ -15962,6 +15962,32 @@
       "status": "active"
     },
     {
+      "id": "rainbond-console.cnb-runtime.default-consistency",
+      "title": "Preserve automatic runtime provenance across save and build",
+      "title_zh": "读取保存及构建提交保持自动版本来源",
+      "interface_type": "workflow",
+      "interface": "CNB check/create/build env and build submission",
+      "code_paths": [
+        "console/utils/cnb_build.py",
+        "console/services/service_services.py",
+        "console/services/app_check_service.py",
+        "console/services/app_actions/app_manage.py",
+        "console/services/source_component_service.py",
+        "console/views/app_config/app_env.py",
+        "console/views/app_create/app_check.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/cnb_default_consistency_test.py"
+        },
+        {
+          "path": "console/tests/cnb_default_entrypoints_test.py"
+        }
+      ],
+      "test_type": "regression",
+      "status": "active"
+    },
+    {
       "id": "rainbond-console.delivery.vm-boot-hardware",
       "title": "Preserve captured root controllers through template installation and disk edits",
       "title_zh": "交付模板安装及磁盘编辑时保留捕获系统盘控制器",
