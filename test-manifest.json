@@ -15920,6 +15920,30 @@
       "status": "active"
     },
     {
+      "id": "rainbond-console.delivery.vm-boot-hardware",
+      "title": "Preserve captured root controllers through template installation and disk edits",
+      "title_zh": "交付模板安装及磁盘编辑时保留捕获系统盘控制器",
+      "interface_type": "workflow",
+      "interface": "console.services.vm_delivery_preparation.captured_component",
+      "code_paths": [
+        "console/services/vm_delivery_preparation.py",
+        "console/services/virtual_machine.py",
+        "console/services/market_app/new_components.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/vm_delivery_boot_metadata_test.py",
+          "selector": "VMDeliveryBootMetadataTest"
+        },
+        {
+          "path": "console/tests/vm_delivery_preparation_test.py",
+          "selector": "VMDeliveryPreparationRegressionTest"
+        }
+      ],
+      "test_type": "regression",
+      "status": "active"
+    },
+    {
       "id": "rainbond-console.delivery.vm-current-disk-preparation",
       "title": "VM delivery preparation freezes capture artifacts and preserves container delivery",
       "title_zh": "VM delivery preparation freezes capture artifacts and preserves container delivery",

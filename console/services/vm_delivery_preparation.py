@@ -12,6 +12,9 @@ def is_vm(component):
 
 
 def captured_component(component, result):
+    disk_bus = result.get('disk_bus')
+    if disk_bus not in ('virtio', 'sata', 'scsi'):
+        raise DeliveryError('数据中心未返回有效的系统盘控制器，请更新后端后重新制作版本', 502)
     component['share_image'] = result['image_name']
     component['image'] = result['image_name']
     component['git_url'] = ''
@@ -23,7 +26,12 @@ def captured_component(component, result):
         'device_type': 'disk',
         'order_index': 0
     })
-    root.update(image=result['image_name'], source_type='http-artifact', format='raw.gz', checksum='')
+    root.update(image=result['image_name'],
+                source_type='http-artifact',
+                format='raw.gz',
+                checksum='',
+                bus=disk_bus,
+                captured_system_disk=True)
     if result.get('request_size'):
         root['request_size'] = result['request_size']
     for field in ('source_uri', 'download_url', 'image_url'):
@@ -236,8 +244,10 @@ class VMDeliveryPreparation:
         result = self.service.gateway.vm_capture(task, item, action)
         if result.get('capture_id') != item.result['capture_id']:
             raise DeliveryError('数据中心返回的镜像任务不匹配', 502)
+        if (result.get('disk_bus') or item.result.get('disk_bus')) not in ('virtio', 'sata', 'scsi'):
+            raise DeliveryError('数据中心未返回有效的系统盘控制器，请更新后端后重新制作版本', 502)
         # Public artifact identity only. Never persist transport URLs or credentials.
-        fields = ('image_name', 'event_id', 'share_id', 'boot_mode', 'request_size', 'capacity_gib')
+        fields = ('image_name', 'event_id', 'share_id', 'boot_mode', 'disk_bus', 'request_size', 'capacity_gib')
         item.result.update({key: result[key] for key in fields if result.get(key)})
         item.event_id = item.result.get('event_id', '')
         phase = result.get('phase')
