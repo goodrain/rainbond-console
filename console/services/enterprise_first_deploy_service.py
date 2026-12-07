@@ -904,6 +904,17 @@ class EnterpriseFirstDeployService(object):
                     language=payload.get("source_language") or "",
                     attempt_id_source=deployment_context.get("attempt_id_source") or "backend",
                 )
+            elif status == self.STATUS_FAILURE:
+                if self._is_existing_instance_deployment(payload):
+                    return
+                telemetry_service.track_first_app_deploy_failed(
+                    attempt_id=attempt_id,
+                    deploy_type=payload.get("deploy_type") or "",
+                    failure_stage=payload.get("failure_stage") or "",
+                    failure_category=payload.get("failure_category") or "",
+                    language=payload.get("source_language") or "",
+                    attempt_id_source=deployment_context.get("attempt_id_source") or "backend",
+                )
         except Exception as exc:
             logger.debug("posthog terminal telemetry failed: %s", exc)
 
