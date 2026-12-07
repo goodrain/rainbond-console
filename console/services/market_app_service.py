@@ -493,6 +493,8 @@ class MarketAppService(object):
                     app_manage_service.truncate_service(tenant, service)
                 except Exception as le:
                     logger.exception(le)
+            if isinstance(e, ServiceHandleException):
+                raise
             raise ServiceHandleException(msg="install app failure", msg_show="安装应用发生异常{}".format(e))
 
     def install_service_when_upgrade_app(self,

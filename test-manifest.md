@@ -672,6 +672,7 @@
 | console.request-data.parse-date-keep-falsy | 解析请求 data 映射时保留 falsy 值 | active | regression | console.utils.reqparse.parse_date | console/tests/utils/reqparse_test.py::ParseDateTestCase.test_parse_date_keep_falsy_values |
 | console.request-data.required-default-error | 缺失请求 data 时抛出默认必填字段错误 | active | regression | console.utils.reqparse.parse_item | console/tests/utils/reqparse_test.py::ParseDateTestCase.test_parse_item_required_uses_default_error_message |
 | console.resource-center.pod-logs | 查看资源中心 Pod 日志 | active | regression | console.views.team_resources.ResourceCenterPodLogsView.get | console/tests/team_resources_test.py::ResourceCenterPodLogsViewTestCase.test_get_sends_heartbeat_before_upstream_logs<br>console/tests/regionapi_sse_proxy_test.py::RegionApiSSEProxyTests.test_sse_proxy_passes_region_auth_headers<br>console/tests/regionapi_sse_proxy_test.py::RegionApiSSEProxyTests.test_sse_proxy_rewrites_console_tenant_name_to_region_tenant_name<br>console/tests/regionapi_sse_proxy_test.py::RegionApiSSEProxyTests.test_get_component_pod_log_uses_bounded_read_timeout |
+| console.resource-quota.actionable-errors | 安装与启动时保留清晰的团队 CPU 和内存配额提示 | active | regression | console.services.market_app_service.MarketAppService.install_service | console/tests/market_app_service_test.py::MarketAppQuotaErrorTests |
 | console.rke2.cluster-install-structured-helm-error | Rainbond 安装失败时返回结构化错误且不进入集成中状态 | active | regression | console.views.rke2.ClusterRKEInstallRB.post | console/tests/rke2_cluster_errors_test.py::ClusterRKEErrorTests.test_cluster_install_returns_structured_helm_error_without_saving_integrating |
 | console.rke2.cluster-missing-metadata-404 | 请求的 RKE 集群元数据缺失时返回 404 | active | regression | console.views.rke2.ClusterRKE.get | console/tests/rke2_cluster_errors_test.py::ClusterRKEErrorTests.test_cluster_get_returns_structured_404_when_cluster_metadata_missing |
 | console.rke2.helm-subprocess-error-sanitized | 清洗 Rainbond 安装中的 Helm 子进程失败信息 | active | regression | console.utils.k8s_cli.K8sClient.install_rainbond | console/tests/rke2_cluster_errors_test.py::ClusterRKEErrorTests.test_install_rainbond_returns_sanitized_subprocess_error |
@@ -7517,6 +7518,16 @@
 - 业务入口: `console.views.team_resources.ResourceCenterPodLogsView.get`
 - 代码路径: `console/views/team_resources.py`, `www/apiclient/regionapi.py`
 - 测试路径: `console/tests/team_resources_test.py::ResourceCenterPodLogsViewTestCase.test_get_sends_heartbeat_before_upstream_logs`, `console/tests/regionapi_sse_proxy_test.py::RegionApiSSEProxyTests.test_sse_proxy_passes_region_auth_headers`, `console/tests/regionapi_sse_proxy_test.py::RegionApiSSEProxyTests.test_sse_proxy_rewrites_console_tenant_name_to_region_tenant_name`, `console/tests/regionapi_sse_proxy_test.py::RegionApiSSEProxyTests.test_get_component_pod_log_uses_bounded_read_timeout`
+
+### 安装与启动时保留清晰的团队 CPU 和内存配额提示
+
+- Capability ID: `console.resource-quota.actionable-errors`
+- 状态: `active`
+- 测试类型: `regression`
+- 接口类型: `workflow`
+- 业务入口: `console.services.market_app_service.MarketAppService.install_service`
+- 代码路径: `console/exception/main.py`, `console/services/market_app_service.py`, `console/services/market_app/app_upgrade.py`
+- 测试路径: `console/tests/market_app_service_test.py::MarketAppQuotaErrorTests`
 
 ### Rainbond 安装失败时返回结构化错误且不进入集成中状态
 

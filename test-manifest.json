@@ -12894,6 +12894,26 @@
       "status": "active"
     },
     {
+      "id": "console.resource-quota.actionable-errors",
+      "title": "Actionable team CPU and memory quota failures survive installation and deployment",
+      "title_zh": "安装与启动时保留清晰的团队 CPU 和内存配额提示",
+      "interface_type": "workflow",
+      "interface": "console.services.market_app_service.MarketAppService.install_service",
+      "code_paths": [
+        "console/exception/main.py",
+        "console/services/market_app_service.py",
+        "console/services/market_app/app_upgrade.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/market_app_service_test.py",
+          "selector": "MarketAppQuotaErrorTests"
+        }
+      ],
+      "test_type": "regression",
+      "status": "active"
+    },
+    {
       "id": "console.rke2.cluster-install-structured-helm-error",
       "title": "Return structured Rainbond install errors without marking integration started",
       "title_zh": "Rainbond 安装失败时返回结构化错误且不进入集成中状态",
