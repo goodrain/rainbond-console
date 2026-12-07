@@ -668,12 +668,24 @@ class VirtualMachineService(object):
         runtime = {**runtime, "disk_layout": layout}
         return self._merge_vm_disk_layout_items(layout, volume_items, runtime, asset)
 
+    def _preserve_captured_vm_root_metadata(self, layout: list, runtime: dict) -> list:
+        captured = next((item for item in runtime.get("disk_layout", [])
+                         if item.get("disk_role") == VM_DISK_ROLE_ROOT and item.get("captured_system_disk") is True), None)
+        if captured:
+            bus = captured.get("bus")
+            if bus not in ("virtio", "sata", "scsi"):
+                raise ValueError("captured VM root disk controller is missing or unsupported")
+            for item in layout:
+                if item.get("disk_role") == VM_DISK_ROLE_ROOT:
+                    item.update(bus=bus, captured_system_disk=True)
+        return layout
+
     def validate_vm_disk_layout(self, service: TenantServiceInfo, volumes: Any, disk_layout: Any) -> list:
         if not service or getattr(service, "extend_method", "") != "vm":
             raise ValueError("only vm service supports disk layout")
         runtime = self.get_vm_runtime_config(service.service_id)
         current_items = self.list_vm_disks(service, volumes)
-        normalized = self._normalize_vm_disk_layout_items(disk_layout)
+        normalized = self._preserve_captured_vm_root_metadata(self._normalize_vm_disk_layout_items(disk_layout), runtime)
         if not normalized:
             raise ValueError("vm disk layout cannot be empty")
 
@@ -722,15 +734,15 @@ class VirtualMachineService(object):
 
     def save_vm_disk_layout(self, tenant_id: str, service_id: str, disk_layout: Any,
                             sync_context: Optional[dict] = None) -> list:
-        normalized = self._normalize_vm_disk_layout_items(disk_layout)
+        runtime = self.get_vm_runtime_config(service_id)
+        normalized = self._preserve_captured_vm_root_metadata(self._normalize_vm_disk_layout_items(disk_layout), runtime)
         context = sync_context or self._get_vm_attr_sync_context(service_id)
         try:
             service = TenantServiceInfo.objects.filter(tenant_id=tenant_id, service_id=service_id, extend_method="vm").first()
-            runtime = self.get_vm_runtime_config(service_id)
             asset = self.get_vm_asset_for_service(service, runtime.get("asset_id")) if service else None
             media = self._resolve_vm_source_media(asset, region_name=getattr(service, "service_region", None))
         except Exception:
-            media, runtime = {}, {}
+            media = {}
         if media.get("vm_source_media") == "iso" and runtime.get("boot_source_format") != "iso":
             # Existing field records the normal, explicit ISO layout intent.
             # The original asset format/URI remain provenance, never rewritten.
@@ -1847,6 +1859,16 @@ class VirtualMachineService(object):
             })
             if source_kind == VM_DISK_SOURCE_KIND_CONTAINER_DISK:
                 normalized[-1]["image"] = str(item.get("image") or "").strip()
+            if disk_role == VM_DISK_ROLE_ROOT:
+                bus = item.get("bus")
+                if bus:
+                    if bus not in ("virtio", "sata", "scsi"):
+                        raise ValueError("unsupported VM root disk controller")
+                    normalized[-1]["bus"] = bus
+                if item.get("captured_system_disk") is True:
+                    if not bus:
+                        raise ValueError("captured VM root disk controller is missing")
+                    normalized[-1]["captured_system_disk"] = True
             seen.add(compound_key)
         for index, item in enumerate(normalized):
             item["boot"] = index == 0
