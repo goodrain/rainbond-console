@@ -39,7 +39,7 @@ jobs:
 
         subprocess.run([''git'',''update-index'',''--force-remove'',''.github/workflows/cnb-normal-product-source-ci.yml''],env=env,check=True)
 
-        tree=subprocess.check_output([''git'',''write-tree''],env=env,text=True).strip();assert tree==''483a7e0d27dddd45c89b4e6e00c7cb22583ae88f'';index.unlink()
+        tree=subprocess.check_output([''git'',''write-tree''],env=env,text=True).strip();assert tree==''a91026794470c948c130965617073e23c7b59a19'';index.unlink()
 
         Path(os.environ[''RUNNER_TEMP''],''normal-product-source-identity.json'').write_text(json.dumps({''actual_control_source'':os.environ[''GITHUB_SHA''],''actual_run'':os.environ[''GITHUB_RUN_ID''],''actual_attempt'':os.environ[''GITHUB_RUN_ATTEMPT''],''canonical_product_tree'':tree,''control_only_excluded'':''.github/workflows/cnb-normal-product-source-ci.yml'',''normal_source_CI'':True,''new_native_or_CVE_pass'':False},indent=2)+''\n'')
 
@@ -130,7 +130,7 @@ jobs:
 
         subprocess.run([''git'',''update-index'',''--force-remove'',''.github/workflows/cnb-normal-product-source-ci.yml''],env=env,check=True)
 
-        tree=subprocess.check_output([''git'',''write-tree''],env=env,text=True).strip();assert tree==''483a7e0d27dddd45c89b4e6e00c7cb22583ae88f'';index.unlink()
+        tree=subprocess.check_output([''git'',''write-tree''],env=env,text=True).strip();assert tree==''a91026794470c948c130965617073e23c7b59a19'';index.unlink()
 
         Path(os.environ[''RUNNER_TEMP''],''normal-product-source-identity.json'').write_text(json.dumps({''actual_control_source'':os.environ[''GITHUB_SHA''],''actual_run'':os.environ[''GITHUB_RUN_ID''],''actual_attempt'':os.environ[''GITHUB_RUN_ATTEMPT''],''canonical_product_tree'':tree,''control_only_excluded'':''.github/workflows/cnb-normal-product-source-ci.yml'',''normal_source_CI'':True,''new_native_or_CVE_pass'':False},indent=2)+''\n'')
 
