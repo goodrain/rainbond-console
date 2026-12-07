@@ -1,0 +1,203 @@
+name: Normal console product source CI
+'on':
+  push:
+    branches:
+    - codex/cnb-normal-source-20261207-console
+    paths:
+    - .github/workflows/cnb-normal-product-source-ci.yml
+permissions:
+  contents: read
+concurrency:
+  group: normal-product-console-source-ci
+  cancel-in-progress: false
+jobs:
+  unit-test:
+    runs-on: ubuntu-24.04
+    container: python:3.11-bookworm
+    env:
+      PIP_SRC: /tmp/pip-src
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v4
+      with:
+        persist-credentials: false
+    - name: Verify complete current-main product source independently of CI control
+      shell: python3 {0}
+      run: 'import json,os,subprocess
+
+        from pathlib import Path
+
+        assert os.environ[''GITHUB_REPOSITORY'']==''goodrain/rainbond-console''
+
+        assert os.environ[''GITHUB_REF'']==''refs/heads/codex/cnb-normal-source-20261207-console''
+
+        assert os.environ[''RUNNER_ENVIRONMENT'']==''github-hosted''
+
+        index=Path(os.environ[''RUNNER_TEMP''])/''source-ci.index'';env=dict(os.environ,GIT_INDEX_FILE=str(index))
+
+        subprocess.run([''git'',''read-tree'',''HEAD''],env=env,check=True)
+
+        subprocess.run([''git'',''update-index'',''--force-remove'',''.github/workflows/cnb-normal-product-source-ci.yml''],env=env,check=True)
+
+        tree=subprocess.check_output([''git'',''write-tree''],env=env,text=True).strip();assert tree==''483a7e0d27dddd45c89b4e6e00c7cb22583ae88f'';index.unlink()
+
+        Path(os.environ[''RUNNER_TEMP''],''normal-product-source-identity.json'').write_text(json.dumps({''actual_control_source'':os.environ[''GITHUB_SHA''],''actual_run'':os.environ[''GITHUB_RUN_ID''],''actual_attempt'':os.environ[''GITHUB_RUN_ATTEMPT''],''canonical_product_tree'':tree,''control_only_excluded'':''.github/workflows/cnb-normal-product-source-ci.yml'',''normal_source_CI'':True,''new_native_or_CVE_pass'':False},indent=2)+''\n'')
+
+        '
+    - name: Cache pip
+      uses: actions/cache@v4
+      with:
+        path: /root/.cache/pip
+        key: pip-${{ runner.os }}-py311-${{ hashFiles('requirements.txt', 'requirements-typing.txt') }}
+        restore-keys: 'pip-${{ runner.os }}-py311-
+
+          '
+    - name: Install native dependencies
+      run: 'apt-get update
+
+        apt-get install -y --no-install-recommends gcc git make default-libmysqlclient-dev sqlite3 curl
+
+        '
+    - name: Install Python dependencies
+      run: 'mkdir -p "$PIP_SRC"
+
+        python -m pip install --upgrade pip ''setuptools<70''
+
+        pip install -r requirements.txt
+
+        '
+    - name: Read the original public Gitee SDK archive from the approved test inputs
+      uses: actions/checkout@v4
+      with:
+        repository: goodrain/rainbond
+        ref: 28eba6123aa6e3956acd86d6e58c2b8896129346
+        path: .sdk-input
+        persist-credentials: false
+        sparse-checkout: .github/cnb-test-data/gitee-openapi-client-e559a630.tar.gz
+        sparse-checkout-cone-mode: false
+    - name: Install only the exact approved public Gitee SDK bytes
+      shell: python3 {0}
+      run: 'import hashlib,subprocess,sys
+
+        from pathlib import Path
+
+        p=Path(''.sdk-input/.github/cnb-test-data/gitee-openapi-client-e559a630.tar.gz'');raw=p.read_bytes()
+
+        assert len(raw)==480415 and hashlib.sha256(raw).hexdigest()==''e559a63078ec4837e5a85cec9ddd771f764a9fa746ef4ce7fde1ca08b3bf8dd2''
+
+        subprocess.run([sys.executable,''-m'',''pip'',''install'',str(p)],check=True)
+
+        '
+    - name: Run tests
+      run: python scripts/run_pytest.py . -- -q > "$RUNNER_TEMP/normal-product-tests.log" 2>&1
+    - name: Check test manifest
+      run: make test-manifest-check
+    - uses: actions/upload-artifact@v4
+      if: always()
+      with:
+        name: normal-product-console-unit-test-${{ github.run_id }}-${{ github.run_attempt }}
+        path: '${{ runner.temp }}/normal-product-source-identity.json
+
+          ${{ runner.temp }}/normal-product-*.log'
+        if-no-files-found: warn
+        retention-days: 7
+    timeout-minutes: 60
+  typecheck:
+    runs-on: ubuntu-24.04
+    container: python:3.11-bookworm
+    env:
+      PIP_SRC: /tmp/pip-src
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v4
+      with:
+        persist-credentials: false
+    - name: Verify complete current-main product source independently of CI control
+      shell: python3 {0}
+      run: 'import json,os,subprocess
+
+        from pathlib import Path
+
+        assert os.environ[''GITHUB_REPOSITORY'']==''goodrain/rainbond-console''
+
+        assert os.environ[''GITHUB_REF'']==''refs/heads/codex/cnb-normal-source-20261207-console''
+
+        assert os.environ[''RUNNER_ENVIRONMENT'']==''github-hosted''
+
+        index=Path(os.environ[''RUNNER_TEMP''])/''source-ci.index'';env=dict(os.environ,GIT_INDEX_FILE=str(index))
+
+        subprocess.run([''git'',''read-tree'',''HEAD''],env=env,check=True)
+
+        subprocess.run([''git'',''update-index'',''--force-remove'',''.github/workflows/cnb-normal-product-source-ci.yml''],env=env,check=True)
+
+        tree=subprocess.check_output([''git'',''write-tree''],env=env,text=True).strip();assert tree==''483a7e0d27dddd45c89b4e6e00c7cb22583ae88f'';index.unlink()
+
+        Path(os.environ[''RUNNER_TEMP''],''normal-product-source-identity.json'').write_text(json.dumps({''actual_control_source'':os.environ[''GITHUB_SHA''],''actual_run'':os.environ[''GITHUB_RUN_ID''],''actual_attempt'':os.environ[''GITHUB_RUN_ATTEMPT''],''canonical_product_tree'':tree,''control_only_excluded'':''.github/workflows/cnb-normal-product-source-ci.yml'',''normal_source_CI'':True,''new_native_or_CVE_pass'':False},indent=2)+''\n'')
+
+        '
+    - name: Cache pip
+      uses: actions/cache@v4
+      with:
+        path: /root/.cache/pip
+        key: pip-${{ runner.os }}-py311-${{ hashFiles('requirements.txt', 'requirements-typing.txt') }}
+        restore-keys: 'pip-${{ runner.os }}-py311-
+
+          '
+    - name: Cache mypy
+      uses: actions/cache@v4
+      with:
+        path: .mypy_cache
+        key: mypy-${{ runner.os }}-py311-${{ hashFiles('mypy.ini', 'requirements-typing.txt') }}-${{ github.sha }}
+        restore-keys: 'mypy-${{ runner.os }}-py311-${{ hashFiles(''mypy.ini'', ''requirements-typing.txt'') }}-
+
+          '
+    - name: Install native dependencies
+      run: 'apt-get update
+
+        apt-get install -y --no-install-recommends gcc git make default-libmysqlclient-dev sqlite3 curl
+
+        '
+    - name: Install Python dependencies
+      run: 'mkdir -p "$PIP_SRC"
+
+        python -m pip install --upgrade pip ''setuptools<70''
+
+        pip install -r requirements.txt
+
+        '
+    - name: Read the original public Gitee SDK archive from the approved test inputs
+      uses: actions/checkout@v4
+      with:
+        repository: goodrain/rainbond
+        ref: 28eba6123aa6e3956acd86d6e58c2b8896129346
+        path: .sdk-input
+        persist-credentials: false
+        sparse-checkout: .github/cnb-test-data/gitee-openapi-client-e559a630.tar.gz
+        sparse-checkout-cone-mode: false
+    - name: Install only the exact approved public Gitee SDK bytes
+      shell: python3 {0}
+      run: 'import hashlib,subprocess,sys
+
+        from pathlib import Path
+
+        p=Path(''.sdk-input/.github/cnb-test-data/gitee-openapi-client-e559a630.tar.gz'');raw=p.read_bytes()
+
+        assert len(raw)==480415 and hashlib.sha256(raw).hexdigest()==''e559a63078ec4837e5a85cec9ddd771f764a9fa746ef4ce7fde1ca08b3bf8dd2''
+
+        subprocess.run([sys.executable,''-m'',''pip'',''install'',str(p)],check=True)
+
+        '
+    - name: Install typing dependencies
+      run: pip install -r requirements-typing.txt
+    - name: Run mypy strict gate (whitelisted modules must stay error-free)
+      run: make typecheck-gate > "$RUNNER_TEMP/normal-product-typecheck.log" 2>&1
+    - uses: actions/upload-artifact@v4
+      if: always()
+      with:
+        name: normal-product-console-typecheck-${{ github.run_id }}-${{ github.run_attempt }}
+        path: '${{ runner.temp }}/normal-product-source-identity.json
+
+          ${{ runner.temp }}/normal-product-*.log'
+        if-no-files-found: warn
+        retention-days: 7
+    timeout-minutes: 60
