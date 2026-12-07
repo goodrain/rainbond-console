@@ -15,8 +15,8 @@ from console.exception.exceptions import (
     UserExistError,
     UserNotExistError,
 )
-from console.exception.main import AbortRequest
-from console.models.main import EnterpriseUserPerm, UserRole, PermsInfo, RoleInfo, RolePerms
+from console.exception.main import AbortRequest, ServiceHandleException
+from console.models.main import EnterpriseUserPerm, UserAccessKey, UserOAuthServices, UserRole, PermsInfo, RoleInfo, RolePerms
 from console.repositories.enterprise_repo import enterprise_user_perm_repo
 from console.repositories.oauth_repo import oauth_user_repo
 from console.repositories.team_repo import team_repo
@@ -74,8 +74,11 @@ class UserService(object):
             return True, "password update success"
 
     # delete user and delete user of tenant perm
+    @transaction.atomic
     def delete_user(self, user_id: str) -> None:
-        user = Users.objects.get(user_id=user_id)
+        user = Users.objects.select_for_update().get(user_id=user_id)
+        if Tenants.objects.select_for_update().filter(creater=user.pk).exists():
+            raise ServiceHandleException("team ownership transfer required", "该用户仍拥有团队，请先移交团队所有权", status_code=409)
         try:
             PermRelTenant.objects.filter(user_id=user.pk).delete()
         except PermRelTenant.DoesNotExist:
@@ -84,6 +87,9 @@ class UserService(object):
             UserRole.objects.filter(user_id=user.user_id).delete()
         except UserRole.DoesNotExist:
             pass
+        EnterpriseUserPerm.objects.filter(user_id=user.pk).delete()
+        UserAccessKey.objects.filter(user_id=user.pk).delete()
+        UserOAuthServices.objects.filter(user_id=user.pk).delete()
         user.delete()
 
     def get_users_by_user_ids(self, user_ids: List[str]) -> QuerySet:
