@@ -378,12 +378,18 @@ class AppManageService(AppManageBase):
                     return 400, "该组件代码仓库认证信息已过期，请重新认证", ""
                 build_strategy = resolve_build_strategy(getattr(service, "build_strategy", ""), body["envs"])
                 policy_summary = base_service._get_cnb_version_policy(tenant, service) if build_strategy == "cnb" else {}
+                if build_strategy == "cnb":
+                    body["envs"] = base_service.reconcile_cnb_build_envs(
+                        tenant, service, body["envs"], policy_summary, persist=True)
                 body["code_info"] = compose_source_code_info(service, body["envs"], build_strategy,
                                                              policy_summary_to_snapshot(service.language, policy_summary),
                                                              git_url, service.code_version)
             else:
                 build_strategy = resolve_build_strategy(getattr(service, "build_strategy", ""), body["envs"])
                 policy_summary = base_service._get_cnb_version_policy(tenant, service) if build_strategy == "cnb" else {}
+                if build_strategy == "cnb":
+                    body["envs"] = base_service.reconcile_cnb_build_envs(
+                        tenant, service, body["envs"], policy_summary, persist=True)
                 body["code_info"] = compose_source_code_info(service, body["envs"], build_strategy,
                                                              policy_summary_to_snapshot(service.language, policy_summary),
                                                              service.git_url, service.code_version)
@@ -855,6 +861,9 @@ class AppManageService(AppManageBase):
                 service_dict["code_info"] = source_code
                 build_strategy = resolve_build_strategy(getattr(service, "build_strategy", ""), envs)
                 policy_summary = base_service._get_cnb_version_policy(tenant, service) if build_strategy == "cnb" else {}
+                if build_strategy == "cnb":
+                    envs = base_service.reconcile_cnb_build_envs(tenant, service, envs, policy_summary, persist=True)
+                    service_dict["envs"] = envs
                 source_code.update(
                     compose_source_code_info(service, envs, build_strategy,
                                              policy_summary_to_snapshot(service.language, policy_summary), clone_url,
@@ -1592,6 +1601,9 @@ class AppManageService(AppManageBase):
                                                                                  "cnb_start_script": cnb_start_script,
                                                                              },
                                                                              default_to_cnb=False)
+        if normalized_strategy == "cnb":
+            normalized_envs = base_service.reconcile_cnb_build_envs(
+                tenant, service, normalized_envs, current_envs=current_build_envs, language=lang)
         serivce_params = {"language": lang}
         if normalized_strategy:
             serivce_params["build_strategy"] = normalized_strategy

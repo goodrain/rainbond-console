@@ -327,6 +327,32 @@ class AppCheckService(object):
             raise ServiceHandleException(
                 status_code=400, msg="handle check service code info failure", msg_show="处理检测结果失败")
 
+    def reconcile_service_check_runtime(self, tenant: Tenants, service: TenantServiceInfo, data: dict) -> None:
+        """Overlay automatic cached detection with the current policy for display/save.
+
+        This does not overwrite an existing explicit build configuration or the
+        historical code-check record, which may be shared by a multi-module check.
+        """
+        from console.services.service_services import base_service
+        for info in data.get("service_info") or []:
+            runtime = info.get("runtime_info") or {}
+            if runtime.get("version_source") != "default":
+                continue
+            language = runtime.get("language") or info.get("language") or service.language
+            definition = cnb_build_utils.get_cnb_policy_definition(language)
+            if not definition:
+                continue
+            summary = base_service._get_cnb_version_policy(tenant, service, language=language)
+            envs = cnb_build_utils.reconcile_cnb_runtime_envs(
+                language, extract_cnb_envs_from_runtime_info(runtime), summary, validate=False)
+            version = envs.get(cnb_build_utils.CNB_RUNTIME_ENV_KEYS[definition["policy_key"]][0])
+            if version:
+                runtime["language_version"] = version
+                for env in info.get("envs") or []:
+                    if env.get("name") in cnb_build_utils.CNB_RUNTIME_ENV_KEYS[definition["policy_key"]]:
+                        env["value"] = version
+            runtime["cnb_runtime"] = summary.get(definition["policy_key"], {}).get(definition["runtime_key"], {})
+
     def save_service_check_info(self, tenant: Tenants, app_id: str, service: TenantServiceInfo, data: dict) -> None:
         # save the detection properties but does not throw any exception.
         logger.info("[compose-debug] save_service_check_info called, check_status={0}, create_status={1}".format(
@@ -830,8 +856,16 @@ class AppCheckService(object):
             self.cleanup_cnb_build_envs(tenant, service, remove_build_type=True)
             return
 
-        self.cleanup_cnb_build_envs(tenant, service, remove_build_type=False)
         cnb_envs = extract_cnb_envs_from_runtime_info(runtime_info)
+        from console.services.service_services import base_service
+        cnb_envs = base_service.reconcile_cnb_build_envs(
+            tenant, service, cnb_envs, validate=False, language=language)
+        if runtime_info.get("version_source") == "default":
+            definition = cnb_build_utils.get_cnb_policy_definition(language)
+            if definition:
+                runtime_info["language_version"] = cnb_envs.get(
+                    cnb_build_utils.CNB_RUNTIME_ENV_KEYS[definition["policy_key"]][0], runtime_info.get("language_version", ""))
+        self.cleanup_cnb_build_envs(tenant, service, remove_build_type=False)
         for name, value in cnb_envs.items():
             if value:
                 env_var_service.add_service_build_env_var(

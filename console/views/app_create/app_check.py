@@ -87,6 +87,7 @@ class AppCheck(AppBaseView):
         if not check_uuid:
             return Response(general_message(400, "params error", "参数错误，请求参数应该包含请求的ID"), status=400)
         code, msg, data = app_check_service.get_service_check_info(self.tenant, self.service.service_region, check_uuid)
+        app_check_service.reconcile_service_check_runtime(self.tenant, self.service, data)
         logger.debug("check resp! {0}".format(data))
         if data.get("check_status") == "failure":
             self._report_source_check_failure(check_uuid, data)

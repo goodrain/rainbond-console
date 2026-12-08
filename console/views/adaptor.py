@@ -266,7 +266,8 @@ class AppstoreCharts(JWTAuthApiView):
 
             if not index_text:
                 response = requests.get(repo_index_url,
-                                        auth=HTTPBasicAuth(app_store.get("username"), app_store.get("password")),
+                                        auth=HTTPBasicAuth(str(app_store.get("username")),
+                                                           str(app_store.get("password"))),
                                         timeout=15)
                 if response.status_code != 200:
                     logger.warning(f"拉取 index.yaml 失败，状态={response.status_code} url={repo_index_url}")
@@ -381,7 +382,8 @@ class AppstoreChart(JWTAuthApiView):
             headers = {'User-Agent': 'Rainbond-Console/1.0 (+https://www.rainbond.com) Mozilla/5.0', 'Accept': '*/*'}
             response = requests.get(chart_url,
                                     stream=True,
-                                    auth=HTTPBasicAuth(app_store.get("username"), app_store.get("password")),
+                                    auth=HTTPBasicAuth(str(app_store.get("username")),
+                                                       str(app_store.get("password"))),
                                     timeout=20,
                                     headers=headers,
                                     allow_redirects=True)
@@ -510,7 +512,8 @@ class AppstoreChart(JWTAuthApiView):
                             try:
                                 resp2 = requests.get(u,
                                                      stream=True,
-                                                     auth=HTTPBasicAuth(app_store.get("username"), app_store.get("password")),
+                                                     auth=HTTPBasicAuth(str(app_store.get("username")),
+                                                                        str(app_store.get("password"))),
                                                      timeout=20,
                                                      headers=headers,
                                                      allow_redirects=True)

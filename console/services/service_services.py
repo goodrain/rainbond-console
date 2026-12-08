@@ -14,6 +14,7 @@ from console.utils.cnb_build import (build_cnb_version_policy, get_cnb_policy_de
                                      normalize_java_cnb_env_dict_for_response, normalize_python_cnb_env_dict_for_response,
                                      normalize_php_cnb_env_dict_for_response, normalize_golang_cnb_env_dict_for_response,
                                      normalize_dotnet_cnb_env_dict_for_response)
+from console.utils.cnb_build import reconcile_cnb_runtime_envs
 from console.utils.oauth.oauth_types import support_oauth_type
 from www.apiclient.regionapi import RegionInvokeApi
 from www.db.base import BaseConnection
@@ -40,8 +41,9 @@ def strip_url_userinfo(url: Optional[str]) -> str:
 
 
 class BaseService(object):
-    def _get_cnb_version_policy(self, tenant: Tenants, service: TenantServiceInfo) -> dict:
-        definition = get_cnb_policy_definition(service.language)
+    def _get_cnb_version_policy(self, tenant: Tenants, service: TenantServiceInfo, language: Optional[str] = None) -> dict:
+        language = language or service.language
+        definition = get_cnb_policy_definition(language)
         if not definition:
             return {}
 
@@ -56,7 +58,23 @@ class BaseService(object):
         except Exception as err:
             logger.debug("load enterprise cnb version policy failed: %s", err)
 
-        return build_cnb_version_policy(service.language, records, [], target_architecture=getattr(service, "arch", "") or "")
+        return build_cnb_version_policy(language, records, [], target_architecture=getattr(service, "arch", "") or "")
+
+    def reconcile_cnb_build_envs(self, tenant: Tenants, service: TenantServiceInfo, envs: Optional[dict],
+                                 summary: Optional[dict] = None, current_envs: Optional[dict] = None,
+                                 validate: bool = True, persist: bool = False, language: Optional[str] = None) -> dict:
+        language = language or service.language
+        if summary is None:
+            summary = self._get_cnb_version_policy(tenant, service, language=language)
+        try:
+            result = reconcile_cnb_runtime_envs(language, envs, summary, current_envs=current_envs, validate=validate)
+        except ValueError as err:
+            raise ServiceHandleException(status_code=409, msg="cnb runtime configuration changed", msg_show=str(err))
+        if persist:
+            for key, value in result.items():
+                if value != (envs or {}).get(key):
+                    env_var_repo.update_or_create_env_var(tenant.tenant_id, service.service_id, key, value)
+        return result
 
     def get_services_list(self, team_id: str, region_name: str) -> Any:
         dsn = BaseConnection()
@@ -380,6 +398,10 @@ class BaseService(object):
                     bean["app_version"] = service_source.version
                     bean["version"] = service_source.version
             cnb_version_policy = self._get_cnb_version_policy(tenant, service)
+            if bean.get("build_strategy") == "cnb":
+                build_env_dict = self.reconcile_cnb_build_envs(
+                    tenant, service, build_env_dict, cnb_version_policy, validate=False, persist=True)
+                bean["build_env_dict"] = build_env_dict
             if cnb_version_policy:
                 bean["cnb_version_policy"] = cnb_version_policy
             build_summary = summarize_build_env(service.language, bean.get("build_strategy"), build_env_dict)

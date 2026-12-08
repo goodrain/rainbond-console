@@ -17,6 +17,8 @@ class BillProxyView(View):
         self.bill_service_url = os.getenv('BILL_SERVICE_URL', '')
 
     def dispatch(self, request: HttpRequest, *args: Any, **kwargs: Any) -> HttpResponse:
+        if request.method is None:
+            return HttpResponse(status=405)
         # 获取原始请求路径
         path = request.get_full_path()
         # 构建目标URL
@@ -74,7 +76,7 @@ class BillProxyView(View):
                                             headers=headers,
                                             data=request_data,
                                             files=request_files,
-                                            params=request.GET,
+                                            params=request.GET.dict(),
                                             stream=True,
                                             verify=False)
             else:
@@ -83,7 +85,7 @@ class BillProxyView(View):
                                             url=target_url,
                                             headers=headers,
                                             data=request_data,
-                                            params=request.GET,
+                                            params=request.GET.dict(),
                                             stream=True,
                                             verify=False)
 
