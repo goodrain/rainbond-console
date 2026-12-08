@@ -6691,6 +6691,27 @@
       "status": "active"
     },
     {
+      "id": "console.delivery.legacy-market-upgrade",
+      "title": "Upgrade legacy market installations from published delivery versions",
+      "title_zh": "旧市场安装兼容新交付版本升级",
+      "interface_type": "workflow",
+      "interface": "console.services.delivery_upgrade_source.DeliveryUpgradeSource",
+      "code_paths": [
+        "console/services/delivery_upgrade_source.py",
+        "console/services/market_app_service.py",
+        "console/services/upgrade_services.py",
+        "console/services/app_actions/properties_changes.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/delivery_legacy_upgrade_test.py",
+          "selector": "DeliveryLegacyUpgradeTest"
+        }
+      ],
+      "test_type": "regression",
+      "status": "active"
+    },
+    {
       "id": "console.dependency.concurrent-duplicate",
       "title": "Handle concurrent duplicate component dependencies",
       "title_zh": "处理并发重复组件依赖",
