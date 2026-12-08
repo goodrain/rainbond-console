@@ -116,6 +116,8 @@ class AppPortView(AppBaseView):
                     "policyInfoAvailable": rule.get("policyInfoAvailable", False),
                     "readyNodes": rule.get("readyNodes") or [],
                     "nodeInfoAvailable": rule.get("nodeInfoAvailable", False),
+                    "trafficPolicySupported": rule.get("trafficPolicySupported", False),
+                    "trafficPolicyLocked": rule.get("trafficPolicyLocked", False),
                 })
             port_info["is_outer_service"] = bool(port_info["bind_domains"] or port_info["bind_tcp_domains"])
             if port.is_outer_service != port_info["is_outer_service"]:

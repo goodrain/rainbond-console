@@ -64,6 +64,8 @@ class AppsPorConsoletView(RegionTenantHeaderView):
                 for component in component_list:
                     if port.service_id == component.service_id:
                         port_dict["service_id"] = component.service_id
+                        port_dict["extend_method"] = component.extend_method
+                        port_dict["traffic_policy_supported"] = not component.is_third_party()
                         port_dict["service_type"] = component.namespace
                         port_dict["service_alias"] = component.service_alias
                         port_dict["app_id"] = component_groups_dict.get(component.service_id)

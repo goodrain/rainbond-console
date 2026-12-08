@@ -73,3 +73,22 @@ class TCPTrafficPolicyTests(TestCase):
         upstream.return_value = {"bean": {"externalTrafficPolicy": "Cluster"}}
         self.view.post(self.request({"externalTrafficPolicy": "Cluster"}, app_id="9"), name="example-30005")
         self.assertIn("appID=region-app", upstream.call_args.args[1])
+
+    @mock.patch("console.views.app_manage.region_services.get_region_tcpdomain", return_value="192.0.2.10")
+    @mock.patch("console.views.app_manage.group_service_relation_repo.get_relation_by_tenant_id", return_value=[])
+    @mock.patch("console.views.app_manage.port_repo.get_tenant_services")
+    @mock.patch("console.views.app_manage.service_repo.get_service_by_tenant")
+    def test_creation_options_include_vm_policy_capability(self, components, ports, relations, domain):
+        from console.views.app_manage import AppsPorConsoletView
+        components.return_value = [SimpleNamespace(
+            service_id="component", service_cname="Example", extend_method="vm", namespace="internal",
+            service_alias="example", is_third_party=lambda: False)]
+        ports.return_value = [SimpleNamespace(is_inner_service=True, container_port=9870,
+                                              k8s_service_name="example", service_id="component")]
+        view = AppsPorConsoletView()
+        view.team = SimpleNamespace(tenant_id="team-id", namespace="team-ns")
+        view.region_name = "region"
+        response = view.get(SimpleNamespace(GET={}))
+        option = response.data["data"]["bean"]["ports"][0]
+        self.assertEqual(option["extend_method"], "vm")
+        self.assertTrue(option["traffic_policy_supported"])
