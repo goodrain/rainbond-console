@@ -14718,13 +14718,15 @@
     },
     {
       "id": "console.vm-jobs.supervised-runtime",
-      "title": "Supervise web and durable VM jobs with bounded shutdown",
-      "title_zh": "Supervise web and durable VM jobs with bounded shutdown",
+      "title": "Run VM jobs only with the plugin installed and isolate worker failures from web",
+      "title_zh": "仅安装虚拟机插件后启动任务并隔离任务故障",
       "interface_type": "workflow",
       "interface": "console.vm_job_supervisor.supervise",
       "code_paths": [
         "console/vm_job_supervisor.py",
         "console/services/vm_job_health.py",
+        "console/services/vm_job_activation.py",
+        "console/services/vm_restore_worker.py",
         "entrypoint.sh"
       ],
       "tests": [
@@ -14733,6 +14735,9 @@
         },
         {
           "path": "console/tests/vm_job_health_test.py"
+        },
+        {
+          "path": "console/tests/vm_job_activation_test.py"
         }
       ],
       "test_type": "integration",

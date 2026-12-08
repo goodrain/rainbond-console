@@ -765,7 +765,7 @@
 | console.vm-images.vmdk-source-format | Normalize VMDK source metadata across asset ingestion and URL paths | active | regression | VirtualMachineService.normalize_vm_source_format | console/tests/virtual_machine_service_test.py::VirtualMachineServiceTests.test_vmdk_source_inference_uses_url_path_and_preserves_compression<br>console/tests/virtual_machine_service_test.py::VirtualMachineServiceTests.test_vmdk_asset_metadata_is_normalized_and_unknown_format_rejected |
 | console.vm-jobs.durable-observation | Persist VM task request and reconcile Region evidence across restart | active | integration | console.services.vm_restore_worker.VMJobRunner | console/tests/vm_job_runtime_test.py<br>console/tests/vm_job_process_restart_test.py |
 | console.vm-jobs.scoped-status | Report scoped durable task status and unavailable write capabilities | active | integration | GET /console/teams/{team}/apps/{alias}/vm-jobs/{operation} | console/tests/vm_job_views_test.py |
-| console.vm-jobs.supervised-runtime | Supervise web and durable VM jobs with bounded shutdown | active | integration | console.vm_job_supervisor.supervise | console/tests/vm_job_supervisor_test.py<br>console/tests/vm_job_health_test.py |
+| console.vm-jobs.supervised-runtime | 仅安装虚拟机插件后启动任务并隔离任务故障 | active | integration | console.vm_job_supervisor.supervise | console/tests/vm_job_supervisor_test.py<br>console/tests/vm_job_health_test.py<br>console/tests/vm_job_activation_test.py |
 | console.vm-overview.vnc-url-plugin-fallback | 在缺少查询参数时从插件回填虚拟机概览 VNC 地址 | active | regression | console.views.app_overview.AppDetailView.get | console/tests/vm_detail_view_test.py::AppVMDetailViewTests.test_get_builds_vm_vnc_url_from_plugin_fallback_when_query_param_missing |
 | console.vm-profile.template-root-disk-fallback | VM profile falls back to template root disk metadata | active | regression | console.services.virtual_machine.VirtualMachineService.get_vm_profile | console/tests/virtual_machine_service_test.py::VirtualMachineServiceTests.test_get_vm_profile_falls_back_to_template_root_disk_metadata_when_asset_missing |
 | console.vm-restore.attribute-transfer | VM restore private attribute transfer boundary | active | regression | console.services.vm_login_security.filter_vm_login_transfer_attributes | console/tests/vm_restore_attribute_transfer_test.py::VMRestoreAttributeTransferTestCase<br>console/tests/vm_restore_attribute_transfer_test.py::VMRestoreStoredTemplateTransferTestCase<br>console/tests/vm_restore_attribute_transfer_test.py::VMRestorePublicVersionComparisonTestCase |
@@ -8451,15 +8451,15 @@
 - 代码路径: `console/views/vm_jobs.py`, `console/services/vm_snapshot_admission.py`
 - 测试路径: `console/tests/vm_job_views_test.py`
 
-### Supervise web and durable VM jobs with bounded shutdown
+### 仅安装虚拟机插件后启动任务并隔离任务故障
 
 - Capability ID: `console.vm-jobs.supervised-runtime`
 - 状态: `active`
 - 测试类型: `integration`
 - 接口类型: `workflow`
 - 业务入口: `console.vm_job_supervisor.supervise`
-- 代码路径: `console/vm_job_supervisor.py`, `console/services/vm_job_health.py`, `entrypoint.sh`
-- 测试路径: `console/tests/vm_job_supervisor_test.py`, `console/tests/vm_job_health_test.py`
+- 代码路径: `console/vm_job_supervisor.py`, `console/services/vm_job_health.py`, `console/services/vm_job_activation.py`, `console/services/vm_restore_worker.py`, `entrypoint.sh`
+- 测试路径: `console/tests/vm_job_supervisor_test.py`, `console/tests/vm_job_health_test.py`, `console/tests/vm_job_activation_test.py`
 
 ### 在缺少查询参数时从插件回填虚拟机概览 VNC 地址
 
