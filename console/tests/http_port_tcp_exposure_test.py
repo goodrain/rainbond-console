@@ -255,6 +255,19 @@ class HTTPPortTCPExposureTests(unittest.TestCase):
         self.assertTrue(self.get_port()["is_outer_service"])
         self.port.save.assert_not_called()
 
+    # capability_id: console.gateway.tcp-traffic-policy
+    def test_port_details_preserve_traffic_policy_and_ready_nodes(self):
+        self.stream_rules[0].update({
+            "externalTrafficPolicy": "Local", "configuredExternalTrafficPolicy": "Local",
+            "policyApplied": True, "policyInfoAvailable": True, "nodeInfoAvailable": True,
+            "readyNodes": [{"name": "node-a", "internalIP": "192.0.2.10", "externalIP": ""}],
+        })
+        actual = self.get_port()["bind_tcp_domains"][0]
+        self.assertEqual(actual["externalTrafficPolicy"], "Local")
+        self.assertEqual(actual["configuredExternalTrafficPolicy"], "Local")
+        self.assertTrue(actual["policyApplied"])
+        self.assertEqual(actual["readyNodes"], self.stream_rules[0]["readyNodes"])
+
 
 if __name__ == "__main__":
     unittest.main()

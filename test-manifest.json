@@ -8278,6 +8278,29 @@
       "status": "active"
     },
     {
+      "id": "console.gateway.tcp-traffic-policy",
+      "title": "Authorize TCP traffic policy changes and preserve component detail fields",
+      "title_zh": "Authorize TCP traffic policy changes and preserve component detail fields",
+      "interface_type": "view_endpoint",
+      "interface": "POST /console/v2/proxy-pass/gateway/{tenant}/routes/tcp/{name}/traffic-policy",
+      "code_paths": [
+        "console/views/tcp_traffic_policy.py",
+        "console/views/app_config/app_port.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/tcp_traffic_policy_test.py",
+          "selector": "TCPTrafficPolicyTests"
+        },
+        {
+          "path": "console/tests/http_port_tcp_exposure_test.py",
+          "selector": "HTTPPortTCPExposureTests.test_port_details_preserve_traffic_policy_and_ready_nodes"
+        }
+      ],
+      "test_type": "regression",
+      "status": "active"
+    },
+    {
       "id": "console.gray-release.route-update-errors-propagate",
       "title": "Gray release propagates route update errors",
       "title_zh": "Gray release propagates route update errors",

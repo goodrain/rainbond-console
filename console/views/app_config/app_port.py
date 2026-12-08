@@ -108,6 +108,14 @@ class AppPortView(AppBaseView):
                     "container_port": port.container_port, "service_id": self.service.service_id,
                     "service_name": self.service.service_alias, "service_alias": self.service.service_alias,
                     "is_outer_service": True,
+                    "name": rule.get("name") or rule.get("service_name"),
+                    "nodePort": rule["nodePort"],
+                    "externalTrafficPolicy": rule.get("externalTrafficPolicy", "Cluster"),
+                    "configuredExternalTrafficPolicy": rule.get("configuredExternalTrafficPolicy", ""),
+                    "policyApplied": rule.get("policyApplied"),
+                    "policyInfoAvailable": rule.get("policyInfoAvailable", False),
+                    "readyNodes": rule.get("readyNodes") or [],
+                    "nodeInfoAvailable": rule.get("nodeInfoAvailable", False),
                 })
             port_info["is_outer_service"] = bool(port_info["bind_domains"] or port_info["bind_tcp_domains"])
             if port.is_outer_service != port_info["is_outer_service"]:

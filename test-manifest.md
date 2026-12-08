@@ -428,6 +428,7 @@
 | console.gateway.tcp-port-open-failure | TCP 网关开端口失败时拦截创建 | active | regression | console.services.mcp_query_service.create_gateway_rules[tcp] | console/tests/mcp_query_service_test.py::MCPQueryServiceApplicationToolTests.test_create_gateway_rules_tcp_rejects_port_open_failure |
 | console.gateway.tcp-required | 创建 TCP 网关规则时必须提供 tcp 参数 | active | regression | console.services.mcp_query_service.create_gateway_rules[tcp] | console/tests/mcp_query_service_test.py::MCPQueryServiceApplicationToolTests.test_create_gateway_rules_requires_tcp_payload |
 | console.gateway.tcp-third-party-guard | 第三方组件不支持 TCP 网关策略时拦截创建 | active | regression | console.services.mcp_query_service.create_gateway_rules[tcp] | console/tests/mcp_query_service_test.py::MCPQueryServiceApplicationToolTests.test_create_gateway_rules_tcp_rejects_invalid_third_party_component |
+| console.gateway.tcp-traffic-policy | Authorize TCP traffic policy changes and preserve component detail fields | active | regression | POST /console/v2/proxy-pass/gateway/{tenant}/routes/tcp/{name}/traffic-policy | console/tests/tcp_traffic_policy_test.py::TCPTrafficPolicyTests<br>console/tests/http_port_tcp_exposure_test.py::HTTPPortTCPExposureTests.test_port_details_preserve_traffic_policy_and_ready_nodes |
 | console.gray-release.route-update-errors-propagate | Gray release propagates route update errors | active | regression | console.services.gray_release_service.GrayReleaseService._update_apisix_route_weights | console/tests/gray_release_service_test.py::GrayReleaseRouteUpdateTests.test_update_apisix_route_weights_propagates_region_errors |
 | console.gray-release.update-route-query-params | Gray Release Update Route Query Params | active | regression | console.services.gray_release_service.GrayReleaseService.update_route | console/tests/gray_release_service_test.py::GrayReleaseRouteUpdateTests.test_update_apisix_route_weights_keeps_service_alias_and_port_in_query |
 | console.gray-release.update-route-query-uses-original-port | Gray Release Update Route Query Uses Original Port | active | regression | console.services.gray_release_service.GrayReleaseService.update_route | console/tests/gray_release_service_light_test.py::GrayReleaseRouteUpdateLightTests.test_update_route_query_uses_original_service_port_when_ports_differ |
@@ -5107,6 +5108,16 @@
 - 业务入口: `console.services.mcp_query_service.create_gateway_rules[tcp]`
 - 代码路径: `console/services/mcp_query_service.py`
 - 测试路径: `console/tests/mcp_query_service_test.py::MCPQueryServiceApplicationToolTests.test_create_gateway_rules_tcp_rejects_invalid_third_party_component`
+
+### Authorize TCP traffic policy changes and preserve component detail fields
+
+- Capability ID: `console.gateway.tcp-traffic-policy`
+- 状态: `active`
+- 测试类型: `regression`
+- 接口类型: `view_endpoint`
+- 业务入口: `POST /console/v2/proxy-pass/gateway/{tenant}/routes/tcp/{name}/traffic-policy`
+- 代码路径: `console/views/tcp_traffic_policy.py`, `console/views/app_config/app_port.py`
+- 测试路径: `console/tests/tcp_traffic_policy_test.py::TCPTrafficPolicyTests`, `console/tests/http_port_tcp_exposure_test.py::HTTPPortTCPExposureTests.test_port_details_preserve_traffic_policy_and_ready_nodes`
 
 ### Gray release propagates route update errors
 
