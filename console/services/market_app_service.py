@@ -1589,7 +1589,7 @@ class MarketAppService(object):
                     tenant.enterprise_id, market_name, raise_exception=True)  # type: ignore[arg-type]
             return self.__get_upgradeable_versions(
                 tenant.enterprise_id, component_source.group_key, component_source.version,  # type: ignore[arg-type]
-                component_source.get_template_update_time(), install_from_cloud, market)
+                component_source.get_template_update_time(), install_from_cloud, market, getattr(tenant, "tenant_name", None))
         return []
 
     def get_enterprise_access_token(self, enterprise_id: str,
