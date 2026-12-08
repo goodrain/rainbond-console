@@ -1739,7 +1739,8 @@ urlpatterns = [
     # 文件上传下载
     re_path(r'^teams/(?P<tenantName>[\w\-]+)/apps/(?P<serviceAlias>[\w\-]+)/file-manage$', ManageFile.as_view()),
     re_path(r'^regions/(?P<region_name>[\w\-]+)/teams/(?P<tenantName>[\w\-]+)/apps/(?P<serviceAlias>[\w\-]+)/'
-            r'file-proxy/(?P<proxy_path>v2/file-operate/(?:list|upload|mkdir|archive|delete|download/[^/]+))$',
+            r'file-proxy/(?P<proxy_path>v2/file-operate/(?:list|upload|mkdir|archive|delete|download/[^/]+|'
+            r'transfers/(?:uploads|downloads|[a-f0-9]{32}(?:/(?:chunk|complete|cancel|content))?)))$',
             FileOperateProxyView.as_view()),
     # 针对target 查看日志
     re_path(r'^teams/(?P<tenantName>[\w\-]+)/events$', AppEventsView.as_view()),

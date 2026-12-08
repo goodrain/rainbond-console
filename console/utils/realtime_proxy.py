@@ -166,6 +166,7 @@ def _should_forward_raw_multipart(proxy_path):
     normalized_path = normalize_proxy_path(proxy_path)
     return (
         normalized_path == "/v2/file-operate/upload"
+        or (normalized_path.startswith("/v2/file-operate/transfers/") and normalized_path.endswith("/chunk"))
         or normalized_path.startswith("/app/upload/")
         or normalized_path.startswith("/package_build/component/events/")
     )
@@ -299,11 +300,15 @@ def proxy_http_request(request, region_name, proxy_path, file_scope=None, file_a
 
     if request.method == "HEAD":
         proxy_response = HttpResponse(status=response.status_code)
+        response.close()
     else:
         proxy_response = StreamingHttpResponse(
             _iter_response_content(response),
             status=response.status_code,
         )
+        # Also close an upstream whose client disconnected before requesting
+        # the first generator item (its finally block has not run yet).
+        proxy_response._resource_closers.append(response.close)
     for key, value in response_headers.items():
         proxy_response[key] = value
     return proxy_response

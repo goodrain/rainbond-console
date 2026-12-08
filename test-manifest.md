@@ -391,6 +391,8 @@
 | console.file-operate.generic-proxy-denial | Prevent anonymous generic proxy access to container files | active | regression | RegionRealtimeProxyView.dispatch | console/tests/file_operate_access_test.py::FileOperateAccessTests |
 | console.file-operate.raw-authorized-transfer | Preserve raw multipart and streaming transfers with trusted component credentials | active | regression | proxy_http_request(file_scope) | console/tests/file_operate_access_test.py::FileOperateAccessTests |
 | console.file-operate.scoped-file-url | Return a component file proxy address compatible with the existing UI | active | regression | ManageFile.get | console/tests/file_operate_access_test.py::FileOperateAccessTests |
+| console.file-transfer.native-download | Authenticated native download preserves range responses | active | regression | console.views.file_operate.FileOperateProxyView | console/tests/file_operate_access_test.py::FileOperateAccessTests.test_native_download_uses_login_cookie_and_preserves_range_headers |
+| console.file-transfer.scoped-proxy | Transfer operations retain component scope and permissions | active | regression | console.views.file_operate.FileOperateProxyView | console/tests/file_operate_access_test.py::FileOperateAccessTests.test_transfer_operations_are_allowlisted_and_component_scoped |
 | console.first-deploy.concurrent-record-cleanup | 兼容首次部署追踪记录并发清理 | active | regression | console.repositories.first_deploy_repo.EnterpriseFirstDeployRepository.update_payload | console/tests/first_deploy_repo_test.py::EnterpriseFirstDeployRepositoryConcurrencyTests |
 | console.first-deploy.vm-create-tracking | VM create tracking preserves the real database transaction | active | regression | console.views.app_create.vm_run.VMRunCreateView.post | console/tests/deploy_diagnostics_extended_entrypoints_test.py::ExtendedDeployDiagnosticsEntrypointTests.test_vm_create_tracks_and_marks_success_without_deploy_event |
 | console.gateway.certificate-delete-idempotent | Delete missing gateway certificate idempotently | active | regression | DELETE /console/teams/{tenant}/certificates/{certificate_id} | console/tests/app_domain_certificate_test.py::TenantCertificateDeleteTests::test_delete_missing_certificate_is_idempotent |
@@ -4710,6 +4712,26 @@
 - 业务入口: `ManageFile.get`
 - 代码路径: `console/views/app_overview.py`, `console/urls/__init__.py`, `console/utils/realtime_proxy.py`
 - 测试路径: `console/tests/file_operate_access_test.py::FileOperateAccessTests`
+
+### Authenticated native download preserves range responses
+
+- Capability ID: `console.file-transfer.native-download`
+- 状态: `active`
+- 测试类型: `regression`
+- 接口类型: `view_endpoint`
+- 业务入口: `console.views.file_operate.FileOperateProxyView`
+- 代码路径: `console/views/file_operate.py`, `console/utils/realtime_proxy.py`
+- 测试路径: `console/tests/file_operate_access_test.py::FileOperateAccessTests.test_native_download_uses_login_cookie_and_preserves_range_headers`
+
+### Transfer operations retain component scope and permissions
+
+- Capability ID: `console.file-transfer.scoped-proxy`
+- 状态: `active`
+- 测试类型: `regression`
+- 接口类型: `view_endpoint`
+- 业务入口: `console.views.file_operate.FileOperateProxyView`
+- 代码路径: `console/views/file_operate.py`
+- 测试路径: `console/tests/file_operate_access_test.py::FileOperateAccessTests.test_transfer_operations_are_allowlisted_and_component_scoped`
 
 ### 兼容首次部署追踪记录并发清理
 
