@@ -502,7 +502,11 @@ class TeamCertificatesRUDView(TeamNoRegionAPIView):
 
         serializer.is_valid()
         data = serializer.data
-        data.update({"tenant": self.team, "certificate_id": certificate_id, "region": None})
+        region = self.team_regions.first() if self.team_regions is not None else None
+        if region is None:
+            raise ServiceHandleException(
+                msg="team has no usable region", msg_show="团队未关联可用数据中心", status_code=400)
+        data.update({"tenant": self.team, "certificate_id": certificate_id, "region": region})
         new_c = domain_service.update_certificate(**data)
         rst = new_c.to_dict()
         rst["id"] = rst["ID"]
