@@ -7543,6 +7543,43 @@
       "status": "active"
     },
     {
+      "id": "console.file-transfer.native-download",
+      "title": "Authenticated native download preserves range responses",
+      "title_zh": "Authenticated native download preserves range responses",
+      "interface_type": "view_endpoint",
+      "interface": "console.views.file_operate.FileOperateProxyView",
+      "code_paths": [
+        "console/views/file_operate.py",
+        "console/utils/realtime_proxy.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/file_operate_access_test.py",
+          "selector": "FileOperateAccessTests.test_native_download_uses_login_cookie_and_preserves_range_headers"
+        }
+      ],
+      "test_type": "regression",
+      "status": "active"
+    },
+    {
+      "id": "console.file-transfer.scoped-proxy",
+      "title": "Transfer operations retain component scope and permissions",
+      "title_zh": "Transfer operations retain component scope and permissions",
+      "interface_type": "view_endpoint",
+      "interface": "console.views.file_operate.FileOperateProxyView",
+      "code_paths": [
+        "console/views/file_operate.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/file_operate_access_test.py",
+          "selector": "FileOperateAccessTests.test_transfer_operations_are_allowlisted_and_component_scoped"
+        }
+      ],
+      "test_type": "regression",
+      "status": "active"
+    },
+    {
       "id": "console.first-deploy.concurrent-record-cleanup",
       "title": "Ignore concurrent first deploy tracker cleanup",
       "title_zh": "兼容首次部署追踪记录并发清理",

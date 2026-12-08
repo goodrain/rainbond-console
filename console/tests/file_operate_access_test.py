@@ -4,6 +4,7 @@ from unittest import mock
 from urllib.parse import urlsplit
 
 from django.test import RequestFactory, SimpleTestCase
+from django.http import HttpResponse
 from django.core.exceptions import ObjectDoesNotExist
 from django.urls import resolve
 from rest_framework.exceptions import UnsupportedMediaType
@@ -286,3 +287,89 @@ class FileOperateAccessTests(SimpleTestCase):
             response = view.get(request)
         listing.assert_not_called()
         self.assertEqual(response.data["data"]["bean"]["namespace"], "namespace-a")
+
+    # capability_id: console.file-transfer.native-download
+    def test_native_download_uses_login_cookie_and_preserves_range_headers(self):
+        transfer_id = 'a' * 32
+        operation = 'v2/file-operate/transfers/' + transfer_id + '/content'
+        for method, status_code in (("GET", 206), ("HEAD", 200), ("GET", 416)):
+            with self.subTest(method=method, status=status_code):
+                request = self.factory.generic(method, "/file-proxy", HTTP_RANGE="bytes=4-",
+                                               HTTP_IF_RANGE='"snapshot"')
+                request.COOKIES['token'] = 'test-only'
+                force_authenticate(request, user=self.user)
+                close = mock.Mock()
+                headers = {'Content-Range': 'bytes 4-7/8', 'ETag': '"snapshot"', 'Accept-Ranges': 'bytes',
+                           'Content-Length': '4'}
+                upstream_response = SimpleNamespace(status_code=status_code, headers=headers,
+                                                    iter_content=lambda chunk_size: iter([b'efgh']), close=close)
+                region = SimpleNamespace(wsurl="ws://region.internal:6060", token="Token test-region-only")
+                with mock.patch.object(AppBaseView, "initial", self.base_context()), \
+                        mock.patch.object(realtime_proxy.region_repo, "get_region_by_region_name", return_value=region), \
+                        mock.patch.object(realtime_proxy.requests, "request", return_value=upstream_response) as upstream:
+                    response = FileOperateProxyView.as_view()(request, **dict(self.kwargs, proxy_path=operation))
+                self.assertEqual(response.status_code, status_code)
+                self.assertEqual(response['ETag'], '"snapshot"')
+                self.assertEqual(upstream.call_args.kwargs['headers']['Range'], 'bytes=4-')
+                self.assertEqual(upstream.call_args.kwargs['headers']['If-Range'], '"snapshot"')
+                if method == 'GET':
+                    self.assertEqual(b''.join(response.streaming_content), b'efgh')
+                response.close()
+                self.assertTrue(close.called)
+                route = '/console/regions/region-a/teams/team-a/apps/component-a/file-proxy/' + operation
+                self.assertIs(resolve(route).func.view_class, FileOperateProxyView)
+
+    def test_cookie_only_cannot_create_upload_poll_or_cancel_transfers(self):
+        for method, operation in (("POST", "transfers/uploads"), ("POST", "transfers/downloads"),
+                                  ("GET", "transfers/" + 'a' * 32),
+                                  ("POST", "transfers/" + 'a' * 32 + '/cancel')):
+            request = self.factory.generic(method, '/file-proxy')
+            request.COOKIES['token'] = 'test-only'
+            force_authenticate(request, user=self.user)
+            with mock.patch.object(AppBaseView, 'initial') as initial, \
+                    mock.patch.object(realtime_proxy.requests, 'request') as upstream:
+                response = FileOperateProxyView.as_view()(request, **dict(self.kwargs,
+                                                                          proxy_path='v2/file-operate/' + operation))
+            self.assertIn(response.status_code, (401, 403))
+            initial.assert_not_called()
+            upstream.assert_not_called()
+
+    # capability_id: console.file-transfer.scoped-proxy
+    def test_transfer_operations_are_allowlisted_and_component_scoped(self):
+        transfer = 'transfers/' + 'a' * 32
+        operations = (("POST", "transfers/uploads"), ("POST", "transfers/downloads"), ("GET", transfer),
+                      ("POST", transfer + '/chunk'), ("POST", transfer + '/complete'), ("POST", transfer + '/cancel'))
+        for method, operation in operations:
+            request = self.factory.generic(method, '/file-proxy', HTTP_AUTHORIZATION='GRJWT test-only')
+            force_authenticate(request, user=self.user)
+            with mock.patch.object(AppBaseView, 'initial', self.base_context()), \
+                    mock.patch('console.views.file_operate.proxy_http_request', return_value=HttpResponse()) as proxy:
+                response = FileOperateProxyView.as_view()(request, **dict(self.kwargs,
+                                                                          proxy_path='v2/file-operate/' + operation))
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(proxy.call_args.kwargs['file_scope'], ('region-tenant-a', 'service-a'))
+            self.assertEqual(proxy.call_args.kwargs['file_actor'], 7)
+            route = '/console/regions/region-a/teams/team-a/apps/component-a/file-proxy/v2/file-operate/' + operation
+            self.assertIs(resolve(route).func.view_class, FileOperateProxyView)
+
+    def test_transfer_chunk_forwards_raw_body_and_closes_an_unstarted_stream(self):
+        boundary = '----transfer-test'
+        body = (b'------transfer-test\r\nContent-Disposition: form-data; name="files"; filename="chunk"\r\n'
+                b'Content-Type: application/octet-stream\r\n\r\nchunk-content\r\n------transfer-test--\r\n')
+        request = self.factory.post('/file-proxy', body,
+                                    content_type='multipart/form-data; boundary=' + boundary,
+                                    HTTP_AUTHORIZATION='GRJWT test-only')
+        force_authenticate(request, user=self.user)
+        upstream_response = SimpleNamespace(status_code=200, headers={},
+                                            iter_content=lambda chunk_size: iter([b'ok']), close=mock.Mock())
+        region = SimpleNamespace(wsurl='ws://region.internal:6060', token='Token test-region-only')
+        with mock.patch.object(AppBaseView, 'initial', self.base_context()), \
+                mock.patch.object(realtime_proxy.region_repo, 'get_region_by_region_name', return_value=region), \
+                mock.patch.object(realtime_proxy.requests, 'request', return_value=upstream_response) as upstream:
+            response = FileOperateProxyView.as_view()(request, **dict(
+                self.kwargs, proxy_path='v2/file-operate/transfers/' + 'a' * 32 + '/chunk'))
+        self.assertEqual(response.status_code, 200)
+        self.assertIsNone(upstream.call_args.kwargs['files'])
+        self.assertEqual(upstream.call_args.kwargs['data'].read(), body)
+        response.close()
+        upstream_response.close.assert_called_once()
