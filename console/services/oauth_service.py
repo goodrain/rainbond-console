@@ -11,6 +11,8 @@ from django.db.transaction import atomic
 from console.repositories.user_repo import user_repo
 from console.repositories.oauth_repo import oauth_user_repo
 from console.services.oauth_user_provisioning import provision_gitlab_user
+from console.services.oauth_identity_accounts import IdentityError
+from console.services.oauth_identity_config import is_identity_type
 
 from console.services.enterprise_services import enterprise_services
 from console.services.user_services import user_services
@@ -63,6 +65,8 @@ class OAuthUserService(object):
         code: str,
         user: Any = None,
     ) -> Response:
+        if is_identity_type(oauth_service.oauth_type):
+            raise IdentityError("invalid_flow")
         if getattr(oauth_service, "auto_create_user", False) is True:
             login_user = provision_gitlab_user(oauth_service.ID, oauth_user, access_token, refresh_token, code)
             token = issue_jwt(login_user)

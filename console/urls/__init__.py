@@ -390,6 +390,7 @@ from console.views.logos import (
     UserSourceView,
 )
 from console.views.message import UserMessageView
+from console.views.oauth_identity import OAuthIdentityLogin, OAuthIdentityBind, OAuthIdentityCallback, OAuthIdentityComplete
 from console.views.oauth import (
     EnterpriseOauthService,
     OauthConfig,
@@ -760,6 +761,10 @@ urlpatterns = [
     # 超分比例
     re_path(r"^over_score$", OverScore.as_view()),
     # OAuth
+    re_path(r"^oauth/identity/(?P<service_id>[0-9]+)/login$", OAuthIdentityLogin.as_view()),
+    re_path(r"^oauth/identity/(?P<service_id>[0-9]+)/bind$", OAuthIdentityBind.as_view()),
+    re_path(r"^oauth/identity/callback$", OAuthIdentityCallback.as_view()),
+    re_path(r"^oauth/identity/complete$", OAuthIdentityComplete.as_view()),
     re_path(r"^oauth/oauth-config$", OauthConfig.as_view()),
     re_path(r"^oauth/oauth-services$", OauthService.as_view()),
     re_path(r"^oauth/oauth-services/(?P<service_id>[\w\-]+)$", OauthServiceInfo.as_view()),

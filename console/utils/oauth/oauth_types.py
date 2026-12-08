@@ -1,6 +1,8 @@
 # -*- coding: utf8 -*-
 from console.utils.oauth.aliyun_api import AliYunApiV1
+from console.utils.oauth.auth0_api import Auth0Api
 from console.utils.oauth.dingtalk_api import DingtalkApiV1
+from console.utils.oauth.feishu_api import FeishuApi
 from console.utils.oauth.gitee_api import GiteeApiV5
 from console.utils.oauth.github_api import GithubApiV3
 from console.utils.oauth.gitlab_api import GitlabApiV4
@@ -8,6 +10,8 @@ from console.utils.oauth.gitea_api import GiteaApiV1
 from console.utils.oauth.dbox_api import DboxApiV1
 
 support_oauth_type = {
+    "auth0": Auth0Api,
+    "feishu": FeishuApi,
     "github": GithubApiV3,
     "gitlab": GitlabApiV4,
     "gitee": GiteeApiV5,

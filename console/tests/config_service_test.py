@@ -143,6 +143,7 @@ class EnterpriseConfigServiceTests(TestCase):
     def tearDown(self):
         for module_name in (
             "console.services.config_service",
+            "console.services.oauth_identity_config",
             "console.exception.exceptions",
             "console.models.main",
             "console.repositories.oauth_repo",
@@ -165,6 +166,11 @@ class EnterpriseConfigServiceTests(TestCase):
             oauth_user_repo=types.SimpleNamespace(get_by_oauths_user_id=lambda *args, **kwargs: []),
         )
         install_stub("console.repositories.user_repo", user_repo=object())
+        install_stub(
+            "console.services.oauth_identity_config",
+            is_identity_type=lambda oauth_type: False,
+            serialize_identity_service=lambda service, public=True: {},
+        )
         install_stub(
             "console.services.enterprise_services",
             enterprise_services=types.SimpleNamespace(

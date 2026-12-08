@@ -528,8 +528,18 @@
 | console.multi-app.incomplete-detection-guard | 拒绝不完整的多组件检测结果 | active | regression | console.services.multi_app_service.MultiAppService.create_services | console/tests/multi_app_service_test.py::MultiAppServiceTests |
 | console.ns-resource.batch-create | Ns Resource Batch Create | active | regression | console.views.team_resources | console/tests/team_resources_test.py::NsResourceDetailViewTestCase.test_post_preserves_partial_success_status_and_payload |
 | console.ns-resource.update | 通过 YAML 更新命名空间资源 | active | regression | console.views.team_resources.NsResourceDetailView.put | console/tests/team_resources_test.py::NsResourceDetailViewTestCase.test_put_accepts_yaml_media_type_and_forwards_raw_body<br>console/tests/team_resources_test.py::RegionInvokeApiNsResourceTestCase.test_put_tenant_ns_resource_preserves_custom_content_type |
+| console.oauth.auth0-console-integration | Auth0 控制台登录集成 | active | integration | console.views.oauth_identity.OAuthIdentityLogin | console/tests/utils/auth0_api_test.py::Auth0ConsoleIntegrationTests |
+| console.oauth.auth0-oidc | 验证 Auth0 OIDC 身份与令牌 | active | unit | console.utils.oauth.auth0_api.Auth0Api.exchange_identity | console/tests/utils/auth0_api_test.py::Auth0ApiTests |
+| console.oauth.feishu-console-integration | 飞书控制台登录绑定及可信企业邮箱建号 | active | integration | console.views.oauth_identity.OAuthIdentityComplete.post | console/tests/utils/feishu_api_test.py::FeishuConsoleIntegrationTests |
+| console.oauth.feishu-oauth | 飞书固定端点认证和企业身份校验 | active | integration | console.utils.oauth.feishu_api.FeishuApi.exchange_identity | console/tests/utils/feishu_api_test.py::FeishuApiTests |
 | console.oauth.gitlab-auto-provisioning | 可信 GitLab OAuth 首次登录自动创建普通用户 | active | regression | console.services.oauth_user_provisioning.provision_gitlab_user | console/tests/oauth_auto_provisioning_test.py<br>console/tests/oauth_compound_migration_test.py::OAuthCompoundMigrationTests |
 | console.oauth.gitlab-webhook-url | 规范化 GitLab OAuth Webhook 地址 | active | regression | console.utils.oauth.gitlab_api.GitlabApiV4.create_hook | console/tests/utils/gitlab_api_test.py::GitlabApiV4WebhookTests.test_create_hook_adds_https_scheme_to_bare_host<br>console/tests/utils/gitlab_api_test.py::GitlabApiV4WebhookTests.test_create_hook_supports_protocol_relative_host<br>console/tests/utils/gitlab_api_test.py::GitlabApiV4WebhookTests.test_create_hook_preserves_scheme_and_normalizes_slashes |
+| console.oauth.identity-accounts | 外部身份显式绑定及普通用户自动建号 | active | integration | console.services.oauth_identity_accounts.resolve_identity_account | console/tests/oauth_identity_accounts_test.py |
+| console.oauth.identity-config | Configure platform identity providers securely | active | integration | console.services.oauth_identity_config.normalize_identity_config | console/tests/oauth_identity_config_test.py |
+| console.oauth.identity-flow | 浏览器绑定的一次性身份登录流程 | active | integration | console.services.oauth_identity_flow.complete_identity | console/tests/oauth_identity_flow_test.py |
+| console.oauth.identity-http | 身份认证出站请求固定公共 TLS 地址 | active | unit | console.utils.oauth.identity_http.request_json | console/tests/utils/identity_http_test.py::IdentityHTTPTests |
+| console.oauth.identity-legacy-guard | 新身份源禁止进入旧认证绑定流程 | active | regression | console.views.oauth.UserOAuthLink.post | console/tests/oauth_identity_flow_test.py |
+| console.oauth.identity-schema | Upgrade identity storage without losing legacy data | active | integration | console.management.commands.migrate_oauth_identity_schema.migrate_oauth_identity_schema | console/tests/oauth_identity_schema_test.py |
 | console.oauth.instance-create | 创建 OAuth helper 实例并绑定服务与用户上下文 | active | regression | console.utils.oauth.oauth_types.get_oauth_instance | console/tests/utils/oauth_types_test.py::OAuthTypeTests.test_get_oauth_instance |
 | console.oauth.kind-flags | 返回基础与 git OAuth helper 的能力标记 | active | regression | console.utils.oauth.base.git_oauth.GitOAuth2Interface.is_git_oauth | console/tests/utils/oauth_base_test.py::OAuthBaseTests.test_oauth_kind_flags |
 | console.oauth.missing-access-key-fallback | OAuth Access Key 缺失时按预期回退仓库地址 | active | regression | console.services.app_actions.app_manage.AppManageService.deploy_services_info | console/tests/app_manage_test.py::AppManageBatchActionDeployEventTests.test_deploy_info_falls_back_without_error_log_when_oauth_access_key_is_missing |
@@ -6083,6 +6093,46 @@
 - 代码路径: `console/views/team_resources.py`, `www/apiclient/regionapi.py`
 - 测试路径: `console/tests/team_resources_test.py::NsResourceDetailViewTestCase.test_put_accepts_yaml_media_type_and_forwards_raw_body`, `console/tests/team_resources_test.py::RegionInvokeApiNsResourceTestCase.test_put_tenant_ns_resource_preserves_custom_content_type`
 
+### Auth0 控制台登录集成
+
+- Capability ID: `console.oauth.auth0-console-integration`
+- 状态: `active`
+- 测试类型: `integration`
+- 接口类型: `workflow`
+- 业务入口: `console.views.oauth_identity.OAuthIdentityLogin`
+- 代码路径: `console/utils/oauth/auth0_api.py`, `console/views/oauth_identity.py`
+- 测试路径: `console/tests/utils/auth0_api_test.py::Auth0ConsoleIntegrationTests`
+
+### 验证 Auth0 OIDC 身份与令牌
+
+- Capability ID: `console.oauth.auth0-oidc`
+- 状态: `active`
+- 测试类型: `unit`
+- 接口类型: `service_method`
+- 业务入口: `console.utils.oauth.auth0_api.Auth0Api.exchange_identity`
+- 代码路径: `console/utils/oauth/auth0_api.py`, `console/utils/oauth/oauth_types.py`
+- 测试路径: `console/tests/utils/auth0_api_test.py::Auth0ApiTests`
+
+### 飞书控制台登录绑定及可信企业邮箱建号
+
+- Capability ID: `console.oauth.feishu-console-integration`
+- 状态: `active`
+- 测试类型: `integration`
+- 接口类型: `workflow`
+- 业务入口: `console.views.oauth_identity.OAuthIdentityComplete.post`
+- 代码路径: `console/utils/oauth/feishu_api.py`, `console/views/oauth_identity.py`, `console/services/oauth_identity_accounts.py`
+- 测试路径: `console/tests/utils/feishu_api_test.py::FeishuConsoleIntegrationTests`
+
+### 飞书固定端点认证和企业身份校验
+
+- Capability ID: `console.oauth.feishu-oauth`
+- 状态: `active`
+- 测试类型: `integration`
+- 接口类型: `package_function`
+- 业务入口: `console.utils.oauth.feishu_api.FeishuApi.exchange_identity`
+- 代码路径: `console/utils/oauth/feishu_api.py`
+- 测试路径: `console/tests/utils/feishu_api_test.py::FeishuApiTests`
+
 ### 可信 GitLab OAuth 首次登录自动创建普通用户
 
 - Capability ID: `console.oauth.gitlab-auto-provisioning`
@@ -6102,6 +6152,66 @@
 - 业务入口: `console.utils.oauth.gitlab_api.GitlabApiV4.create_hook`
 - 代码路径: `console/utils/oauth/gitlab_api.py`
 - 测试路径: `console/tests/utils/gitlab_api_test.py::GitlabApiV4WebhookTests.test_create_hook_adds_https_scheme_to_bare_host`, `console/tests/utils/gitlab_api_test.py::GitlabApiV4WebhookTests.test_create_hook_supports_protocol_relative_host`, `console/tests/utils/gitlab_api_test.py::GitlabApiV4WebhookTests.test_create_hook_preserves_scheme_and_normalizes_slashes`
+
+### 外部身份显式绑定及普通用户自动建号
+
+- Capability ID: `console.oauth.identity-accounts`
+- 状态: `active`
+- 测试类型: `integration`
+- 接口类型: `service_method`
+- 业务入口: `console.services.oauth_identity_accounts.resolve_identity_account`
+- 代码路径: `console/services/oauth_identity_accounts.py`
+- 测试路径: `console/tests/oauth_identity_accounts_test.py`
+
+### Configure platform identity providers securely
+
+- Capability ID: `console.oauth.identity-config`
+- 状态: `active`
+- 测试类型: `integration`
+- 接口类型: `workflow`
+- 业务入口: `console.services.oauth_identity_config.normalize_identity_config`
+- 代码路径: `console/services/oauth_identity_config.py`, `console/repositories/oauth_repo.py`, `console/views/oauth.py`, `console/services/config_service.py`
+- 测试路径: `console/tests/oauth_identity_config_test.py`
+
+### 浏览器绑定的一次性身份登录流程
+
+- Capability ID: `console.oauth.identity-flow`
+- 状态: `active`
+- 测试类型: `integration`
+- 接口类型: `workflow`
+- 业务入口: `console.services.oauth_identity_flow.complete_identity`
+- 代码路径: `console/services/oauth_identity_flow.py`, `console/views/oauth_identity.py`, `console/urls/__init__.py`
+- 测试路径: `console/tests/oauth_identity_flow_test.py`
+
+### 身份认证出站请求固定公共 TLS 地址
+
+- Capability ID: `console.oauth.identity-http`
+- 状态: `active`
+- 测试类型: `unit`
+- 接口类型: `package_function`
+- 业务入口: `console.utils.oauth.identity_http.request_json`
+- 代码路径: `console/utils/oauth/identity_http.py`
+- 测试路径: `console/tests/utils/identity_http_test.py::IdentityHTTPTests`
+
+### 新身份源禁止进入旧认证绑定流程
+
+- Capability ID: `console.oauth.identity-legacy-guard`
+- 状态: `active`
+- 测试类型: `regression`
+- 接口类型: `workflow`
+- 业务入口: `console.views.oauth.UserOAuthLink.post`
+- 代码路径: `console/views/oauth.py`, `console/services/oauth_service.py`
+- 测试路径: `console/tests/oauth_identity_flow_test.py`
+
+### Upgrade identity storage without losing legacy data
+
+- Capability ID: `console.oauth.identity-schema`
+- 状态: `active`
+- 测试类型: `integration`
+- 接口类型: `workflow`
+- 业务入口: `console.management.commands.migrate_oauth_identity_schema.migrate_oauth_identity_schema`
+- 代码路径: `console/models/main.py`, `console/management/commands/migrate_oauth_identity_schema.py`, `entrypoint.sh`
+- 测试路径: `console/tests/oauth_identity_schema_test.py`
 
 ### 创建 OAuth helper 实例并绑定服务与用户上下文
 
