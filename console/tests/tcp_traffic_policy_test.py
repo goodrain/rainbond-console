@@ -59,6 +59,16 @@ class TCPTrafficPolicyTests(TestCase):
         with self.assertRaisesRegex(RuntimeError, "not applied"):
             self.view.post(self.request(), name="example-30005")
 
+    @mock.patch("console.views.tcp_traffic_policy.region_api.post_proxy")
+    def test_saved_but_not_applied_survives_console_error_mapping(self, upstream):
+        from console.views.tcp_traffic_policy import region_api
+        upstream.side_effect = region_api.CallApiError(
+            "fixture", "/policy", "POST", SimpleNamespace(status=503), {"msg": "policy saved but not applied"})
+        with self.assertRaises(AbortRequest) as raised:
+            self.view.post(self.request(), name="example-30005")
+        self.assertEqual(raised.exception.status_code, 503)
+        self.assertIn("配置已保存，尚未生效", raised.exception.msg_show)
+
     def test_generic_alias_cannot_bypass_policy_endpoint(self):
         from console.views.tcp_traffic_policy import guard_tcp_policy_proxy
         request = self.request()

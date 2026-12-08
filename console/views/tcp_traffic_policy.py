@@ -53,7 +53,13 @@ class TCPTrafficPolicyView(RegionTenantHeaderView):
         region_app_id = self.region_app_id(app_id)
         path = "/v2/proxy-pass/gateway/{}/routes/tcp/{}/traffic-policy?{}".format(
             self.tenant_name, kwargs["name"], urlencode({"appID": region_app_id}))
-        result = region_api.post_proxy(self.region_name, path, {"externalTrafficPolicy": body["externalTrafficPolicy"]})
+        try:
+            result = region_api.post_proxy(self.region_name, path, {"externalTrafficPolicy": body["externalTrafficPolicy"]})
+        except region_api.CallApiError as error:
+            error_body = error.body if isinstance(error.body, dict) else {}
+            if error.status == 503 and "policy saved but not applied" in str(error_body.get("msg", "")):
+                raise AbortRequest("policy saved but not applied", "配置已保存，尚未生效，请刷新查看实际状态后重试", status_code=503)
+            raise
         if not isinstance(result, dict) or not isinstance(result.get("bean"), dict):
             raise AbortRequest("invalid traffic policy response", "获取流量策略结果失败", status_code=502)
         return Response(general_message(200, "success", "保存成功", bean=result["bean"]))
