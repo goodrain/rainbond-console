@@ -5,6 +5,7 @@ from django.db import DEFAULT_DB_ALIAS, connections
 
 REQUIRED_TABLES = (
     "console_kubeblocks_restore",
+    "oauth_identity_flow",
     "mcp_device_authorization",
     "mcp_device_authorization_rate_limit",
     "rainskills_skill_snapshot",

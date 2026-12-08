@@ -69,6 +69,10 @@ function init_database() {
     echo -e "${RED}ERROR: failed to upgrade OAuth name scope${NC}"
     exit 1
   fi
+  if ! python manage.py migrate_oauth_identity_schema; then
+    echo -e "${RED}ERROR: failed to upgrade OAuth identity schema${NC}"
+    exit 1
+  fi
   if ! python manage.py migrate_service_recycle_fields; then
     echo -e "${RED}ERROR: failed to upgrade service recycle fields${NC}"
     exit 1

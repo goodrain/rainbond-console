@@ -12,6 +12,7 @@ from console.repositories.oauth_repo import oauth_user_repo
 from console.repositories.user_repo import user_repo
 from console.services.enterprise_services import enterprise_services
 from console.utils.oauth.oauth_types import (NoSupportOAuthType, get_oauth_instance)
+from console.services.oauth_identity_config import is_identity_type, serialize_identity_service
 from goodrain_web.custom_config import custom_config as custom_settings
 from console.enum.system_config import ConfigKeyEnum
 
@@ -477,6 +478,10 @@ class EnterpriseConfigService(ConfigService):
         user_oauth_dict = {uol.service_id: uol for uol in user_oauth_list}
         if oauth_services:
             for oauth_service in oauth_services:
+                if is_identity_type(oauth_service.oauth_type):
+                    if oauth_service.system and oauth_service.is_console:
+                        rst.append(serialize_identity_service(oauth_service))
+                    continue
                 try:
                     api = get_oauth_instance(oauth_service.oauth_type, oauth_service, None)
                     authorize_url = api.get_authorize_url()
@@ -711,6 +716,10 @@ class PlatformConfigService(ConfigService):
         oauth_services = OAuthServices.objects.filter(is_deleted=False, enable=True, system=True)
         if oauth_services:
             for oauth_service in oauth_services:
+                if is_identity_type(oauth_service.oauth_type):
+                    if oauth_service.system and oauth_service.is_console:
+                        rst.append(serialize_identity_service(oauth_service))
+                    continue
                 try:
                     api = get_oauth_instance(oauth_service.oauth_type, oauth_service, None)
                     authorize_url = api.get_authorize_url()

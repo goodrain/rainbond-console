@@ -10165,6 +10165,82 @@
       "status": "active"
     },
     {
+      "id": "console.oauth.auth0-console-integration",
+      "title": "Run Auth0 through console login flow",
+      "title_zh": "Auth0 控制台登录集成",
+      "interface_type": "workflow",
+      "interface": "console.views.oauth_identity.OAuthIdentityLogin",
+      "code_paths": [
+        "console/utils/oauth/auth0_api.py",
+        "console/views/oauth_identity.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/utils/auth0_api_test.py",
+          "selector": "Auth0ConsoleIntegrationTests"
+        }
+      ],
+      "test_type": "integration",
+      "status": "active"
+    },
+    {
+      "id": "console.oauth.auth0-oidc",
+      "title": "Verify Auth0 OIDC identity",
+      "title_zh": "验证 Auth0 OIDC 身份与令牌",
+      "interface_type": "service_method",
+      "interface": "console.utils.oauth.auth0_api.Auth0Api.exchange_identity",
+      "code_paths": [
+        "console/utils/oauth/auth0_api.py",
+        "console/utils/oauth/oauth_types.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/utils/auth0_api_test.py",
+          "selector": "Auth0ApiTests"
+        }
+      ],
+      "test_type": "unit",
+      "status": "active"
+    },
+    {
+      "id": "console.oauth.feishu-console-integration",
+      "title": "Feishu console login binding and trusted mailbox provisioning",
+      "title_zh": "飞书控制台登录绑定及可信企业邮箱建号",
+      "interface_type": "workflow",
+      "interface": "console.views.oauth_identity.OAuthIdentityComplete.post",
+      "code_paths": [
+        "console/utils/oauth/feishu_api.py",
+        "console/views/oauth_identity.py",
+        "console/services/oauth_identity_accounts.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/utils/feishu_api_test.py",
+          "selector": "FeishuConsoleIntegrationTests"
+        }
+      ],
+      "test_type": "integration",
+      "status": "active"
+    },
+    {
+      "id": "console.oauth.feishu-oauth",
+      "title": "Feishu fixed OAuth endpoint and tenant-checked identity mapping",
+      "title_zh": "飞书固定端点认证和企业身份校验",
+      "interface_type": "package_function",
+      "interface": "console.utils.oauth.feishu_api.FeishuApi.exchange_identity",
+      "code_paths": [
+        "console/utils/oauth/feishu_api.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/utils/feishu_api_test.py",
+          "selector": "FeishuApiTests"
+        }
+      ],
+      "test_type": "integration",
+      "status": "active"
+    },
+    {
       "id": "console.oauth.gitlab-auto-provisioning",
       "title": "Provision ordinary users on trusted GitLab OAuth first login",
       "title_zh": "可信 GitLab OAuth 首次登录自动创建普通用户",
@@ -10214,6 +10290,117 @@
         }
       ],
       "test_type": "regression",
+      "status": "active"
+    },
+    {
+      "id": "console.oauth.identity-accounts",
+      "title": "Explicit provider identity binding and ordinary-user provisioning",
+      "title_zh": "外部身份显式绑定及普通用户自动建号",
+      "interface_type": "service_method",
+      "interface": "console.services.oauth_identity_accounts.resolve_identity_account",
+      "code_paths": [
+        "console/services/oauth_identity_accounts.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/oauth_identity_accounts_test.py"
+        }
+      ],
+      "test_type": "integration",
+      "status": "active"
+    },
+    {
+      "id": "console.oauth.identity-config",
+      "title": "Configure platform identity providers securely",
+      "title_zh": "Configure platform identity providers securely",
+      "interface_type": "workflow",
+      "interface": "console.services.oauth_identity_config.normalize_identity_config",
+      "code_paths": [
+        "console/services/oauth_identity_config.py",
+        "console/repositories/oauth_repo.py",
+        "console/views/oauth.py",
+        "console/services/config_service.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/oauth_identity_config_test.py"
+        }
+      ],
+      "test_type": "integration",
+      "status": "active"
+    },
+    {
+      "id": "console.oauth.identity-flow",
+      "title": "Browser-bound one-time identity login flow",
+      "title_zh": "浏览器绑定的一次性身份登录流程",
+      "interface_type": "workflow",
+      "interface": "console.services.oauth_identity_flow.complete_identity",
+      "code_paths": [
+        "console/services/oauth_identity_flow.py",
+        "console/views/oauth_identity.py",
+        "console/urls/__init__.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/oauth_identity_flow_test.py"
+        }
+      ],
+      "test_type": "integration",
+      "status": "active"
+    },
+    {
+      "id": "console.oauth.identity-http",
+      "title": "Pin public TLS addresses for identity requests",
+      "title_zh": "身份认证出站请求固定公共 TLS 地址",
+      "interface_type": "package_function",
+      "interface": "console.utils.oauth.identity_http.request_json",
+      "code_paths": [
+        "console/utils/oauth/identity_http.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/utils/identity_http_test.py",
+          "selector": "IdentityHTTPTests"
+        }
+      ],
+      "test_type": "unit",
+      "status": "active"
+    },
+    {
+      "id": "console.oauth.identity-legacy-guard",
+      "title": "Prevent new identity providers entering legacy binding paths",
+      "title_zh": "新身份源禁止进入旧认证绑定流程",
+      "interface_type": "workflow",
+      "interface": "console.views.oauth.UserOAuthLink.post",
+      "code_paths": [
+        "console/views/oauth.py",
+        "console/services/oauth_service.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/oauth_identity_flow_test.py"
+        }
+      ],
+      "test_type": "regression",
+      "status": "active"
+    },
+    {
+      "id": "console.oauth.identity-schema",
+      "title": "Upgrade identity storage without losing legacy data",
+      "title_zh": "Upgrade identity storage without losing legacy data",
+      "interface_type": "workflow",
+      "interface": "console.management.commands.migrate_oauth_identity_schema.migrate_oauth_identity_schema",
+      "code_paths": [
+        "console/models/main.py",
+        "console/management/commands/migrate_oauth_identity_schema.py",
+        "entrypoint.sh"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/oauth_identity_schema_test.py"
+        }
+      ],
+      "test_type": "integration",
       "status": "active"
     },
     {
