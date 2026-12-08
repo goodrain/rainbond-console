@@ -79,12 +79,24 @@ class CNBDefaultEntrypointTests(TestCase):
                       "Operation": SimpleNamespace(CHANGE="change"), "json": __import__("json"),
                       "general_message": lambda code, msg, text, **kwargs: {"code": code},
                       "Response": lambda body, **kwargs: SimpleNamespace(data=body)})
-        view_class = production_methods("views/app_config/app_env.py", "AppBuildEnvView", ["put"], scope)
+        scope["never_cache"] = lambda func: func
+        view_class = production_methods("views/app_config/app_env.py", "AppBuildEnvView", ["get", "put"], scope)
         view = view_class()
         view.tenant, view.service = self.tenant, self.service
         view.user = SimpleNamespace(enterprise_id="enterprise")
         view.app = SimpleNamespace(ID="application")
         return view, env_service, records
+
+    def test_reading_build_envs_does_not_write_reconciled_values(self):
+        view, env_service, records = self.view()
+        self.repo.reset_mock()
+        self.current = "24.23.0"
+        self.available = ["24.23.0"]
+        result = view.get(SimpleNamespace(data={}))
+        self.assertEqual(result.data["code"], 200)
+        self.repo.update_or_create_env_var.assert_not_called()
+        env_service.add_service_build_env_var.assert_not_called()
+        self.assertTrue(all(not item.delete.called for item in records))
 
     def test_save_rechecks_before_deleting_and_persists_correct_actual_value(self):
         view, env_service, records = self.view()
