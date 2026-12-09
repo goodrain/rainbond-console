@@ -20,19 +20,14 @@ class AgentModelConfigServiceTest(TestCase):
         self.assertTrue(created["has_api_key"])
         self.assertNotIn("fake-key-original", json.dumps(created))
         provider_id = created["id"]
-        selection = {"connection_id": provider_id, "model_id": "deployed-model"}
-        service.set_default(selection, 0)
         with self.assertRaises(ServiceHandleException):
             service.save_provider({"expected_revision": 0}, provider_id)
         changed = service.save_provider({"expected_revision": 1, "api_key": "fake-key-replacement"}, provider_id)
         self.assertEqual(changed["revision"], 2)
-        self.assertEqual(service.runtime()["default_selection"], selection)
+        self.assertNotIn("default_selection", service.runtime())
         self.assertEqual(service.runtime(provider_id, 1)["api_key"], "fake-key-original")
         self.assertEqual(service.runtime(provider_id, 2)["api_key"], "fake-key-replacement")
         self.assertNotIn("fake-key", json.dumps(list(ConsoleSysConfig.objects.values_list("value", flat=True))))
-        with self.assertRaises(ServiceHandleException):
-            service.delete_provider(provider_id, 2)
-        service.set_default(None, 1)
         service.delete_provider(provider_id, 2)
         self.assertEqual(service.runtime()["providers"], [])
         self.assertEqual(service.runtime(provider_id, 1)["api_key"], "")
@@ -52,7 +47,7 @@ class AgentModelConfigServiceTest(TestCase):
         service = AgentModelConfigService("enterprise-fixture")
         result = service.runtime()
         self.assertEqual(result["catalog_revision"], 1)
-        self.assertEqual(result["default_selection"]["model_id"], "legacy-model")
+        self.assertEqual(result["providers"][0]["profile"]["models"][0]["id"], "legacy-model")
         self.assertEqual(result["providers"][0]["profile"]["baseURL"], "http://127.0.0.1:1234/v1")
         self.assertEqual(service.runtime(), result)
         self.assertEqual(ConsoleSysConfig.objects.get(key=AI_AGENT_LLM_CONFIG_KEY).value, original)
@@ -67,36 +62,51 @@ class AgentModelConfigServiceTest(TestCase):
         })
         service = AgentModelConfigService("enterprise-fixture")
         before = service.runtime()
-        self.assertEqual(before["default_selection"]["reasoning_effort"], "low")
         self.assertEqual(before["providers"][0]["legacy_model"]["effort"], "low")
         legacy.clear_config()
-        self.assertIsNone(service.runtime()["default_selection"])
+        self.assertEqual(service.runtime()["providers"][0]["api_key"], "")
         self.assertEqual(service.runtime(before["providers"][0]["id"], 1)["api_key"], "")
 
-    def test_default_and_later_provider_edit_are_validated_before_write(self):
+    def test_provider_edits_are_validated_before_write(self):
         seen = []
 
         def validate(connection, selection):
             seen.append((connection["revision"], selection))
-            if selection and selection["reasoning_effort"] == "high":
+            if connection["profile"]["models"][0]["id"] == "invalid":
                 raise ServiceHandleException("invalid_model_config", status_code=422)
 
         service = AgentModelConfigService("enterprise-fixture", validate_connection=validate)
         profile = {"api": "openai-completions", "baseURL": "http://127.0.0.1:1234/v1",
                    "models": [{"id": "one", "reasoningEfforts": {"low": "low"}}]}
         item = service.save_provider({"provider": "custom", "profile": profile, "api_key": "fixture"})
-        selection = {"connection_id": item["id"], "model_id": "one", "reasoning_effort": "low"}
-        with self.assertRaises(ServiceHandleException):
-            service.set_default({**selection, "reasoning_effort": "high"}, 0)
-        service.set_default(selection, 0)
         with self.assertRaises(ServiceHandleException):
             service.save_provider({
                 "expected_revision": 1,
-                "profile": {**profile, "models": [{"id": "one", "reasoningEfforts": False}]},
+                "profile": {**profile, "models": [{"id": "invalid"}]},
             }, item["id"])
         self.assertEqual(service.list_providers()[0]["revision"], 1)
-        self.assertEqual(service.defaults()["selection"], selection)
-        self.assertEqual(seen, [(1, None), (1, selection)])
+        self.assertEqual(service.list_providers()[0]["profile"], profile)
+        self.assertEqual(seen, [(1, None), (2, None)])
+
+    def test_retired_default_does_not_block_model_edits_or_deletion(self):
+        service = AgentModelConfigService("enterprise-fixture")
+        profile = {"api": "openai-completions", "baseURL": "http://127.0.0.1:1234/v1",
+                   "models": [{"id": "first"}, {"id": "second"}]}
+        item = service.save_provider({"provider": "custom", "profile": profile, "api_key": "fixture"})
+        row = ConsoleSysConfig.objects.get(key=service._key("state"))
+        state = json.loads(row.value)
+        state["default_selection"] = {"connection_id": item["id"], "model_id": "first"}
+        state["default_revision"] = 1
+        row.value = json.dumps(state)
+        row.save(update_fields=["value"])
+
+        changed = service.save_provider({
+            "expected_revision": 1, "profile": {**profile, "models": [{"id": "second"}]},
+        }, item["id"])
+        self.assertEqual(changed["profile"]["models"], [{"id": "second"}])
+        self.assertNotIn("default_selection", service.runtime())
+        service.delete_provider(item["id"], 2)
+        self.assertEqual(service.runtime()["providers"], [])
 
 
 class AgentModelInstallationContractTest(TestCase):

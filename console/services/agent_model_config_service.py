@@ -19,7 +19,7 @@ PROFILE_FIELDS = {
     "maxTokens", "defaultInput", "reasoning", "thinking", "reasoningEffort", "thinkingBudgets",
     "compat", "transport", "cacheRetention",
 }
-DEFAULT_STATE = '{"catalog_revision":0,"default_revision":0,"default_selection":null,"providers":{}}'
+DEFAULT_STATE = '{"catalog_revision":0,"providers":{}}'
 
 
 def invalid(message):
@@ -64,10 +64,6 @@ class AgentModelConfigService:
         # Preserve the exact wire behaviour of the old adapter for this imported revision.
         thinking = old["LLM_THINKING_ENABLED"] == "true"
         effort = old["LLM_REASONING_EFFORT"] or None
-        selection = {"connection_id": provider_id, "model_id": model["id"]}
-        effective_effort = "off" if not thinking else {"medium": "high"}.get(effort, effort)
-        if effective_effort:
-            selection["reasoning_effort"] = effective_effort
         profile = {"api": "openai-completions", "baseURL": base_url, "models": [model]}
         connection = {"id": provider_id, "provider": "custom", "display_name": display_name, "revision": 1,
                       "profile": profile, "api_key": legacy._encrypt_api_key(old["OPENAI_API_KEY"]),
@@ -75,7 +71,6 @@ class AgentModelConfigService:
         ConsoleSysConfig.objects.create(key=self._key(provider_id, 1), type="json",
                                         value=json.dumps(connection), enterprise_id=self.enterprise_id)
         state["providers"][provider_id] = 1
-        state.update(default_selection=selection, default_revision=1)
         self._write_state(row, state)
 
     def _state(self, write=False):
@@ -107,11 +102,6 @@ class AgentModelConfigService:
         state = self._state()
         return [self._display(self._provider(key, rev)) for key, rev in state["providers"].items()]
 
-    def defaults(self):
-        self.migrate_legacy()
-        state = self._state()
-        return {"selection": state["default_selection"], "revision": state["default_revision"]}
-
     def runtime(self, provider_id=None, revision=None):
         self.migrate_legacy()
         state = self._state()
@@ -123,12 +113,8 @@ class AgentModelConfigService:
                 key = ""
             return {**provider, "api_key": key}
         providers = [self.runtime(key, rev) for key, rev in state["providers"].items()]
-        selection = state["default_selection"]
-        if selection and not any(item["id"] == selection["connection_id"] and item["api_key"] for item in providers):
-            selection = None
         return {
             "catalog_revision": state["catalog_revision"],
-            "default_selection": selection,
             "providers": providers,
         }
 
@@ -162,9 +148,6 @@ class AgentModelConfigService:
                                     any(ord(char) < 32 or ord(char) >= 127 for char in key)):
                 raise invalid("API Key 格式无效")
             stored_key = legacy._encrypt_api_key(key.strip()) if key is not None else ""
-        selection = state["default_selection"]
-        if selection and selection["connection_id"] == provider_id and not stored_key:
-            raise conflict()
         if len(providers) >= 100 and not previous:
             raise invalid("模型提供商数量已达上限")
         provider_id = provider_id or uuid4().hex
@@ -178,8 +161,7 @@ class AgentModelConfigService:
         }
         if previous.get("legacy_model") and profile == previous.get("profile"):
             connection["legacy_model"] = previous["legacy_model"]
-        active_selection = selection if selection and selection["connection_id"] == provider_id else None
-        self._check_connection(connection, active_selection)
+        self._check_connection(connection)
         if "api_key" in data and data["api_key"] is None:
             state.setdefault("revoked_through", {})[provider_id] = revision
         ConsoleSysConfig.objects.create(
@@ -222,19 +204,9 @@ class AgentModelConfigService:
                     raise invalid("模型请求 ID 为空、过长或重复")
                 ids.add(model_id)
 
-    def _check_connection(self, provider, selection=None):
-        if selection:
-            models = provider["profile"].get("models")
-            if models:
-                model = next((item for item in models if item["id"] == selection["model_id"]), None)
-                if model is None:
-                    raise invalid("默认模型不在提供商模型列表中")
-                efforts = model.get("reasoningEfforts")
-                effort = selection.get("reasoning_effort")
-                if effort and (efforts is False or isinstance(efforts, dict) and effort not in efforts):
-                    raise invalid("默认推理等级不受该模型支持")
+    def _check_connection(self, provider):
         if self.validate_connection:
-            self.validate_connection(provider, selection)
+            self.validate_connection(provider, None)
 
     @transaction.atomic
     def delete_provider(self, provider_id, expected_revision):
@@ -244,34 +216,6 @@ class AgentModelConfigService:
         if revision is None:
             raise ServiceHandleException("model_provider_missing", "模型提供商不存在", status_code=404)
         check_revision(expected_revision, revision)
-        if (state["default_selection"] or {}).get("connection_id") == provider_id:
-            raise conflict()
         state.setdefault("revoked_through", {})[provider_id] = revision
         del state["providers"][provider_id]
         self._write_state(row, state)
-
-    @transaction.atomic
-    def set_default(self, selection, expected_revision):
-        row = self._state(write=True)
-        state = json.loads(row.value)
-        check_revision(expected_revision, state["default_revision"])
-        if selection is not None:
-            if not isinstance(selection, dict) or selection.keys() - {"connection_id", "model_id", "reasoning_effort"}:
-                raise invalid("默认模型格式无效")
-            connection_id, model_id = selection.get("connection_id"), selection.get("model_id")
-            effort = selection.get("reasoning_effort")
-            if not isinstance(connection_id, str) or not isinstance(model_id, str) or not model_id or len(model_id) > 200:
-                raise invalid("默认模型格式无效")
-            if effort is not None and (not isinstance(effort, str) or not effort or len(effort) > 32):
-                raise invalid("推理等级格式无效")
-            revision = state["providers"].get(connection_id)
-            if revision is None:
-                raise invalid("默认模型提供商不存在")
-            connection = self._provider(connection_id, revision)
-            if not connection["api_key"]:
-                raise invalid("请先为默认模型提供商配置 API Key")
-            self._check_connection(connection, selection)
-        state["default_selection"] = selection
-        state["default_revision"] += 1
-        self._write_state(row, state)
-        return {"revision": state["default_revision"], "selection": selection}

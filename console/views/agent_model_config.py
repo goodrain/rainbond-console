@@ -64,7 +64,7 @@ class AgentModelAdminView(JWTAuthApiView):
             except Exception:
                 raise ServiceHandleException("model_validation_unavailable", "AI 助手模型校验服务不可用", status_code=503)
             if status in (400, 422):
-                raise ServiceHandleException("invalid_model_config", "DSH 不支持该模型配置或默认推理等级", status_code=422)
+                raise ServiceHandleException("invalid_model_config", "DSH 不支持该模型配置", status_code=422)
             if status != 200 or not isinstance(result, dict) or result.get("data") != {"valid": True}:
                 raise ServiceHandleException("model_validation_unavailable", "AI 助手模型校验服务不可用", status_code=503)
 
@@ -100,22 +100,6 @@ class AgentModelProviderView(AgentModelAdminView):
             return invalid_revision()
         AgentModelConfigService(eid).delete_provider(connection_id, revision)
         return success({})
-
-
-class AgentModelDefaultsView(AgentModelAdminView):
-    http_method_names = ["get", "put", "options"]
-
-    def get(self, request, eid):
-        denied = self._ensure_enterprise_admin(eid)
-        return denied if denied is not None else success(AgentModelConfigService(eid).defaults())
-
-    def put(self, request, eid):
-        denied = self._ensure_enterprise_admin(eid)
-        if denied is not None:
-            return denied
-        if not isinstance(request.data, dict) or "selection" not in request.data:
-            return Response(general_message(400, "invalid_selection", "请选择默认模型"), status=400)
-        return success(self.service(request, eid).set_default(request.data["selection"], request.data.get("expected_revision")))
 
 
 class AgentModelRuntimeView(APIView):
