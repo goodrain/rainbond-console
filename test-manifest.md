@@ -223,6 +223,7 @@
 | console.cleanup.coordination-upstream | 协调请求严格校验证书且不自动重放 | active | regression | www.apiclient.regionapi.RegionInvokeApi.cleanup_proxy_request | console/tests/cleanup_core_bridge_test.py::CleanupCoreForwardingTests.test_forwarder_uses_verified_tls_without_retries_or_caller_headers |
 | console.cleanup.coordination-view | 仅转发安装实例签名的协调请求 | active | regression | console.views.cleanup_core_bridge.CleanupCoreBridgeView.post | console/tests/cleanup_core_bridge_test.py::CleanupCoreForwardingTests.test_view_rejects_browser_credentials_and_forwards_only_signed_envelopes |
 | console.cleanup.system-coordination-key | Independent scoped system coordination identity | active | unit | resolve_system_coordination_key | console/tests/cleanup_system_coordination_test.py |
+| console.cleanup.system-coordination-upgrade-preflight | Fail closed on missing system identity only for enabled coordinator upgrades | active | regression | console.services.cleanup_system_coordination.preflight_system_coordination | console/tests/cleanup_system_coordination_test.py::SystemCoordinationKeyTests.test_upgrade_preflight_skips_identity_only_when_not_enabled<br>console/tests/cleanup_system_coordination_test.py::SystemCoordinationKeyTests.test_upgrade_preflight_checks_scoped_projected_identity_without_returning_key<br>console/tests/cleanup_system_coordination_test.py::SystemCoordinationKeyTests.test_upgrade_preflight_rejects_missing_and_invalid_identity_with_safe_steps<br>console/tests/cleanup_system_coordination_test.py::SystemCoordinationKeyTests.test_upgrade_preflight_redacts_repository_failure<br>console/tests/cleanup_system_coordination_test.py::SystemCoordinationKeyTests.test_upgrade_preflight_requires_explicit_trusted_enablement |
 | console.cleanup.upload-chunk-retirement-bridge | Validate enterprise ownership and exact Core receipt for upload chunk retirement | active | regression | retire_upload_chunks | console/tests/cleanup_retirement_test.py::RetirementGuardTests.test_upload_chunk_retirement_is_enterprise_scoped_and_checks_exact_core_receipt<br>console/tests/cleanup_retirement_test.py::RetirementGuardTests.test_region_client_uses_only_fixed_upload_delete_path |
 | console.cleanup.upload-current-source-references | Protect upload packages referenced by current regional component sources | active | regression | current_package_reference_events | console/tests/cleanup_upload_inventory_test.py::UploadInventoryTests.test_current_component_package_paths_add_positive_protection_only<br>console/tests/cleanup_upload_inventory_test.py::UploadInventoryTests.test_current_reference_query_is_region_scoped_and_bounded |
 | console.cleanup.upload-inventory-scope | Derive upload event inventory from enterprise and region ownership | active | regression | GET cleanup inventory kind=uploads | console/tests/cleanup_upload_inventory_test.py::UploadInventoryTests.test_console_derives_event_scope_from_enterprise_and_region |
@@ -239,6 +240,7 @@
 | console.cnb-build.preserve-supported-envs | 保留支持语言的 CNB 环境变量 | active | regression | console.utils.cnb_build.sanitize_build_env_dict_for_language | console/tests/cnb_build_test.py::BuildEnvSanitizeTestCase.test_node_build_envs_preserve_cnb_markers<br>console/tests/cnb_build_test.py::BuildEnvSanitizeTestCase.test_static_build_envs_preserve_cnb_markers<br>console/tests/cnb_build_test.py::BuildEnvSanitizeTestCase.test_node_build_envs_preserve_common_mirror_fields<br>console/tests/cnb_build_test.py::BuildEnvSanitizeTestCase.test_node_build_envs_preserve_known_node_versions |
 | console.cnb-build.reject-unsupported-language | 拒绝不支持 CNB 的构建语言 | active | regression | console.utils.cnb_build.is_cnb_language | console/tests/cnb_build_test.py::CNBLanguageDetectionTestCase.test_java_language_is_not_cnb<br>console/tests/cnb_build_test.py::CNBLanguageDetectionTestCase.test_dockerfile_node_language_is_not_cnb |
 | console.cnb-build.sanitize-unsupported-envs | 清理非支持语言中的陈旧 CNB 环境变量 | active | regression | console.utils.cnb_build.sanitize_build_env_dict_for_language | console/tests/cnb_build_test.py::BuildEnvSanitizeTestCase.test_java_build_envs_strip_stale_cnb_markers<br>console/tests/cnb_build_test.py::BuildEnvSanitizeTestCase.test_java_build_envs_strip_runtime_aliases_used_by_builder<br>console/tests/cnb_build_test.py::BuildEnvSanitizeTestCase.test_non_cnb_languages_strip_stale_cnb_markers |
+| console.cnb-build.static-runtime-independent | 纯静态项目保存及构建不依赖 Node 运行时版本 | active | regression | console.utils.cnb_build.reconcile_cnb_runtime_envs | console/tests/cnb_default_consistency_test.py::CNBStaticRuntimeTests<br>console/tests/cnb_default_entrypoints_test.py::CNBDefaultEntrypointTests.test_static_build_submission_does_not_persist_a_node_runtime |
 | console.cnb.architecture-policy | Preserve verified CNB architecture capabilities and component target | active | regression | console.utils.cnb_build.build_cnb_version_policy | console/tests/cnb_architecture_policy_test.py::CNBArchitecturePolicyTests<br>console/tests/buildsource_info_test.py::BuildSourceInfoServiceTests.test_service_architecture_is_attached_to_region_cnb_capability |
 | console.code-webhook.null-commit-message | 处理代码仓库 Webhook 空提交消息 | active | regression | console.views.webhook.commit_message_matches_deploy_keyword | console/tests/webhook_test.py::ImageWebhookPayloadTestCase.test_null_commit_message_does_not_match_deploy_keyword |
 | console.component-batch-action.missing-app | 未分组组件仍可执行批量操作 | active | regression | console.views.app_manage.BatchActionView.post | console/tests/batch_action_view_test.py::BatchActionViewTestCase.test_post_keeps_batch_action_successful_when_component_has_no_app |
@@ -3045,6 +3047,16 @@
 - 代码路径: `console/services/cleanup_system_coordination.py`
 - 测试路径: `console/tests/cleanup_system_coordination_test.py`
 
+### Fail closed on missing system identity only for enabled coordinator upgrades
+
+- Capability ID: `console.cleanup.system-coordination-upgrade-preflight`
+- 状态: `active`
+- 测试类型: `regression`
+- 接口类型: `workflow`
+- 业务入口: `console.services.cleanup_system_coordination.preflight_system_coordination`
+- 代码路径: `console/services/cleanup_system_coordination.py`
+- 测试路径: `console/tests/cleanup_system_coordination_test.py::SystemCoordinationKeyTests.test_upgrade_preflight_skips_identity_only_when_not_enabled`, `console/tests/cleanup_system_coordination_test.py::SystemCoordinationKeyTests.test_upgrade_preflight_checks_scoped_projected_identity_without_returning_key`, `console/tests/cleanup_system_coordination_test.py::SystemCoordinationKeyTests.test_upgrade_preflight_rejects_missing_and_invalid_identity_with_safe_steps`, `console/tests/cleanup_system_coordination_test.py::SystemCoordinationKeyTests.test_upgrade_preflight_redacts_repository_failure`, `console/tests/cleanup_system_coordination_test.py::SystemCoordinationKeyTests.test_upgrade_preflight_requires_explicit_trusted_enablement`
+
 ### Validate enterprise ownership and exact Core receipt for upload chunk retirement
 
 - Capability ID: `console.cleanup.upload-chunk-retirement-bridge`
@@ -3204,6 +3216,16 @@
 - 业务入口: `console.utils.cnb_build.sanitize_build_env_dict_for_language`
 - 代码路径: `console/utils/cnb_build.py`
 - 测试路径: `console/tests/cnb_build_test.py::BuildEnvSanitizeTestCase.test_java_build_envs_strip_stale_cnb_markers`, `console/tests/cnb_build_test.py::BuildEnvSanitizeTestCase.test_java_build_envs_strip_runtime_aliases_used_by_builder`, `console/tests/cnb_build_test.py::BuildEnvSanitizeTestCase.test_non_cnb_languages_strip_stale_cnb_markers`
+
+### 纯静态项目保存及构建不依赖 Node 运行时版本
+
+- Capability ID: `console.cnb-build.static-runtime-independent`
+- 状态: `active`
+- 测试类型: `regression`
+- 接口类型: `workflow`
+- 业务入口: `console.utils.cnb_build.reconcile_cnb_runtime_envs`
+- 代码路径: `console/utils/cnb_build.py`, `console/services/service_services.py`
+- 测试路径: `console/tests/cnb_default_consistency_test.py::CNBStaticRuntimeTests`, `console/tests/cnb_default_entrypoints_test.py::CNBDefaultEntrypointTests.test_static_build_submission_does_not_persist_a_node_runtime`
 
 ### Preserve verified CNB architecture capabilities and component target
 
