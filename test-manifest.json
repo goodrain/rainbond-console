@@ -4483,6 +4483,29 @@
       "status": "active"
     },
     {
+      "id": "console.cnb-build.static-runtime-independent",
+      "title": "Save and build pure static projects without a Node runtime requirement",
+      "title_zh": "纯静态项目保存及构建不依赖 Node 运行时版本",
+      "interface_type": "workflow",
+      "interface": "console.utils.cnb_build.reconcile_cnb_runtime_envs",
+      "code_paths": [
+        "console/utils/cnb_build.py",
+        "console/services/service_services.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/cnb_default_consistency_test.py",
+          "selector": "CNBStaticRuntimeTests"
+        },
+        {
+          "path": "console/tests/cnb_default_entrypoints_test.py",
+          "selector": "CNBDefaultEntrypointTests.test_static_build_submission_does_not_persist_a_node_runtime"
+        }
+      ],
+      "test_type": "regression",
+      "status": "active"
+    },
+    {
       "id": "console.cnb.architecture-policy",
       "title": "Preserve verified CNB architecture capabilities and component target",
       "title_zh": "Preserve verified CNB architecture capabilities and component target",
@@ -14257,6 +14280,78 @@
       "status": "active"
     },
     {
+      "id": "console.upgrade.enterprise-access",
+      "title": "Restrict platform upgrade and status to enterprise administrators and owned regions",
+      "title_zh": "Restrict platform upgrade and status to enterprise administrators and owned regions",
+      "interface_type": "view_endpoint",
+      "interface": "UpgradeAdminView.initial; UpgradeView.post/get",
+      "code_paths": [
+        "console/views/upgrade.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/upgrade_result_test.py",
+          "selector": "UpgradeEnterpriseAccessTests"
+        }
+      ],
+      "test_type": "regression",
+      "status": "active"
+    },
+    {
+      "id": "console.upgrade.internal-version-feed",
+      "title": "Allow explicit internal version feed when cloud marketplace is disabled",
+      "title_zh": "Allow explicit internal version feed when cloud marketplace is disabled",
+      "interface_type": "workflow",
+      "interface": "console.views.upgrade.fetch_json_data",
+      "code_paths": [
+        "console/views/upgrade.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/upgrade_result_test.py",
+          "selector": "UpgradeInternalFeedTests"
+        }
+      ],
+      "test_type": "regression",
+      "status": "active"
+    },
+    {
+      "id": "console.upgrade.region-protocol",
+      "title": "Preserve partial region upgrade receipts and forward explicit status targets",
+      "title_zh": "Preserve partial region upgrade receipts and forward explicit status targets",
+      "interface_type": "service_method",
+      "interface": "RegionInvokeApi.upgrade_region/list_upgrade_status",
+      "code_paths": [
+        "www/apiclient/regionapi.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/upgrade_result_test.py",
+          "selector": "UpgradeRegionProtocolTests"
+        }
+      ],
+      "test_type": "regression",
+      "status": "active"
+    },
+    {
+      "id": "console.upgrade.result-propagation",
+      "title": "Aggregate online upgrade failures across regions without claiming rollout completion",
+      "title_zh": "跨区域聚合在线升级失败且不误报滚动完成",
+      "interface_type": "view_endpoint",
+      "interface": "POST /console/update; GET /console/update/regions/<region_name>/status",
+      "code_paths": [
+        "console/views/upgrade.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/upgrade_result_test.py",
+          "selector": "UpgradeResultTests"
+        }
+      ],
+      "test_type": "regression",
+      "status": "active"
+    },
+    {
       "id": "console.url.path-legal",
       "title": "Validate whether paths satisfy the URL path legality rule",
       "title_zh": "校验路径是否满足 URL 路径合法性规则",
@@ -16224,29 +16319,6 @@
         {
           "path": "console/tests/openapi_team_delete_except_test.py",
           "selector": "TeamDeleteExceptTest.test_service_error_propagates_instead_of_typeerror"
-        }
-      ],
-      "test_type": "regression",
-      "status": "active"
-    },
-    {
-      "id": "console.cnb-build.static-runtime-independent",
-      "title": "Save and build pure static projects without a Node runtime requirement",
-      "title_zh": "纯静态项目保存及构建不依赖 Node 运行时版本",
-      "interface_type": "workflow",
-      "interface": "console.utils.cnb_build.reconcile_cnb_runtime_envs",
-      "code_paths": [
-        "console/utils/cnb_build.py",
-        "console/services/service_services.py"
-      ],
-      "tests": [
-        {
-          "path": "console/tests/cnb_default_consistency_test.py",
-          "selector": "CNBStaticRuntimeTests"
-        },
-        {
-          "path": "console/tests/cnb_default_entrypoints_test.py",
-          "selector": "CNBDefaultEntrypointTests.test_static_build_submission_does_not_persist_a_node_runtime"
         }
       ],
       "test_type": "regression",
