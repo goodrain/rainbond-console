@@ -4134,6 +4134,40 @@
       "status": "active"
     },
     {
+      "id": "console.cleanup.system-coordination-upgrade-preflight",
+      "title": "Fail closed on missing system identity only for enabled coordinator upgrades",
+      "title_zh": "Fail closed on missing system identity only for enabled coordinator upgrades",
+      "interface_type": "workflow",
+      "interface": "console.services.cleanup_system_coordination.preflight_system_coordination",
+      "code_paths": [
+        "console/services/cleanup_system_coordination.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/cleanup_system_coordination_test.py",
+          "selector": "SystemCoordinationKeyTests.test_upgrade_preflight_skips_identity_only_when_not_enabled"
+        },
+        {
+          "path": "console/tests/cleanup_system_coordination_test.py",
+          "selector": "SystemCoordinationKeyTests.test_upgrade_preflight_checks_scoped_projected_identity_without_returning_key"
+        },
+        {
+          "path": "console/tests/cleanup_system_coordination_test.py",
+          "selector": "SystemCoordinationKeyTests.test_upgrade_preflight_rejects_missing_and_invalid_identity_with_safe_steps"
+        },
+        {
+          "path": "console/tests/cleanup_system_coordination_test.py",
+          "selector": "SystemCoordinationKeyTests.test_upgrade_preflight_redacts_repository_failure"
+        },
+        {
+          "path": "console/tests/cleanup_system_coordination_test.py",
+          "selector": "SystemCoordinationKeyTests.test_upgrade_preflight_requires_explicit_trusted_enablement"
+        }
+      ],
+      "test_type": "regression",
+      "status": "active"
+    },
+    {
       "id": "console.cleanup.upload-chunk-retirement-bridge",
       "title": "Validate enterprise ownership and exact Core receipt for upload chunk retirement",
       "title_zh": "Validate enterprise ownership and exact Core receipt for upload chunk retirement",
@@ -4477,6 +4511,29 @@
         {
           "path": "console/tests/cnb_build_test.py",
           "selector": "BuildEnvSanitizeTestCase.test_non_cnb_languages_strip_stale_cnb_markers"
+        }
+      ],
+      "test_type": "regression",
+      "status": "active"
+    },
+    {
+      "id": "console.cnb-build.static-runtime-independent",
+      "title": "Save and build pure static projects without a Node runtime requirement",
+      "title_zh": "纯静态项目保存及构建不依赖 Node 运行时版本",
+      "interface_type": "workflow",
+      "interface": "console.utils.cnb_build.reconcile_cnb_runtime_envs",
+      "code_paths": [
+        "console/utils/cnb_build.py",
+        "console/services/service_services.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/cnb_default_consistency_test.py",
+          "selector": "CNBStaticRuntimeTests"
+        },
+        {
+          "path": "console/tests/cnb_default_entrypoints_test.py",
+          "selector": "CNBDefaultEntrypointTests.test_static_build_submission_does_not_persist_a_node_runtime"
         }
       ],
       "test_type": "regression",
@@ -16224,29 +16281,6 @@
         {
           "path": "console/tests/openapi_team_delete_except_test.py",
           "selector": "TeamDeleteExceptTest.test_service_error_propagates_instead_of_typeerror"
-        }
-      ],
-      "test_type": "regression",
-      "status": "active"
-    },
-    {
-      "id": "console.cnb-build.static-runtime-independent",
-      "title": "Save and build pure static projects without a Node runtime requirement",
-      "title_zh": "纯静态项目保存及构建不依赖 Node 运行时版本",
-      "interface_type": "workflow",
-      "interface": "console.utils.cnb_build.reconcile_cnb_runtime_envs",
-      "code_paths": [
-        "console/utils/cnb_build.py",
-        "console/services/service_services.py"
-      ],
-      "tests": [
-        {
-          "path": "console/tests/cnb_default_consistency_test.py",
-          "selector": "CNBStaticRuntimeTests"
-        },
-        {
-          "path": "console/tests/cnb_default_entrypoints_test.py",
-          "selector": "CNBDefaultEntrypointTests.test_static_build_submission_does_not_persist_a_node_runtime"
         }
       ],
       "test_type": "regression",

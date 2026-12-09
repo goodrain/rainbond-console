@@ -36,3 +36,36 @@ def resolve_system_coordination_key(enterprise: str, region: str) -> bytes:
     except Exception:
         # No secret, filesystem path or upstream database error leaves this boundary.
         raise CleanupGatewayUnavailable() from None
+
+
+class SystemCoordinationPreflightError(CleanupGatewayUnavailable):
+    """Safe, actionable upgrade failure without filesystem or identity details."""
+
+    code = 'SYSTEM_COORDINATION_IDENTITY_UNAVAILABLE'
+
+    def __init__(self):
+        super().__init__(
+            'Registry coordination upgrade blocked. Verify the existing control identity and enterprise/region scope, '
+            'project its console.json into Console read-only, set CLEANUP_SYSTEM_COORDINATION_FILE to the absolute '
+            'mount path, and retry the preflight before replacing API or Console images. '
+            'Keep the independent permit identity; do not generate replacement keys.')
+
+
+def preflight_system_coordination(enterprise: str, region: str, *, enabled: bool) -> dict:
+    """Check Console's existing projection before upgrading an enabled region.
+
+    ``enabled`` must come from the trusted Core coordination preflight or a
+    platform-owned installation configuration, never from the upgrade request.
+    An unknown enablement state fails closed. The Core preflight separately
+    verifies the projected control key and durable workload declarations; no
+    credential crosses this interface.
+    """
+    if not isinstance(enabled, bool):
+        raise SystemCoordinationPreflightError()
+    if not enabled:
+        return {'enabled': False, 'ready': True}
+    try:
+        resolve_system_coordination_key(enterprise, region)
+    except CleanupGatewayUnavailable:
+        raise SystemCoordinationPreflightError() from None
+    return {'enabled': True, 'ready': True}
