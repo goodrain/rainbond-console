@@ -67,6 +67,17 @@ class CNBDefaultEntrypointTests(TestCase):
         self.assertEqual(self.policy_calls, ["24.23.0", "24.13.0"])
         self.assertEqual(rollback["CNB_RUNTIME_VERSION_SOURCE"], "default")
 
+    # capability_id: console.cnb-build.static-runtime-independent
+    def test_static_build_submission_does_not_persist_a_node_runtime(self):
+        self.service.language = "static"
+        envs = {"BUILD_TYPE": "cnb", "CNB_OUTPUT_DIR": "."}
+        for default in ("", "24.23.0"):
+            with self.subTest(default=default):
+                self.current = default
+                result = self.base.reconcile_cnb_build_envs(self.tenant, self.service, envs, persist=True)
+                self.assertEqual(result, envs)
+                self.repo.update_or_create_env_var.assert_not_called()
+
     def view(self):
         envs = {"CNB_NODE_VERSION": "24.13.0", "CNB_RUNTIME_VERSION_SOURCE": "default"}
         records = [SimpleNamespace(attr_name=key, attr_value=value, delete=mock.Mock()) for key, value in envs.items()]
