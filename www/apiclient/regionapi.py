@@ -4144,10 +4144,38 @@ class RegionInvokeApi(RegionApiBaseHttpClient):
         self._set_headers(token)
         try:
             res, body = self._post(url, self.default_headers, region=region_name, body=json.dumps(data))
-        except self.CallApiError as error:
-            # Preserve partial component receipts; never stringify the transport exception.
-            if isinstance(error.body, dict):
-                return dict(error.body, http_status=error.status)
+        except (self.CallApiError, self.CallApiFrequentError) as error:
+            # A structured upgrade preflight uses 409 without the shared client's msg.
+            # Preserve only its upgrade receipt, never opaque transport metadata.
+            response = error.body if isinstance(error.body, dict) else {}
+            bean = response.get("bean")
+            components = bean.get("components") if isinstance(bean, dict) else None
+            if (isinstance(bean, dict) and bean.get("success") is False and isinstance(components, list) and components and all(
+                    isinstance(item, dict) and isinstance(item.get("name"), str) and item.get("status") in ("Accepted",
+                                                                                                            "Failed")
+                    for item in components)):
+                if isinstance(error, self.CallApiFrequentError) and (error.status != 409 or any(
+                        item["status"] != "Failed" or not isinstance(item.get("target_image"), str) for item in components)):
+                    raise
+                receipt = {
+                    "success":
+                    False,
+                    "components": [{
+                        key: value
+                        for key, value in item.items()
+                        if key in ("name", "target_image", "status", "message", "generation") and isinstance(value, (str, int))
+                    } for item in components]
+                }
+                if isinstance(bean.get("preflight_code"), str):
+                    receipt["preflight_code"] = bean["preflight_code"]
+                errors = response.get("list")
+                return {
+                    "bean": receipt,
+                    "list": [item for item in errors if isinstance(item, str)] if isinstance(errors, list) else [],
+                    "http_status": error.status
+                }
+            if isinstance(error, self.CallApiError) and error.status == 400:
+                return {"msg": "invalid upgrade targets", "http_status": 400}
             raise
         return body
 

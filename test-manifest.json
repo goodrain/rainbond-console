@@ -14352,6 +14352,29 @@
       "status": "active"
     },
     {
+      "id": "console.upgrade.transport-outcomes",
+      "title": "Preserve upgrade preflight and input errors through real HTTP decoding and enterprise dispatch",
+      "title_zh": "真实HTTP解码与企业权限链保留升级预检及输入错误",
+      "interface_type": "workflow",
+      "interface": "RegionInvokeApi.upgrade_region -> UpgradeView.post/get/dispatch",
+      "code_paths": [
+        "www/apiclient/regionapi.py",
+        "console/views/upgrade.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/upgrade_transport_test.py",
+          "selector": "UpgradeTransportOutcomeTests"
+        },
+        {
+          "path": "console/tests/upgrade_transport_test.py",
+          "selector": "UpgradeDispatchAccessTests"
+        }
+      ],
+      "test_type": "integration",
+      "status": "active"
+    },
+    {
       "id": "console.url.path-legal",
       "title": "Validate whether paths satisfy the URL path legality rule",
       "title_zh": "校验路径是否满足 URL 路径合法性规则",

@@ -750,6 +750,7 @@
 | console.upgrade.internal-version-feed | Allow explicit internal version feed when cloud marketplace is disabled | active | regression | console.views.upgrade.fetch_json_data | console/tests/upgrade_result_test.py::UpgradeInternalFeedTests |
 | console.upgrade.region-protocol | Preserve partial region upgrade receipts and forward explicit status targets | active | regression | RegionInvokeApi.upgrade_region/list_upgrade_status | console/tests/upgrade_result_test.py::UpgradeRegionProtocolTests |
 | console.upgrade.result-propagation | 跨区域聚合在线升级失败且不误报滚动完成 | active | regression | POST /console/update; GET /console/update/regions/<region_name>/status | console/tests/upgrade_result_test.py::UpgradeResultTests |
+| console.upgrade.transport-outcomes | 真实HTTP解码与企业权限链保留升级预检及输入错误 | active | integration | RegionInvokeApi.upgrade_region -> UpgradeView.post/get/dispatch | console/tests/upgrade_transport_test.py::UpgradeTransportOutcomeTests<br>console/tests/upgrade_transport_test.py::UpgradeDispatchAccessTests |
 | console.url.path-legal | 校验路径是否满足 URL 路径合法性规则 | active | regression | console.utils.urlutil.is_path_legal | console/tests/utils/urlutil_test.py::UrlUtilTests.test_is_path_legal |
 | console.url.query-build | 根据基础路径和参数构建 GET URL | active | regression | console.utils.urlutil.set_get_url | console/tests/utils/urlutil_test.py::UrlUtilTests.test_set_get_url |
 | console.url.query-empty | 即使没有查询参数也能构建 GET URL | active | regression | console.utils.urlutil.set_get_url | console/tests/utils/urlutil_test.py::UrlUtilTests.test_set_get_url_with_empty_params |
@@ -8319,6 +8320,16 @@
 - 业务入口: `POST /console/update; GET /console/update/regions/<region_name>/status`
 - 代码路径: `console/views/upgrade.py`
 - 测试路径: `console/tests/upgrade_result_test.py::UpgradeResultTests`
+
+### 真实HTTP解码与企业权限链保留升级预检及输入错误
+
+- Capability ID: `console.upgrade.transport-outcomes`
+- 状态: `active`
+- 测试类型: `integration`
+- 接口类型: `workflow`
+- 业务入口: `RegionInvokeApi.upgrade_region -> UpgradeView.post/get/dispatch`
+- 代码路径: `www/apiclient/regionapi.py`, `console/views/upgrade.py`
+- 测试路径: `console/tests/upgrade_transport_test.py::UpgradeTransportOutcomeTests`, `console/tests/upgrade_transport_test.py::UpgradeDispatchAccessTests`
 
 ### 校验路径是否满足 URL 路径合法性规则
 

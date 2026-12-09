@@ -28,7 +28,7 @@ def upgrade_version_sort_key(version: str) -> Tuple[Tuple[int, ...], str]:
 def valid_upgrade_targets(value: Any) -> bool:
     return (isinstance(value, dict) and 0 < len(value) <= 32 and all(
         isinstance(name, str) and re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", name) and isinstance(image, str)
-        and 0 < len(image) <= 2048 and image == image.strip() for name, image in value.items()))
+        and 0 < len(image) <= 2048 and not re.search(r"\s|://|[?#]", image) for name, image in value.items()))
 
 
 def upgrade_region_result(response: Any, targets: dict) -> Tuple[bool, list, str]:
@@ -42,6 +42,8 @@ def upgrade_region_result(response: Any, targets: dict) -> Tuple[bool, list, str
     errors = response.get("list")
     if isinstance(errors, list) and errors:
         return False, components, "; ".join(item for item in errors if isinstance(item, str)) or "组件升级请求失败"
+    if response.get("http_status") == 400:
+        return False, components, "目标组件镜像无效"
     if response.get("http_status", 200) != 200:
         return False, components, "集群升级请求失败"
     if "bean" in response:
@@ -71,23 +73,41 @@ class UpgradeView(UpgradeAdminView):
         body: dict = {}
         results = []
         for region in region_repo.get_regions_by_enterprise_id(self.user.enterprise_id):
+            http_status = None
+            preflight_code = ""
             try:
                 response = region_api.upgrade_region(region.region_name, request.data)
                 success, components, error = upgrade_region_result(response, request.data)
+                if isinstance(response, dict):
+                    http_status = response.get("http_status", 200)
+                    bean = response.get("bean")
+                    if isinstance(bean, dict) and isinstance(bean.get("preflight_code"), str):
+                        preflight_code = bean["preflight_code"]
                 body[region.region_name] = response
             except Exception:
                 # Transport exceptions may contain server URLs or authentication headers.
                 success, components, error = False, [], "无法获取集群升级结果，请检查集群连接"
                 body[region.region_name] = {"msg": error}
-            results.append({"region_name": region.region_name, "success": success, "components": components, "error": error})
+            results.append({
+                "region_name": region.region_name,
+                "success": success,
+                "components": components,
+                "error": error,
+                "http_status": http_status,
+                "preflight_code": preflight_code
+            })
         success = bool(results) and all(item["success"] for item in results)
-        status = 200 if success else 502
-        result = general_message(status,
-                                 "success" if success else "upgrade request failed",
-                                 "升级请求已接受，请查看滚动状态" if success else "部分或全部集群升级请求失败",
-                                 bean=body,
-                                 success=success,
-                                 regions=results)
+        invalid_input = (bool(results) and all(item["http_status"] == 400 for item in results) and
+                         not any(component.get("status") == "Accepted" for item in results for component in item["components"]))
+        status = 200 if success else 400 if invalid_input else 502
+        message = "升级请求已接受，请查看滚动状态" if success else "目标组件镜像无效" if invalid_input else "部分或全部集群升级请求失败"
+        result = general_message(
+            status,
+            "success" if success else "invalid upgrade targets" if invalid_input else "upgrade request failed",
+            message,
+            bean=body,
+            success=success,
+            regions=results)
         return Response(result, status=status)
 
     def get(self, request: Request, region_name: str, *args: Any, **kwargs: Any) -> Response:
@@ -97,7 +117,7 @@ class UpgradeView(UpgradeAdminView):
         if "targets" in request.query_params:
             try:
                 raw_targets = request.query_params["targets"]
-                if len(raw_targets) > 16384:
+                if len(raw_targets) > 64 * 1024:
                     raise ValueError("targets too large")
                 targets = json.loads(raw_targets)
                 if not valid_upgrade_targets(targets):
