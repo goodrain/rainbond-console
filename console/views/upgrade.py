@@ -68,11 +68,14 @@ class UpgradeAdminView(JWTAuthApiView):
 class UpgradeView(UpgradeAdminView):
     @never_cache
     def post(self, request: Request, *args: Any, **kwargs: Any) -> Response:
+        enterprise_id = self.user.enterprise_id
+        if not enterprise_id:
+            raise PermissionDenied("enterprise context required")
         if not valid_upgrade_targets(request.data):
             return Response(general_message(400, "invalid upgrade targets", "请提供有效的目标组件镜像", success=False), status=400)
         body: dict = {}
         results = []
-        for region in region_repo.get_regions_by_enterprise_id(self.user.enterprise_id):
+        for region in region_repo.get_regions_by_enterprise_id(enterprise_id):
             http_status = None
             preflight_code = ""
             try:
@@ -111,7 +114,10 @@ class UpgradeView(UpgradeAdminView):
         return Response(result, status=status)
 
     def get(self, request: Request, region_name: str, *args: Any, **kwargs: Any) -> Response:
-        if not region_repo.get_enterprise_region_by_region_name(self.user.enterprise_id, region_name):
+        enterprise_id = self.user.enterprise_id
+        if not enterprise_id:
+            raise PermissionDenied("enterprise context required")
+        if not region_repo.get_enterprise_region_by_region_name(enterprise_id, region_name):
             return Response(general_message(404, "region not found", "集群不存在", success=False), status=404)
         targets = None
         if "targets" in request.query_params:

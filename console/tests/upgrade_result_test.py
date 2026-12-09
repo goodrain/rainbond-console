@@ -203,6 +203,22 @@ class UpgradeEnterpriseAccessTests(TestCase):
             with mock.patch.object(upgrade_view.JWTAuthApiView, "initial"):
                 view.initial(mock.Mock())
 
+    def test_missing_enterprise_context_is_denied_before_region_access(self):
+        for enterprise_id in (None, ""):
+            view = upgrade_view.UpgradeView()
+            view.user = SimpleNamespace(enterprise_id=enterprise_id)
+            request = SimpleNamespace(data=TARGETS, query_params={}, META={})
+            with mock.patch.object(upgrade_view.region_repo, "get_regions_by_enterprise_id") as regions, \
+                    mock.patch.object(upgrade_view.region_repo, "get_enterprise_region_by_region_name") as membership, \
+                    mock.patch.object(upgrade_view.region_api, "_request") as transport:
+                with self.assertRaises(upgrade_view.PermissionDenied):
+                    view.post(request)
+                with self.assertRaises(upgrade_view.PermissionDenied):
+                    view.get(request, "region-a")
+            regions.assert_not_called()
+            membership.assert_not_called()
+            transport.assert_not_called()
+
     def test_trigger_uses_only_current_enterprise_regions(self):
         view = upgrade_view.UpgradeView()
         view.user = SimpleNamespace(enterprise_id="enterprise-a")
