@@ -239,6 +239,7 @@
 | console.cnb-build.preserve-supported-envs | 保留支持语言的 CNB 环境变量 | active | regression | console.utils.cnb_build.sanitize_build_env_dict_for_language | console/tests/cnb_build_test.py::BuildEnvSanitizeTestCase.test_node_build_envs_preserve_cnb_markers<br>console/tests/cnb_build_test.py::BuildEnvSanitizeTestCase.test_static_build_envs_preserve_cnb_markers<br>console/tests/cnb_build_test.py::BuildEnvSanitizeTestCase.test_node_build_envs_preserve_common_mirror_fields<br>console/tests/cnb_build_test.py::BuildEnvSanitizeTestCase.test_node_build_envs_preserve_known_node_versions |
 | console.cnb-build.reject-unsupported-language | 拒绝不支持 CNB 的构建语言 | active | regression | console.utils.cnb_build.is_cnb_language | console/tests/cnb_build_test.py::CNBLanguageDetectionTestCase.test_java_language_is_not_cnb<br>console/tests/cnb_build_test.py::CNBLanguageDetectionTestCase.test_dockerfile_node_language_is_not_cnb |
 | console.cnb-build.sanitize-unsupported-envs | 清理非支持语言中的陈旧 CNB 环境变量 | active | regression | console.utils.cnb_build.sanitize_build_env_dict_for_language | console/tests/cnb_build_test.py::BuildEnvSanitizeTestCase.test_java_build_envs_strip_stale_cnb_markers<br>console/tests/cnb_build_test.py::BuildEnvSanitizeTestCase.test_java_build_envs_strip_runtime_aliases_used_by_builder<br>console/tests/cnb_build_test.py::BuildEnvSanitizeTestCase.test_non_cnb_languages_strip_stale_cnb_markers |
+| console.cnb-build.static-runtime-independent | 纯静态项目保存及构建不依赖 Node 运行时版本 | active | regression | console.utils.cnb_build.reconcile_cnb_runtime_envs | console/tests/cnb_default_consistency_test.py::CNBStaticRuntimeTests<br>console/tests/cnb_default_entrypoints_test.py::CNBDefaultEntrypointTests.test_static_build_submission_does_not_persist_a_node_runtime |
 | console.cnb.architecture-policy | Preserve verified CNB architecture capabilities and component target | active | regression | console.utils.cnb_build.build_cnb_version_policy | console/tests/cnb_architecture_policy_test.py::CNBArchitecturePolicyTests<br>console/tests/buildsource_info_test.py::BuildSourceInfoServiceTests.test_service_architecture_is_attached_to_region_cnb_capability |
 | console.code-webhook.null-commit-message | 处理代码仓库 Webhook 空提交消息 | active | regression | console.views.webhook.commit_message_matches_deploy_keyword | console/tests/webhook_test.py::ImageWebhookPayloadTestCase.test_null_commit_message_does_not_match_deploy_keyword |
 | console.component-batch-action.missing-app | 未分组组件仍可执行批量操作 | active | regression | console.views.app_manage.BatchActionView.post | console/tests/batch_action_view_test.py::BatchActionViewTestCase.test_post_keeps_batch_action_successful_when_component_has_no_app |
@@ -553,6 +554,9 @@
 | console.oauth.token-update | 将刷新的 OAuth access/refresh token 持久化到绑定用户 | active | regression | console.utils.oauth.base.oauth.OAuth2Interface.update_access_token | console/tests/utils/oauth_base_test.py::OAuthBaseTests.test_update_access_token_updates_bound_user |
 | console.oauth.unsupported-type | 拒绝不支持的 OAuth 服务类型 | active | regression | console.utils.oauth.oauth_types.get_oauth_instance | console/tests/utils/oauth_types_test.py::OAuthTypeTests.test_get_oauth_instance_unsupported_type |
 | console.oauth.user-binding | 将 OAuth 服务和用户对象绑定到 helper 实例 | active | regression | console.utils.oauth.base.oauth.OAuth2Interface.set_oauth_user | console/tests/utils/oauth_base_test.py::OAuthBaseTests.test_set_oauth_user_and_service |
+| console.offline-upgrade.admin-proxy | Authorize enterprise offline upgrade operations | active | regression | console.views.offline_upgrade.OfflineUpgradeView | console/tests/offline_upgrade_test.py |
+| console.offline-upgrade.runtime-usage | Derive trusted runtime usage from enterprise region inventory | active | regression | console.services.offline_upgrade.collect_runtime_usage | console/tests/offline_upgrade_test.py |
+| console.offline-upgrade.streaming-upload | Stream bounded offline archive chunks to the selected region | active | regression | console.services.offline_upgrade.proxy_region_request | console/tests/offline_upgrade_test.py |
 | console.openapi.helm-chart-query-schema | Helm Chart GET 参数使用查询序列化器 | active | regression | openapi.views.apps.apps.HelmChart.get | console/tests/openapi_swagger_test.py::OpenAPISwaggerMetadataTests.test_helm_chart_get_declares_query_serializer_without_request_body |
 | console.openapi.image-component-authorized-app-context | 镜像组件创建使用已授权的路由应用上下文 | active | regression | openapi.views.apps.apps.ListAppServicesView.post | console/tests/openapi_image_app_context_test.py::OpenAPIImageAppContextTests |
 | console.openapi.region-service-inspection | Region services resolve enterprise team aliases | active | regression | openapi.views.apps.apps.GetServiceInfoView.get | console/tests/quality_gate_regression_test.py::RegionServiceInspectionTests |
@@ -3204,6 +3208,16 @@
 - 业务入口: `console.utils.cnb_build.sanitize_build_env_dict_for_language`
 - 代码路径: `console/utils/cnb_build.py`
 - 测试路径: `console/tests/cnb_build_test.py::BuildEnvSanitizeTestCase.test_java_build_envs_strip_stale_cnb_markers`, `console/tests/cnb_build_test.py::BuildEnvSanitizeTestCase.test_java_build_envs_strip_runtime_aliases_used_by_builder`, `console/tests/cnb_build_test.py::BuildEnvSanitizeTestCase.test_non_cnb_languages_strip_stale_cnb_markers`
+
+### 纯静态项目保存及构建不依赖 Node 运行时版本
+
+- Capability ID: `console.cnb-build.static-runtime-independent`
+- 状态: `active`
+- 测试类型: `regression`
+- 接口类型: `workflow`
+- 业务入口: `console.utils.cnb_build.reconcile_cnb_runtime_envs`
+- 代码路径: `console/utils/cnb_build.py`, `console/services/service_services.py`
+- 测试路径: `console/tests/cnb_default_consistency_test.py::CNBStaticRuntimeTests`, `console/tests/cnb_default_entrypoints_test.py::CNBDefaultEntrypointTests.test_static_build_submission_does_not_persist_a_node_runtime`
 
 ### Preserve verified CNB architecture capabilities and component target
 
@@ -6344,6 +6358,36 @@
 - 业务入口: `console.utils.oauth.base.oauth.OAuth2Interface.set_oauth_user`
 - 代码路径: `console/utils/oauth/base/oauth.py`
 - 测试路径: `console/tests/utils/oauth_base_test.py::OAuthBaseTests.test_set_oauth_user_and_service`
+
+### Authorize enterprise offline upgrade operations
+
+- Capability ID: `console.offline-upgrade.admin-proxy`
+- 状态: `active`
+- 测试类型: `regression`
+- 接口类型: `workflow`
+- 业务入口: `console.views.offline_upgrade.OfflineUpgradeView`
+- 代码路径: `console/views/offline_upgrade.py`, `console/services/offline_upgrade.py`, `www/apiclient/regionapi.py`
+- 测试路径: `console/tests/offline_upgrade_test.py`
+
+### Derive trusted runtime usage from enterprise region inventory
+
+- Capability ID: `console.offline-upgrade.runtime-usage`
+- 状态: `active`
+- 测试类型: `regression`
+- 接口类型: `workflow`
+- 业务入口: `console.services.offline_upgrade.collect_runtime_usage`
+- 代码路径: `console/services/offline_upgrade.py`, `console/views/offline_upgrade.py`
+- 测试路径: `console/tests/offline_upgrade_test.py`
+
+### Stream bounded offline archive chunks to the selected region
+
+- Capability ID: `console.offline-upgrade.streaming-upload`
+- 状态: `active`
+- 测试类型: `regression`
+- 接口类型: `workflow`
+- 业务入口: `console.services.offline_upgrade.proxy_region_request`
+- 代码路径: `console/services/offline_upgrade.py`, `console/views/offline_upgrade.py`
+- 测试路径: `console/tests/offline_upgrade_test.py`
 
 ### Helm Chart GET 参数使用查询序列化器
 

@@ -598,6 +598,7 @@ from console.views.upgrade import (
     UpgradeVersionRView,
     UpgradeVersionImagesView,
 )
+from console.views.offline_upgrade import OfflineUpgradeView
 from console.views.user import (
     CheckSourceView,
     UserLogoutView,
@@ -692,6 +693,9 @@ urlpatterns = [
     re_path(r'^delivery-tasks/(?P<task_id>[\w-]+)$', DeliveryTaskView.as_view()),
     re_path(r'^delivery-tasks/(?P<task_id>[\w-]+)/download$', DeliveryTaskView.as_view(), {'download': True}),
     # 升级
+    re_path(r'^regions/(?P<region_name>[\w\-]+)/offline/(?P<resource>(?:packages(?:/[a-f0-9]{32}'
+            r'(?:/(?:content|complete|plans))?)?|operations(?:/[a-f0-9]{32}(?:/(?:logs|retry))?)?'
+            r'|build-environments(?:/[a-f0-9]{64}/plans)?))$', OfflineUpgradeView.as_view()),
     re_path(r'^update$', UpgradeView.as_view()),
     re_path(r'^update/regions/(?P<region_name>[\w\-]+)/status$', UpgradeView.as_view()),
     re_path(r'^update/versions$', UpgradeVersionLView.as_view()),

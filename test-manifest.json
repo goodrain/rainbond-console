@@ -4483,6 +4483,29 @@
       "status": "active"
     },
     {
+      "id": "console.cnb-build.static-runtime-independent",
+      "title": "Save and build pure static projects without a Node runtime requirement",
+      "title_zh": "纯静态项目保存及构建不依赖 Node 运行时版本",
+      "interface_type": "workflow",
+      "interface": "console.utils.cnb_build.reconcile_cnb_runtime_envs",
+      "code_paths": [
+        "console/utils/cnb_build.py",
+        "console/services/service_services.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/cnb_default_consistency_test.py",
+          "selector": "CNBStaticRuntimeTests"
+        },
+        {
+          "path": "console/tests/cnb_default_entrypoints_test.py",
+          "selector": "CNBDefaultEntrypointTests.test_static_build_submission_does_not_persist_a_node_runtime"
+        }
+      ],
+      "test_type": "regression",
+      "status": "active"
+    },
+    {
       "id": "console.cnb.architecture-policy",
       "title": "Preserve verified CNB architecture capabilities and component target",
       "title_zh": "Preserve verified CNB architecture capabilities and component target",
@@ -10649,6 +10672,61 @@
       "status": "active"
     },
     {
+      "id": "console.offline-upgrade.admin-proxy",
+      "title": "Authorize enterprise offline upgrade operations",
+      "title_zh": "Authorize enterprise offline upgrade operations",
+      "interface_type": "workflow",
+      "interface": "console.views.offline_upgrade.OfflineUpgradeView",
+      "code_paths": [
+        "console/views/offline_upgrade.py",
+        "console/services/offline_upgrade.py",
+        "www/apiclient/regionapi.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/offline_upgrade_test.py"
+        }
+      ],
+      "test_type": "regression",
+      "status": "active"
+    },
+    {
+      "id": "console.offline-upgrade.runtime-usage",
+      "title": "Derive trusted runtime usage from enterprise region inventory",
+      "title_zh": "Derive trusted runtime usage from enterprise region inventory",
+      "interface_type": "workflow",
+      "interface": "console.services.offline_upgrade.collect_runtime_usage",
+      "code_paths": [
+        "console/services/offline_upgrade.py",
+        "console/views/offline_upgrade.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/offline_upgrade_test.py"
+        }
+      ],
+      "test_type": "regression",
+      "status": "active"
+    },
+    {
+      "id": "console.offline-upgrade.streaming-upload",
+      "title": "Stream bounded offline archive chunks to the selected region",
+      "title_zh": "Stream bounded offline archive chunks to the selected region",
+      "interface_type": "workflow",
+      "interface": "console.services.offline_upgrade.proxy_region_request",
+      "code_paths": [
+        "console/services/offline_upgrade.py",
+        "console/views/offline_upgrade.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/offline_upgrade_test.py"
+        }
+      ],
+      "test_type": "regression",
+      "status": "active"
+    },
+    {
       "id": "console.openapi.helm-chart-query-schema",
       "title": "Declare Helm chart GET inputs as query parameters",
       "title_zh": "Helm Chart GET 参数使用查询序列化器",
@@ -16224,29 +16302,6 @@
         {
           "path": "console/tests/openapi_team_delete_except_test.py",
           "selector": "TeamDeleteExceptTest.test_service_error_propagates_instead_of_typeerror"
-        }
-      ],
-      "test_type": "regression",
-      "status": "active"
-    },
-    {
-      "id": "console.cnb-build.static-runtime-independent",
-      "title": "Save and build pure static projects without a Node runtime requirement",
-      "title_zh": "纯静态项目保存及构建不依赖 Node 运行时版本",
-      "interface_type": "workflow",
-      "interface": "console.utils.cnb_build.reconcile_cnb_runtime_envs",
-      "code_paths": [
-        "console/utils/cnb_build.py",
-        "console/services/service_services.py"
-      ],
-      "tests": [
-        {
-          "path": "console/tests/cnb_default_consistency_test.py",
-          "selector": "CNBStaticRuntimeTests"
-        },
-        {
-          "path": "console/tests/cnb_default_entrypoints_test.py",
-          "selector": "CNBDefaultEntrypointTests.test_static_build_submission_does_not_persist_a_node_runtime"
         }
       ],
       "test_type": "regression",
