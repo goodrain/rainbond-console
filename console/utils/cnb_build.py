@@ -669,6 +669,16 @@ def reconcile_cnb_runtime_envs(language, envs, summary, current_envs=None, valid
     definition = get_cnb_policy_definition(language)
     if not definition:
         return result
+    runtime = (summary or {}).get(definition["policy_key"], {}).get(definition["runtime_key"], {})
+    target = runtime.get("target_architecture")
+    arch_ok = (not target or "supported_architectures" not in runtime
+               or target in runtime["supported_architectures"])
+    # Pure static builds share the builder's architecture policy with Node.js,
+    # but only use nginx and have no Node runtime version to reconcile.
+    if normalize_language(effective_language(language)) == "static" and "nodejs" not in normalize_language(language):
+        if validate and not arch_ok:
+            raise ValueError("当前构建环境不支持目标架构")
+        return result
     keys = CNB_RUNTIME_ENV_KEYS[definition["policy_key"]]
     source_keys = ("CNB_RUNTIME_VERSION_SOURCE", "BUILD_NODE_VERSION_SOURCE", "BUILD_RUNTIMES_SOURCE")
     source = _first_non_empty(result, *source_keys)
@@ -681,13 +691,9 @@ def reconcile_cnb_runtime_envs(language, envs, summary, current_envs=None, valid
         source = "default"
     if not requested:
         source = "default"
-    runtime = (summary or {}).get(definition["policy_key"], {}).get(definition["runtime_key"], {})
     allowed = runtime.get("allowed_versions", [])
     available = runtime.get("available_versions", runtime.get("visible_versions", []))
     normalized = _normalize_cnb_policy_version(definition, requested)
-    target = runtime.get("target_architecture")
-    arch_ok = (not target or "supported_architectures" not in runtime
-               or target in runtime["supported_architectures"])
     if normalized and normalized in available:
         if validate and normalized not in allowed:
             raise ValueError("所选版本已被管理员禁止，请刷新构建配置")

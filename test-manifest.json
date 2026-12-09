@@ -16212,6 +16212,29 @@
       "status": "active"
     },
     {
+      "id": "console.cnb-build.static-runtime-independent",
+      "title": "Save and build pure static projects without a Node runtime requirement",
+      "title_zh": "纯静态项目保存及构建不依赖 Node 运行时版本",
+      "interface_type": "workflow",
+      "interface": "console.utils.cnb_build.reconcile_cnb_runtime_envs",
+      "code_paths": [
+        "console/utils/cnb_build.py",
+        "console/services/service_services.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/cnb_default_consistency_test.py",
+          "selector": "CNBStaticRuntimeTests"
+        },
+        {
+          "path": "console/tests/cnb_default_entrypoints_test.py",
+          "selector": "CNBDefaultEntrypointTests.test_static_build_submission_does_not_persist_a_node_runtime"
+        }
+      ],
+      "test_type": "regression",
+      "status": "active"
+    },
+    {
       "id": "rainbond-console.cnb-runtime.default-consistency",
       "title": "Preserve automatic runtime provenance across save and build",
       "title_zh": "读取保存及构建提交保持自动版本来源",

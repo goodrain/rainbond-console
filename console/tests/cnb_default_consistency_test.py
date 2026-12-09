@@ -5,6 +5,46 @@ from console.utils.cnb_build import (build_cnb_version_policy, policy_summary_to
                                      sanitize_build_env_dict_for_language, normalize_source_build_config)
 
 
+# capability_id: console.cnb-build.static-runtime-independent
+class CNBStaticRuntimeTests(TestCase):
+    def test_static_does_not_require_or_inject_a_node_runtime(self):
+        envs = {"BUILD_TYPE": "cnb", "CNB_OUTPUT_DIR": "."}
+        for state in ("verified", "unknown", "updating"):
+            for default in ("", "24.13.0"):
+                for allowed in ([], ["24.13.0"]):
+                    with self.subTest(state=state, default=default, allowed=allowed):
+                        summary = {"nodejs": {"nodejs": {
+                            "runtime_state": state, "visible_versions": ["24.13.0"],
+                            "available_versions": ["24.13.0"], "allowed_versions": allowed,
+                            "default_version": default, "supported_architectures": ["amd64"],
+                            "target_architecture": "amd64"}}}
+                        self.assertEqual(reconcile_cnb_runtime_envs("static", envs, summary), envs)
+
+    def test_static_without_policy_or_with_legacy_provenance_preserves_configuration(self):
+        envs = {"CNB_OUTPUT_DIR": "public"}
+        current = {"CNB_NODE_VERSION": "24.13.0", "CNB_RUNTIME_VERSION_SOURCE": "default"}
+        for language in ("static", " Static ", "dockerfile,static"):
+            with self.subTest(language=language):
+                self.assertEqual(reconcile_cnb_runtime_envs(language, envs, {}, current_envs=current), envs)
+
+    def test_static_still_rejects_a_known_unsupported_architecture(self):
+        envs = {"CNB_OUTPUT_DIR": "."}
+        summary = {"nodejs": {"nodejs": {
+            "supported_architectures": ["amd64"], "target_architecture": "arm64"}}}
+        with self.assertRaisesRegex(ValueError, "不支持目标架构"):
+            reconcile_cnb_runtime_envs("static", envs, summary)
+        self.assertEqual(reconcile_cnb_runtime_envs("static", envs, summary, validate=False), envs)
+
+    def test_node_static_projects_still_require_a_node_default(self):
+        summary = {"nodejs": {"nodejs": {
+            "runtime_state": "verified", "default_version": "", "allowed_versions": [],
+            "available_versions": [], "visible_versions": []}}}
+        for language in ("Node.js", "Node.js,static", "static,Node.js"):
+            with self.subTest(language=language):
+                with self.assertRaisesRegex(ValueError, "没有允许且适用于目标架构的默认版本"):
+                    reconcile_cnb_runtime_envs(language, {}, summary)
+
+
 # capability_id: rainbond-console.cnb-runtime.default-consistency
 class CNBDefaultConsistencyTests(TestCase):
     def test_saved_allowed_versions_do_not_follow_later_defaults(self):
