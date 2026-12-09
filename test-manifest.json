@@ -7525,6 +7525,24 @@
       "status": "active"
     },
     {
+      "id": "console.file-operate.mutual-tls-upstream",
+      "title": "File operations authenticate through the configured HTTPS Region API with mutual TLS",
+      "title_zh": "文件操作支持已配置 HTTPS Region API 的双向证书认证",
+      "interface_type": "workflow",
+      "interface": "console.utils.realtime_proxy.proxy_http_request",
+      "code_paths": [
+        "console/utils/realtime_proxy.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/file_operate_mtls_test.py",
+          "selector": "FileOperateMTLSTests"
+        }
+      ],
+      "test_type": "regression",
+      "status": "active"
+    },
+    {
       "id": "console.file-operate.raw-authorized-transfer",
       "title": "Preserve raw multipart and streaming transfers with trusted component credentials",
       "title_zh": "Preserve raw multipart and streaming transfers with trusted component credentials",
