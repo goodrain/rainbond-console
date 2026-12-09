@@ -390,6 +390,7 @@
 | console.file-manager.scoped-batch-operations | Proxy batch file operations within authenticated component scope | active | regression | console.views.file_operate.FileOperateProxyView | console/tests/file_operate_access_test.py::FileOperateAccessTests.test_batch_operations_use_authenticated_component_proxy_and_routes<br>console/tests/file_operate_access_test.py::FileOperateAccessTests.test_metadata_only_file_context_does_not_list_the_container<br>console/tests/file_operate_access_test.py::FileOperateAccessTests.test_automatic_file_upstream_uses_configured_region_host |
 | console.file-operate.authenticated-component-proxy | Authenticate and authorize component file management | active | regression | FileOperateProxyView | console/tests/file_operate_access_test.py::FileOperateAccessTests |
 | console.file-operate.generic-proxy-denial | Prevent anonymous generic proxy access to container files | active | regression | RegionRealtimeProxyView.dispatch | console/tests/file_operate_access_test.py::FileOperateAccessTests |
+| console.file-operate.mutual-tls-upstream | 文件操作支持已配置 HTTPS Region API 的双向证书认证 | active | regression | console.utils.realtime_proxy.proxy_http_request | console/tests/file_operate_mtls_test.py::FileOperateMTLSTests |
 | console.file-operate.raw-authorized-transfer | Preserve raw multipart and streaming transfers with trusted component credentials | active | regression | proxy_http_request(file_scope) | console/tests/file_operate_access_test.py::FileOperateAccessTests |
 | console.file-operate.scoped-file-url | Return a component file proxy address compatible with the existing UI | active | regression | ManageFile.get | console/tests/file_operate_access_test.py::FileOperateAccessTests |
 | console.file-transfer.native-download | Authenticated native download preserves range responses | active | regression | console.views.file_operate.FileOperateProxyView | console/tests/file_operate_access_test.py::FileOperateAccessTests.test_native_download_uses_login_cookie_and_preserves_range_headers |
@@ -4713,6 +4714,16 @@
 - 业务入口: `RegionRealtimeProxyView.dispatch`
 - 代码路径: `console/views/realtime_proxy.py`, `console/utils/realtime_proxy.py`
 - 测试路径: `console/tests/file_operate_access_test.py::FileOperateAccessTests`
+
+### 文件操作支持已配置 HTTPS Region API 的双向证书认证
+
+- Capability ID: `console.file-operate.mutual-tls-upstream`
+- 状态: `active`
+- 测试类型: `regression`
+- 接口类型: `workflow`
+- 业务入口: `console.utils.realtime_proxy.proxy_http_request`
+- 代码路径: `console/utils/realtime_proxy.py`
+- 测试路径: `console/tests/file_operate_mtls_test.py::FileOperateMTLSTests`
 
 ### Preserve raw multipart and streaming transfers with trusted component credentials
 
