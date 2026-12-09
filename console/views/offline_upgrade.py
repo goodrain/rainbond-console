@@ -1,10 +1,12 @@
 """Platform administrator endpoints for one enterprise-owned Region at a time."""
 import json
 import re
+from typing import Any
 
 from rest_framework.exceptions import NotFound, PermissionDenied
 from rest_framework.parsers import JSONParser
 from rest_framework.response import Response
+from rest_framework.request import Request
 
 from console.repositories.region_repo import region_repo
 from console.services.offline_upgrade import MAX_CHUNK_BYTES, MAX_JSON_BYTES, allowed_request, collect_runtime_usage
@@ -18,7 +20,7 @@ region_api = RegionInvokeApi()
 class OfflineUpgradeView(JWTAuthApiView):
     parser_classes = (JSONParser, )
 
-    def check_region(self, region_name):
+    def check_region(self, region_name: str) -> str:
         if not self.is_enterprise_admin or not self.user or not self.user.enterprise_id:
             raise PermissionDenied("platform administrator required")
         enterprise_id = self.user.enterprise_id
@@ -26,7 +28,7 @@ class OfflineUpgradeView(JWTAuthApiView):
             raise NotFound("region not found")
         return enterprise_id
 
-    def _forward(self, request, region_name, resource, method):
+    def _forward(self, request: Request, region_name: str, resource: str, method: str) -> Response:
         enterprise_id = self.check_region(region_name)
         path = "/" + resource
         if not allowed_request(method, path):
@@ -80,11 +82,11 @@ class OfflineUpgradeView(JWTAuthApiView):
         response = general_message(status, message, message, bean=payload.get("bean"), list=payload.get("list"))
         return Response(response, status=status)
 
-    def get(self, request, region_name, resource, **kwargs):
+    def get(self, request: Request, region_name: str, resource: str, **kwargs: Any) -> Response:
         return self._forward(request, region_name, resource, "GET")
 
-    def post(self, request, region_name, resource, **kwargs):
+    def post(self, request: Request, region_name: str, resource: str, **kwargs: Any) -> Response:
         return self._forward(request, region_name, resource, "POST")
 
-    def put(self, request, region_name, resource, **kwargs):
+    def put(self, request: Request, region_name: str, resource: str, **kwargs: Any) -> Response:
         return self._forward(request, region_name, resource, "PUT")
