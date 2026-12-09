@@ -4134,6 +4134,40 @@
       "status": "active"
     },
     {
+      "id": "console.cleanup.system-coordination-upgrade-preflight",
+      "title": "Fail closed on missing system identity only for enabled coordinator upgrades",
+      "title_zh": "Fail closed on missing system identity only for enabled coordinator upgrades",
+      "interface_type": "workflow",
+      "interface": "console.services.cleanup_system_coordination.preflight_system_coordination",
+      "code_paths": [
+        "console/services/cleanup_system_coordination.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/cleanup_system_coordination_test.py",
+          "selector": "SystemCoordinationKeyTests.test_upgrade_preflight_skips_identity_only_when_not_enabled"
+        },
+        {
+          "path": "console/tests/cleanup_system_coordination_test.py",
+          "selector": "SystemCoordinationKeyTests.test_upgrade_preflight_checks_scoped_projected_identity_without_returning_key"
+        },
+        {
+          "path": "console/tests/cleanup_system_coordination_test.py",
+          "selector": "SystemCoordinationKeyTests.test_upgrade_preflight_rejects_missing_and_invalid_identity_with_safe_steps"
+        },
+        {
+          "path": "console/tests/cleanup_system_coordination_test.py",
+          "selector": "SystemCoordinationKeyTests.test_upgrade_preflight_redacts_repository_failure"
+        },
+        {
+          "path": "console/tests/cleanup_system_coordination_test.py",
+          "selector": "SystemCoordinationKeyTests.test_upgrade_preflight_requires_explicit_trusted_enablement"
+        }
+      ],
+      "test_type": "regression",
+      "status": "active"
+    },
+    {
       "id": "console.cleanup.upload-chunk-retirement-bridge",
       "title": "Validate enterprise ownership and exact Core receipt for upload chunk retirement",
       "title_zh": "Validate enterprise ownership and exact Core receipt for upload chunk retirement",
@@ -14332,6 +14366,101 @@
         }
       ],
       "test_type": "regression",
+      "status": "active"
+    },
+    {
+      "id": "console.upgrade.enterprise-access",
+      "title": "Restrict platform upgrade and status to enterprise administrators and owned regions",
+      "title_zh": "Restrict platform upgrade and status to enterprise administrators and owned regions",
+      "interface_type": "view_endpoint",
+      "interface": "UpgradeAdminView.initial; UpgradeView.post/get",
+      "code_paths": [
+        "console/views/upgrade.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/upgrade_result_test.py",
+          "selector": "UpgradeEnterpriseAccessTests"
+        }
+      ],
+      "test_type": "regression",
+      "status": "active"
+    },
+    {
+      "id": "console.upgrade.internal-version-feed",
+      "title": "Allow explicit internal version feed when cloud marketplace is disabled",
+      "title_zh": "Allow explicit internal version feed when cloud marketplace is disabled",
+      "interface_type": "workflow",
+      "interface": "console.views.upgrade.fetch_json_data",
+      "code_paths": [
+        "console/views/upgrade.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/upgrade_result_test.py",
+          "selector": "UpgradeInternalFeedTests"
+        }
+      ],
+      "test_type": "regression",
+      "status": "active"
+    },
+    {
+      "id": "console.upgrade.region-protocol",
+      "title": "Preserve partial region upgrade receipts and forward explicit status targets",
+      "title_zh": "Preserve partial region upgrade receipts and forward explicit status targets",
+      "interface_type": "service_method",
+      "interface": "RegionInvokeApi.upgrade_region/list_upgrade_status",
+      "code_paths": [
+        "www/apiclient/regionapi.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/upgrade_result_test.py",
+          "selector": "UpgradeRegionProtocolTests"
+        }
+      ],
+      "test_type": "regression",
+      "status": "active"
+    },
+    {
+      "id": "console.upgrade.result-propagation",
+      "title": "Aggregate online upgrade failures across regions without claiming rollout completion",
+      "title_zh": "跨区域聚合在线升级失败且不误报滚动完成",
+      "interface_type": "view_endpoint",
+      "interface": "POST /console/update; GET /console/update/regions/<region_name>/status",
+      "code_paths": [
+        "console/views/upgrade.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/upgrade_result_test.py",
+          "selector": "UpgradeResultTests"
+        }
+      ],
+      "test_type": "regression",
+      "status": "active"
+    },
+    {
+      "id": "console.upgrade.transport-outcomes",
+      "title": "Preserve upgrade preflight and input errors through real HTTP decoding and enterprise dispatch",
+      "title_zh": "真实HTTP解码与企业权限链保留升级预检及输入错误",
+      "interface_type": "workflow",
+      "interface": "RegionInvokeApi.upgrade_region -> UpgradeView.post/get/dispatch",
+      "code_paths": [
+        "www/apiclient/regionapi.py",
+        "console/views/upgrade.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/upgrade_transport_test.py",
+          "selector": "UpgradeTransportOutcomeTests"
+        },
+        {
+          "path": "console/tests/upgrade_transport_test.py",
+          "selector": "UpgradeDispatchAccessTests"
+        }
+      ],
+      "test_type": "integration",
       "status": "active"
     },
     {

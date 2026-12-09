@@ -223,6 +223,7 @@
 | console.cleanup.coordination-upstream | 协调请求严格校验证书且不自动重放 | active | regression | www.apiclient.regionapi.RegionInvokeApi.cleanup_proxy_request | console/tests/cleanup_core_bridge_test.py::CleanupCoreForwardingTests.test_forwarder_uses_verified_tls_without_retries_or_caller_headers |
 | console.cleanup.coordination-view | 仅转发安装实例签名的协调请求 | active | regression | console.views.cleanup_core_bridge.CleanupCoreBridgeView.post | console/tests/cleanup_core_bridge_test.py::CleanupCoreForwardingTests.test_view_rejects_browser_credentials_and_forwards_only_signed_envelopes |
 | console.cleanup.system-coordination-key | Independent scoped system coordination identity | active | unit | resolve_system_coordination_key | console/tests/cleanup_system_coordination_test.py |
+| console.cleanup.system-coordination-upgrade-preflight | Fail closed on missing system identity only for enabled coordinator upgrades | active | regression | console.services.cleanup_system_coordination.preflight_system_coordination | console/tests/cleanup_system_coordination_test.py::SystemCoordinationKeyTests.test_upgrade_preflight_skips_identity_only_when_not_enabled<br>console/tests/cleanup_system_coordination_test.py::SystemCoordinationKeyTests.test_upgrade_preflight_checks_scoped_projected_identity_without_returning_key<br>console/tests/cleanup_system_coordination_test.py::SystemCoordinationKeyTests.test_upgrade_preflight_rejects_missing_and_invalid_identity_with_safe_steps<br>console/tests/cleanup_system_coordination_test.py::SystemCoordinationKeyTests.test_upgrade_preflight_redacts_repository_failure<br>console/tests/cleanup_system_coordination_test.py::SystemCoordinationKeyTests.test_upgrade_preflight_requires_explicit_trusted_enablement |
 | console.cleanup.upload-chunk-retirement-bridge | Validate enterprise ownership and exact Core receipt for upload chunk retirement | active | regression | retire_upload_chunks | console/tests/cleanup_retirement_test.py::RetirementGuardTests.test_upload_chunk_retirement_is_enterprise_scoped_and_checks_exact_core_receipt<br>console/tests/cleanup_retirement_test.py::RetirementGuardTests.test_region_client_uses_only_fixed_upload_delete_path |
 | console.cleanup.upload-current-source-references | Protect upload packages referenced by current regional component sources | active | regression | current_package_reference_events | console/tests/cleanup_upload_inventory_test.py::UploadInventoryTests.test_current_component_package_paths_add_positive_protection_only<br>console/tests/cleanup_upload_inventory_test.py::UploadInventoryTests.test_current_reference_query_is_region_scoped_and_bounded |
 | console.cleanup.upload-inventory-scope | Derive upload event inventory from enterprise and region ownership | active | regression | GET cleanup inventory kind=uploads | console/tests/cleanup_upload_inventory_test.py::UploadInventoryTests.test_console_derives_event_scope_from_enterprise_and_region |
@@ -749,6 +750,11 @@
 | console.tool-visibility.standard-user | 向普通用户隐藏企业管理工具 | active | regression | console.services.mcp_query_service.list_tools[standard_user] | console/tests/mcp_query_service_test.py::MCPQueryServiceToolVisibilityTests.test_list_tools_for_non_enterprise_admin_hides_region_and_enterprise_tools |
 | console.topology.batch-status-error-logging | 拓扑批量状态失败仅记录一次真实异常 | active | regression | console.services.topological_services.TopologicalService.get_group_topological_graph | console/tests/app_component_performance_test.py::TopologicalServicePerformanceTests.test_topology_logs_batch_status_failure_once_with_exception_context |
 | console.topology.polling-lifecycle | 拓扑单链轮询及源码一致的实际 iframe 产物 | active | regression | weavescope-topolog.web-api-utils.getNodesDelta | www/static/www/weavescope-topolog-src/app/scripts/utils/topology-polling.node.test.js<br>www/static/www/weavescope-topolog-src/scripts/polling-asset.node.test.cjs |
+| console.upgrade.enterprise-access | Restrict platform upgrade and status to enterprise administrators and owned regions | active | regression | UpgradeAdminView.initial; UpgradeView.post/get | console/tests/upgrade_result_test.py::UpgradeEnterpriseAccessTests |
+| console.upgrade.internal-version-feed | Allow explicit internal version feed when cloud marketplace is disabled | active | regression | console.views.upgrade.fetch_json_data | console/tests/upgrade_result_test.py::UpgradeInternalFeedTests |
+| console.upgrade.region-protocol | Preserve partial region upgrade receipts and forward explicit status targets | active | regression | RegionInvokeApi.upgrade_region/list_upgrade_status | console/tests/upgrade_result_test.py::UpgradeRegionProtocolTests |
+| console.upgrade.result-propagation | 跨区域聚合在线升级失败且不误报滚动完成 | active | regression | POST /console/update; GET /console/update/regions/<region_name>/status | console/tests/upgrade_result_test.py::UpgradeResultTests |
+| console.upgrade.transport-outcomes | 真实HTTP解码与企业权限链保留升级预检及输入错误 | active | integration | RegionInvokeApi.upgrade_region -> UpgradeView.post/get/dispatch | console/tests/upgrade_transport_test.py::UpgradeTransportOutcomeTests<br>console/tests/upgrade_transport_test.py::UpgradeDispatchAccessTests |
 | console.url.path-legal | 校验路径是否满足 URL 路径合法性规则 | active | regression | console.utils.urlutil.is_path_legal | console/tests/utils/urlutil_test.py::UrlUtilTests.test_is_path_legal |
 | console.url.query-build | 根据基础路径和参数构建 GET URL | active | regression | console.utils.urlutil.set_get_url | console/tests/utils/urlutil_test.py::UrlUtilTests.test_set_get_url |
 | console.url.query-empty | 即使没有查询参数也能构建 GET URL | active | regression | console.utils.urlutil.set_get_url | console/tests/utils/urlutil_test.py::UrlUtilTests.test_set_get_url_with_empty_params |
@@ -3048,6 +3054,16 @@
 - 业务入口: `resolve_system_coordination_key`
 - 代码路径: `console/services/cleanup_system_coordination.py`
 - 测试路径: `console/tests/cleanup_system_coordination_test.py`
+
+### Fail closed on missing system identity only for enabled coordinator upgrades
+
+- Capability ID: `console.cleanup.system-coordination-upgrade-preflight`
+- 状态: `active`
+- 测试类型: `regression`
+- 接口类型: `workflow`
+- 业务入口: `console.services.cleanup_system_coordination.preflight_system_coordination`
+- 代码路径: `console/services/cleanup_system_coordination.py`
+- 测试路径: `console/tests/cleanup_system_coordination_test.py::SystemCoordinationKeyTests.test_upgrade_preflight_skips_identity_only_when_not_enabled`, `console/tests/cleanup_system_coordination_test.py::SystemCoordinationKeyTests.test_upgrade_preflight_checks_scoped_projected_identity_without_returning_key`, `console/tests/cleanup_system_coordination_test.py::SystemCoordinationKeyTests.test_upgrade_preflight_rejects_missing_and_invalid_identity_with_safe_steps`, `console/tests/cleanup_system_coordination_test.py::SystemCoordinationKeyTests.test_upgrade_preflight_redacts_repository_failure`, `console/tests/cleanup_system_coordination_test.py::SystemCoordinationKeyTests.test_upgrade_preflight_requires_explicit_trusted_enablement`
 
 ### Validate enterprise ownership and exact Core receipt for upload chunk retirement
 
@@ -8308,6 +8324,56 @@
 - 业务入口: `weavescope-topolog.web-api-utils.getNodesDelta`
 - 代码路径: `www/static/www/weavescope-topolog-src/app/scripts/utils/topology-polling.js`, `www/static/www/weavescope-topolog-src/app/scripts/utils/web-api-utils.js`, `www/static/www/weavescope-topolog-src/scripts/build-polling-asset.cjs`, `www/static/www/weavescope-topolog/index.html`
 - 测试路径: `www/static/www/weavescope-topolog-src/app/scripts/utils/topology-polling.node.test.js`, `www/static/www/weavescope-topolog-src/scripts/polling-asset.node.test.cjs`
+
+### Restrict platform upgrade and status to enterprise administrators and owned regions
+
+- Capability ID: `console.upgrade.enterprise-access`
+- 状态: `active`
+- 测试类型: `regression`
+- 接口类型: `view_endpoint`
+- 业务入口: `UpgradeAdminView.initial; UpgradeView.post/get`
+- 代码路径: `console/views/upgrade.py`
+- 测试路径: `console/tests/upgrade_result_test.py::UpgradeEnterpriseAccessTests`
+
+### Allow explicit internal version feed when cloud marketplace is disabled
+
+- Capability ID: `console.upgrade.internal-version-feed`
+- 状态: `active`
+- 测试类型: `regression`
+- 接口类型: `workflow`
+- 业务入口: `console.views.upgrade.fetch_json_data`
+- 代码路径: `console/views/upgrade.py`
+- 测试路径: `console/tests/upgrade_result_test.py::UpgradeInternalFeedTests`
+
+### Preserve partial region upgrade receipts and forward explicit status targets
+
+- Capability ID: `console.upgrade.region-protocol`
+- 状态: `active`
+- 测试类型: `regression`
+- 接口类型: `service_method`
+- 业务入口: `RegionInvokeApi.upgrade_region/list_upgrade_status`
+- 代码路径: `www/apiclient/regionapi.py`
+- 测试路径: `console/tests/upgrade_result_test.py::UpgradeRegionProtocolTests`
+
+### 跨区域聚合在线升级失败且不误报滚动完成
+
+- Capability ID: `console.upgrade.result-propagation`
+- 状态: `active`
+- 测试类型: `regression`
+- 接口类型: `view_endpoint`
+- 业务入口: `POST /console/update; GET /console/update/regions/<region_name>/status`
+- 代码路径: `console/views/upgrade.py`
+- 测试路径: `console/tests/upgrade_result_test.py::UpgradeResultTests`
+
+### 真实HTTP解码与企业权限链保留升级预检及输入错误
+
+- Capability ID: `console.upgrade.transport-outcomes`
+- 状态: `active`
+- 测试类型: `integration`
+- 接口类型: `workflow`
+- 业务入口: `RegionInvokeApi.upgrade_region -> UpgradeView.post/get/dispatch`
+- 代码路径: `www/apiclient/regionapi.py`, `console/views/upgrade.py`
+- 测试路径: `console/tests/upgrade_transport_test.py::UpgradeTransportOutcomeTests`, `console/tests/upgrade_transport_test.py::UpgradeDispatchAccessTests`
 
 ### 校验路径是否满足 URL 路径合法性规则
 
