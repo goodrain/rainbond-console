@@ -555,6 +555,9 @@
 | console.oauth.token-update | 将刷新的 OAuth access/refresh token 持久化到绑定用户 | active | regression | console.utils.oauth.base.oauth.OAuth2Interface.update_access_token | console/tests/utils/oauth_base_test.py::OAuthBaseTests.test_update_access_token_updates_bound_user |
 | console.oauth.unsupported-type | 拒绝不支持的 OAuth 服务类型 | active | regression | console.utils.oauth.oauth_types.get_oauth_instance | console/tests/utils/oauth_types_test.py::OAuthTypeTests.test_get_oauth_instance_unsupported_type |
 | console.oauth.user-binding | 将 OAuth 服务和用户对象绑定到 helper 实例 | active | regression | console.utils.oauth.base.oauth.OAuth2Interface.set_oauth_user | console/tests/utils/oauth_base_test.py::OAuthBaseTests.test_set_oauth_user_and_service |
+| console.offline-upgrade.admin-proxy | Authorize enterprise offline upgrade operations | active | regression | console.views.offline_upgrade.OfflineUpgradeView | console/tests/offline_upgrade_test.py |
+| console.offline-upgrade.runtime-usage | Derive trusted runtime usage from enterprise region inventory | active | regression | console.services.offline_upgrade.collect_runtime_usage | console/tests/offline_upgrade_test.py |
+| console.offline-upgrade.streaming-upload | Stream bounded offline archive chunks to the selected region | active | regression | console.services.offline_upgrade.proxy_region_request | console/tests/offline_upgrade_test.py |
 | console.openapi.helm-chart-query-schema | Helm Chart GET 参数使用查询序列化器 | active | regression | openapi.views.apps.apps.HelmChart.get | console/tests/openapi_swagger_test.py::OpenAPISwaggerMetadataTests.test_helm_chart_get_declares_query_serializer_without_request_body |
 | console.openapi.image-component-authorized-app-context | 镜像组件创建使用已授权的路由应用上下文 | active | regression | openapi.views.apps.apps.ListAppServicesView.post | console/tests/openapi_image_app_context_test.py::OpenAPIImageAppContextTests |
 | console.openapi.region-service-inspection | Region services resolve enterprise team aliases | active | regression | openapi.views.apps.apps.GetServiceInfoView.get | console/tests/quality_gate_regression_test.py::RegionServiceInspectionTests |
@@ -6371,6 +6374,36 @@
 - 业务入口: `console.utils.oauth.base.oauth.OAuth2Interface.set_oauth_user`
 - 代码路径: `console/utils/oauth/base/oauth.py`
 - 测试路径: `console/tests/utils/oauth_base_test.py::OAuthBaseTests.test_set_oauth_user_and_service`
+
+### Authorize enterprise offline upgrade operations
+
+- Capability ID: `console.offline-upgrade.admin-proxy`
+- 状态: `active`
+- 测试类型: `regression`
+- 接口类型: `workflow`
+- 业务入口: `console.views.offline_upgrade.OfflineUpgradeView`
+- 代码路径: `console/views/offline_upgrade.py`, `console/services/offline_upgrade.py`, `www/apiclient/regionapi.py`
+- 测试路径: `console/tests/offline_upgrade_test.py`
+
+### Derive trusted runtime usage from enterprise region inventory
+
+- Capability ID: `console.offline-upgrade.runtime-usage`
+- 状态: `active`
+- 测试类型: `regression`
+- 接口类型: `workflow`
+- 业务入口: `console.services.offline_upgrade.collect_runtime_usage`
+- 代码路径: `console/services/offline_upgrade.py`, `console/views/offline_upgrade.py`
+- 测试路径: `console/tests/offline_upgrade_test.py`
+
+### Stream bounded offline archive chunks to the selected region
+
+- Capability ID: `console.offline-upgrade.streaming-upload`
+- 状态: `active`
+- 测试类型: `regression`
+- 接口类型: `workflow`
+- 业务入口: `console.services.offline_upgrade.proxy_region_request`
+- 代码路径: `console/services/offline_upgrade.py`, `console/views/offline_upgrade.py`
+- 测试路径: `console/tests/offline_upgrade_test.py`
 
 ### Helm Chart GET 参数使用查询序列化器
 

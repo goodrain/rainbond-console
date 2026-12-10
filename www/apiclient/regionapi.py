@@ -4138,6 +4138,13 @@ class RegionInvokeApi(RegionApiBaseHttpClient):
                 return True
         return False
 
+    def offline_upgrade_request(self, enterprise_id: str, region_name: str, method: str, path: str,
+                                body: Any = None, headers: Optional[Dict[str, str]] = None) -> Tuple[int, Dict[str, Any]]:
+        from console.services.offline_upgrade import proxy_region_request
+        endpoint, token = self.__get_region_access_info_by_enterprise_id(enterprise_id, region_name)
+        return proxy_region_request(self, self.get_region_info(region_name), endpoint, token, method, path,
+                                    body=body, headers=headers)
+
     def upgrade_region(self, region_name: str, data: dict) -> Optional[Dict[str, Any]]:
         url, token = self.__get_region_access_info(None, region_name)
         url = url + "/v2/cluster/rbd-upgrade"
