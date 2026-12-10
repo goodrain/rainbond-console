@@ -14423,6 +14423,26 @@
       "status": "active"
     },
     {
+      "id": "console.upgrade.region-target-planning",
+      "title": "Observe every region before planning optional UI omission and submitting online upgrades",
+      "title_zh": "Observe every region before planning optional UI omission and submitting online upgrades",
+      "interface_type": "workflow",
+      "interface": "GET /console/update?planning=true; POST /console/update; regional upgrade status",
+      "code_paths": [
+        "console/services/online_upgrade_plan.py",
+        "console/views/upgrade.py",
+        "www/apiclient/regionapi.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/online_upgrade_plan_test.py",
+          "selector": "OnlineUpgradePlanningTests"
+        }
+      ],
+      "test_type": "integration",
+      "status": "active"
+    },
+    {
       "id": "console.upgrade.result-propagation",
       "title": "Aggregate online upgrade failures across regions without claiming rollout completion",
       "title_zh": "跨区域聚合在线升级失败且不误报滚动完成",

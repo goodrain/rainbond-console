@@ -753,6 +753,7 @@
 | console.upgrade.enterprise-access | Restrict platform upgrade and status to enterprise administrators and owned regions | active | regression | UpgradeAdminView.initial; UpgradeView.post/get | console/tests/upgrade_result_test.py::UpgradeEnterpriseAccessTests |
 | console.upgrade.internal-version-feed | Allow explicit internal version feed when cloud marketplace is disabled | active | regression | console.views.upgrade.fetch_json_data | console/tests/upgrade_result_test.py::UpgradeInternalFeedTests |
 | console.upgrade.region-protocol | Preserve partial region upgrade receipts and forward explicit status targets | active | regression | RegionInvokeApi.upgrade_region/list_upgrade_status | console/tests/upgrade_result_test.py::UpgradeRegionProtocolTests |
+| console.upgrade.region-target-planning | Observe every region before planning optional UI omission and submitting online upgrades | active | integration | GET /console/update?planning=true; POST /console/update; regional upgrade status | console/tests/online_upgrade_plan_test.py::OnlineUpgradePlanningTests |
 | console.upgrade.result-propagation | 跨区域聚合在线升级失败且不误报滚动完成 | active | regression | POST /console/update; GET /console/update/regions/<region_name>/status | console/tests/upgrade_result_test.py::UpgradeResultTests |
 | console.upgrade.transport-outcomes | 真实HTTP解码与企业权限链保留升级预检及输入错误 | active | integration | RegionInvokeApi.upgrade_region -> UpgradeView.post/get/dispatch | console/tests/upgrade_transport_test.py::UpgradeTransportOutcomeTests<br>console/tests/upgrade_transport_test.py::UpgradeDispatchAccessTests |
 | console.url.path-legal | 校验路径是否满足 URL 路径合法性规则 | active | regression | console.utils.urlutil.is_path_legal | console/tests/utils/urlutil_test.py::UrlUtilTests.test_is_path_legal |
@@ -8354,6 +8355,16 @@
 - 业务入口: `RegionInvokeApi.upgrade_region/list_upgrade_status`
 - 代码路径: `www/apiclient/regionapi.py`
 - 测试路径: `console/tests/upgrade_result_test.py::UpgradeRegionProtocolTests`
+
+### Observe every region before planning optional UI omission and submitting online upgrades
+
+- Capability ID: `console.upgrade.region-target-planning`
+- 状态: `active`
+- 测试类型: `integration`
+- 接口类型: `workflow`
+- 业务入口: `GET /console/update?planning=true; POST /console/update; regional upgrade status`
+- 代码路径: `console/services/online_upgrade_plan.py`, `console/views/upgrade.py`, `www/apiclient/regionapi.py`
+- 测试路径: `console/tests/online_upgrade_plan_test.py::OnlineUpgradePlanningTests`
 
 ### 跨区域聚合在线升级失败且不误报滚动完成
 
