@@ -7,18 +7,10 @@ from urllib.parse import parse_qs, urlsplit
 
 from console.tests.upgrade_view_test import upgrade_view
 
-TARGETS = {"rbd-api": "registry.internal/rbd-api:v6.13"}
-ACCEPTED = {
-    "bean": {
-        "success": True,
-        "components": [{
-            "name": "rbd-api",
-            "target_image": TARGETS["rbd-api"],
-            "status": "Accepted"
-        }]
-    },
-    "list": []
-}
+from console.tests.upgrade_planning_fixtures import (accepted_upgrade_receipt, managed_planning_response, upgrade_targets)
+
+TARGETS = upgrade_targets()
+ACCEPTED = accepted_upgrade_receipt(TARGETS)
 
 
 # capability_id: console.upgrade.result-propagation
@@ -36,6 +28,7 @@ class UpgradeResultTests(TestCase):
     def post(self, responses, names=("region-a", "region-b")):
         regions = [SimpleNamespace(region_name=name) for name in names]
         with mock.patch.object(upgrade_view.region_repo, "get_regions_by_enterprise_id", return_value=regions), \
+                mock.patch.object(upgrade_view.region_api, "list_upgrade_status", return_value=managed_planning_response()), \
                 mock.patch.object(upgrade_view.region_api, "upgrade_region", side_effect=responses) as call:
             response = self.view.post(self.request)
         return response, call
@@ -111,7 +104,7 @@ class UpgradeResultTests(TestCase):
 
     def test_empty_regions_and_invalid_requests_fail_without_mutation(self):
         response, call = self.post([], names=())
-        self.assertEqual(response.status_code, 502)
+        self.assertEqual(response.status_code, 409)
         call.assert_not_called()
         for value in ({}, [], {"rbd-api": ""}, {"rbd-api": 123}, {"rbd-api-": "image:v1"}):
             self.request.data = value
@@ -121,10 +114,15 @@ class UpgradeResultTests(TestCase):
 
     def test_polling_passes_explicit_target_images(self):
         self.request.query_params = {"targets": json.dumps(TARGETS)}
-        status = [{"name": "rbd-api", "target_image": TARGETS["rbd-api"], "status": "Upgrading", "progress": 0}]
+        status = [{
+            "name": name,
+            "target_image": image,
+            "status": "Upgrading",
+            "progress": 0
+        } for name, image in TARGETS.items()]
         with mock.patch.object(upgrade_view.region_api, "list_upgrade_status", return_value={"list": status}) as call:
             response = self.view.get(self.request, "region-a")
-        call.assert_called_once_with("region-a", targets=TARGETS)
+        call.assert_called_once_with("region-a", targets=TARGETS, planning=True)
         self.assertEqual(response.data["data"]["list"], status)
 
     def test_old_core_or_missing_target_component_cannot_appear_complete(self):
@@ -226,6 +224,7 @@ class UpgradeEnterpriseAccessTests(TestCase):
         with mock.patch.object(upgrade_view.region_repo, "get_regions_by_enterprise_id", return_value=[
                 SimpleNamespace(region_name="region-a")]) as regions, \
                 mock.patch.object(upgrade_view.region_repo, "get_all_regions") as all_regions, \
+                mock.patch.object(upgrade_view.region_api, "list_upgrade_status", return_value=managed_planning_response()), \
                 mock.patch.object(upgrade_view.region_api, "upgrade_region", return_value=ACCEPTED):
             response = view.post(request)
         self.assertEqual(response.status_code, 200)

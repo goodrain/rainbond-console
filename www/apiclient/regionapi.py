@@ -4186,11 +4186,17 @@ class RegionInvokeApi(RegionApiBaseHttpClient):
             raise
         return body
 
-    def list_upgrade_status(self, region_name: str, targets: Optional[Dict[str, str]] = None) -> Optional[Dict[str, Any]]:
+    def list_upgrade_status(self, region_name: str, targets: Optional[Dict[str, str]] = None,
+                            planning: bool = False) -> Optional[Dict[str, Any]]:
         url, token = self.__get_region_access_info(None, region_name)
         url = url + "/v2/cluster/rbd-upgrade/status"
+        query = {}
         if targets is not None:
-            url += "?" + urlencode({"targets": json.dumps(targets)})
+            query["targets"] = json.dumps(targets)
+        if planning:
+            query["planning"] = "true"
+        if query:
+            url += "?" + urlencode(query)
         self._set_headers(token)
         res, body = self._get(url, self.default_headers, region=region_name)
         return body

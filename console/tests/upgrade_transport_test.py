@@ -3,23 +3,15 @@ import json
 from contextlib import ExitStack
 from types import SimpleNamespace
 from unittest import TestCase, mock
+from urllib.parse import parse_qs, urlsplit
 
 from console.tests.upgrade_view_test import upgrade_view
 from rest_framework.test import APIRequestFactory, force_authenticate
 
-TARGETS = {"rbd-api": "registry.internal:5000/rbd-api:v6.13"}
-ACCEPTED = {
-    "bean": {
-        "success": True,
-        "components": [{
-            "name": "rbd-api",
-            "target_image": TARGETS["rbd-api"],
-            "status": "Accepted",
-            "generation": 3
-        }]
-    },
-    "list": []
-}
+from console.tests.upgrade_planning_fixtures import (accepted_upgrade_receipt, managed_planning_response, upgrade_targets)
+
+TARGETS = upgrade_targets("registry.internal:5000")
+ACCEPTED = accepted_upgrade_receipt(TARGETS)
 PREFLIGHT_FAILURE = {
     "bean": {
         "success":
@@ -59,8 +51,19 @@ class UpgradeTransportOutcomeTests(TestCase):
         if targets is not None:
             self.request.data = targets
         regions = [SimpleNamespace(region_name="region-" + str(index)) for index in range(len(raw_responses))]
+        submissions = iter(raw_responses)
+
+        def request(url, method, **kwargs):
+            if method == "GET":
+                query = parse_qs(urlsplit(url).query)
+                self.assertEqual(query["planning"], ["true"])
+                self.assertEqual(json.loads(query["targets"][0]), self.request.data)
+                return raw_response(200, managed_planning_response())
+            self.assertEqual(method, "POST")
+            return next(submissions)
+
         with mock.patch.object(upgrade_view.region_repo, "get_regions_by_enterprise_id", return_value=regions), \
-                mock.patch.object(upgrade_view.region_api, "_request", side_effect=raw_responses) as transport:
+                mock.patch.object(upgrade_view.region_api, "_request", side_effect=request) as transport:
             response = self.view.post(self.request)
         return response, transport
 
@@ -69,7 +72,7 @@ class UpgradeTransportOutcomeTests(TestCase):
         data = response.data["data"]
         self.assertEqual(response.status_code, 502)
         self.assertFalse(data["success"])
-        self.assertEqual(transport.call_count, 2)
+        self.assertEqual(transport.call_count, 4)
         self.assertEqual(data["regions"][0]["components"], PREFLIGHT_FAILURE["bean"]["components"])
         self.assertIn("identity projection missing", data["regions"][0]["error"])
         self.assertEqual(data["regions"][0]["preflight_code"], "registry_identity_missing")
@@ -99,17 +102,17 @@ class UpgradeTransportOutcomeTests(TestCase):
 
     def test_all_upstream_400_rejections_are_classified_as_invalid_input(self):
         response, transport = self.post([raw_response(400, {"msg": "invalid upgrade targets"})] * 2,
-                                        targets={"rbd-api": "UPPERCASE/repo:v1"})
+                                        targets=dict(TARGETS, **{"rbd-api": "UPPERCASE/repo:v1"}))
         self.assertEqual(response.status_code, 400)
         self.assertEqual(response.data["code"], 400)
         self.assertFalse(response.data["data"]["success"])
-        self.assertEqual(transport.call_count, 2)
+        self.assertEqual(transport.call_count, 4)
         self.assertTrue(all(item["http_status"] == 400 for item in response.data["data"]["regions"]))
 
     def test_upstream_400_with_an_accepted_region_remains_partial_failure(self):
         response, transport = self.post([raw_response(200, ACCEPTED), raw_response(400, {"msg": "invalid upgrade targets"})])
         self.assertEqual(response.status_code, 502)
-        self.assertEqual(transport.call_count, 2)
+        self.assertEqual(transport.call_count, 4)
         self.assertTrue(response.data["data"]["regions"][0]["success"])
         self.assertEqual(response.data["data"]["regions"][1]["http_status"], 400)
 
@@ -158,7 +161,7 @@ class UpgradeTransportOutcomeTests(TestCase):
         for image in ("https://example.invalid/image:v1", "not a valid image", "registry/image\tv1", "repo:v1?query",
                       "repo:v1#fragment"):
             with self.subTest(image=image):
-                response, transport = self.post([raw_response(200, ACCEPTED)], targets={"rbd-api": image})
+                response, transport = self.post([raw_response(200, ACCEPTED)], targets=dict(TARGETS, **{"rbd-api": image}))
                 self.assertEqual(response.status_code, 400)
                 transport.assert_not_called()
 
@@ -166,20 +169,11 @@ class UpgradeTransportOutcomeTests(TestCase):
         for image in ("registry.internal:5000/team/rbd-api:v6.13", "registry.internal:5000/team/rbd-api@sha256:" + "a" * 64,
                       "registry.internal:5000/team/rbd-api:v6.13@sha256:" + "b" * 64):
             with self.subTest(image=image):
-                body = {
-                    "bean": {
-                        "success": True,
-                        "components": [{
-                            "name": "rbd-api",
-                            "target_image": image,
-                            "status": "Accepted"
-                        }]
-                    },
-                    "list": []
-                }
-                response, transport = self.post([raw_response(200, body)], targets={"rbd-api": image})
+                targets = dict(TARGETS, **{"rbd-api": image})
+                body = accepted_upgrade_receipt(targets)
+                response, transport = self.post([raw_response(200, body)], targets=targets)
                 self.assertEqual(response.status_code, 200)
-                transport.assert_called_once()
+                self.assertEqual(transport.call_count, 2)
 
 
 class UpgradeDispatchAccessTests(TestCase):
@@ -211,7 +205,16 @@ class UpgradeDispatchAccessTests(TestCase):
                               return_value=("https://region.internal", "")))
         self.context.enter_context(mock.patch.object(upgrade_view.region_api, "_set_headers"))
         self.transport = self.context.enter_context(
-            mock.patch.object(upgrade_view.region_api, "_request", return_value=raw_response(200, ACCEPTED)))
+            mock.patch.object(upgrade_view.region_api, "_request", side_effect=self.raw_region_request))
+
+    def raw_region_request(self, url, method, **kwargs):
+        if method == "GET":
+            query = parse_qs(urlsplit(url).query)
+            self.assertEqual(query["planning"], ["true"])
+            self.assertEqual(json.loads(query["targets"][0]), TARGETS)
+            return raw_response(200, managed_planning_response())
+        self.assertEqual(method, "POST")
+        return raw_response(200, ACCEPTED)
 
     def test_member_is_denied_by_real_drf_dispatch_without_mutation(self):
         self.is_admin.return_value = False
@@ -230,8 +233,9 @@ class UpgradeDispatchAccessTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.is_admin.assert_called_once_with("enterprise-a", 7)
         self.regions.assert_called_once_with("enterprise-a")
-        self.transport.assert_called_once()
-        self.assertEqual(self.transport.call_args.kwargs["region"], "region-a")
+        self.assertEqual(self.transport.call_count, 2)
+        self.assertEqual([call.args[1] for call in self.transport.call_args_list], ["GET", "POST"])
+        self.assertTrue(all(call.kwargs["region"] == "region-a" for call in self.transport.call_args_list))
         self.assertEqual([item["region_name"] for item in response.data["data"]["regions"]], ["region-a"])
 
     def test_admin_cannot_read_other_enterprise_status_through_dispatch(self):
