@@ -18,19 +18,26 @@ class CNBStaticRuntimeTests(TestCase):
                             "available_versions": ["24.13.0"], "allowed_versions": allowed,
                             "default_version": default, "supported_architectures": ["amd64"],
                             "target_architecture": "amd64"}}}
-                        self.assertEqual(reconcile_cnb_runtime_envs("static", envs, summary), envs)
+                        if state == "verified":
+                            self.assertEqual(reconcile_cnb_runtime_envs("static", envs, summary), envs)
+                        else:
+                            with self.assertRaisesRegex(ValueError, "构建环境"):
+                                reconcile_cnb_runtime_envs("static", envs, summary)
+                        self.assertEqual(reconcile_cnb_runtime_envs("static", envs, summary, validate=False), envs)
 
-    def test_static_without_policy_or_with_legacy_provenance_preserves_configuration(self):
+    def test_static_without_policy_preserves_configuration_for_display_and_rejects_submission(self):
         envs = {"CNB_OUTPUT_DIR": "public"}
         current = {"CNB_NODE_VERSION": "24.13.0", "CNB_RUNTIME_VERSION_SOURCE": "default"}
         for language in ("static", " Static ", "dockerfile,static"):
             with self.subTest(language=language):
-                self.assertEqual(reconcile_cnb_runtime_envs(language, envs, {}, current_envs=current), envs)
+                self.assertEqual(reconcile_cnb_runtime_envs(language, envs, {}, current_envs=current, validate=False), envs)
+                with self.assertRaisesRegex(ValueError, "构建环境"):
+                    reconcile_cnb_runtime_envs(language, envs, {}, current_envs=current)
 
     def test_static_still_rejects_a_known_unsupported_architecture(self):
         envs = {"CNB_OUTPUT_DIR": "."}
         summary = {"nodejs": {"nodejs": {
-            "supported_architectures": ["amd64"], "target_architecture": "arm64"}}}
+            "runtime_state": "verified", "supported_architectures": ["amd64"], "target_architecture": "arm64"}}}
         with self.assertRaisesRegex(ValueError, "不支持目标架构"):
             reconcile_cnb_runtime_envs("static", envs, summary)
         self.assertEqual(reconcile_cnb_runtime_envs("static", envs, summary, validate=False), envs)
@@ -92,11 +99,12 @@ class CNBDefaultConsistencyTests(TestCase):
         for state in ("unknown", "updating"):
             envs = {"CNB_NODE_VERSION": "24.13.0", "BUILD_NODE_VERSION_SOURCE": "default"}
             summary = self.policy("Node.js", "24.13.0", "24.23.0", state=state, available=["24.23.0"])
-            with self.assertRaisesRegex(ValueError, "尚未确认|更新"):
+            with self.assertRaisesRegex(ValueError, "构建环境"):
                 reconcile_cnb_runtime_envs("Node.js", envs, summary)
             self.assertEqual(reconcile_cnb_runtime_envs("Node.js", envs, summary, validate=False)["CNB_NODE_VERSION"], "24.13.0")
             explicit = {"CNB_NODE_VERSION": "24.23.0"}
-            self.assertEqual(reconcile_cnb_runtime_envs("Node.js", explicit, summary)["CNB_NODE_VERSION"], "24.23.0")
+            with self.assertRaisesRegex(ValueError, "构建环境"):
+                reconcile_cnb_runtime_envs("Node.js", explicit, summary)
 
     def test_old_browser_cannot_silently_convert_auto_into_user_pin(self):
         current = {"CNB_NODE_VERSION": "24.13.0", "CNB_RUNTIME_VERSION_SOURCE": "default"}

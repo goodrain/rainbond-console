@@ -33,8 +33,10 @@ def _normalize_long_version_response(data: Any) -> Any:
 
 
 class RegionLongVersion(object):
-    def show_long_version(self, eid: str, region_id: str, language: str, build_strategy: str = "") -> Any:
-        data = region_api.get_lang_version(eid, region_id, language, "", build_strategy)
+    def show_long_version(self, eid: str, region_id: str, language: str, build_strategy: str = "",
+                          architecture: str = "") -> Any:
+        options = {"architecture": architecture} if architecture else {}
+        data = region_api.get_lang_version(eid, region_id, language, "", build_strategy, **options)
         return _normalize_long_version_response(data)
 
     def create_long_version(

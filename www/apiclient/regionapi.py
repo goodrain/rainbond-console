@@ -4202,7 +4202,7 @@ class RegionInvokeApi(RegionApiBaseHttpClient):
         return body
 
     def get_lang_version(self, enterprise_id: str, region: str, lang: str, show: Any,
-                         build_strategy: str = "") -> Optional[Dict[str, Any]]:
+                         build_strategy: str = "", architecture: str = "") -> Optional[Dict[str, Any]]:
         """
         获取语言版本信息。
 
@@ -4221,6 +4221,8 @@ class RegionInvokeApi(RegionApiBaseHttpClient):
         url += "/v2/cluster/langVersion?language={0}&show={1}".format(lang, show)
         if build_strategy:
             url += "&build_strategy={0}".format(build_strategy)
+        if architecture:
+            url += "&" + urlencode({"architecture": architecture})
         res, body = self._get(url, self.default_headers, region=region_info.region_name)
         return body
 

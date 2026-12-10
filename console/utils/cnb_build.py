@@ -75,9 +75,6 @@ CNB_POLICY_DEFINITIONS = (
     },
 )
 
-DEFAULT_CNB_BUILDER_IMAGE = "registry.cn-hangzhou.aliyuncs.com/goodrain/ubuntu-noble-builder:0.0.72"
-DEFAULT_PHP_CNB_BUILDER_IMAGE = "docker.io/paketobuildpacks/builder-jammy-full:latest"
-
 JAVA_CNB_LEGACY_TO_BP_ALIASES = (
     ("BUILD_RUNTIMES", "BP_JVM_VERSION"),
     ("RUNTIMES", "BP_JVM_VERSION"),
@@ -576,12 +573,15 @@ def build_cnb_version_policy(language, records, fallback_versions, target_archit
         if not normalized_version:
             continue
 
-        _append_unique(available_versions, normalized_version)
         if "supported_architectures" in record:
             declared = record["supported_architectures"]
             architectures = {_normalize_cnb_architecture(value) for value in declared} if isinstance(declared, list) else set()
-            architecture_sets.append(architectures.intersection({"amd64", "arm64"}))
+            architectures = architectures.intersection({"amd64", "arm64"})
+            architecture_sets.append(architectures)
+            if target_architecture and _normalize_cnb_architecture(target_architecture) not in architectures:
+                continue
 
+        _append_unique(available_versions, normalized_version)
         if _is_truthy(record.get("show", record.get("is_show", True))):
             _append_unique(visible_versions, normalized_version)
         if _is_truthy(record.get("is_allowed", True)):
@@ -607,12 +607,16 @@ def build_cnb_version_policy(language, records, fallback_versions, target_archit
             runtime_policy["runtime_identity"] = next(iter(identities))
         elif runtime_policy["runtime_state"] == "verified":
             runtime_policy["runtime_state"] = "updating"
+        images = [item.get("images") for item in evidence if isinstance(item, dict)]
+        if (runtime_policy["runtime_state"] == "verified" and images and isinstance(images[0], dict)
+                and all(image == images[0] for image in images)):
+            runtime_policy["images"] = dict(images[0])
     if availability_known:
         runtime_policy["available_versions"] = _sort_cnb_policy_versions(available_versions)
     if architecture_sets:
-        # A language-level capability must not overclaim a version's support.
-        # Omit metadata entirely for older Region responses; absence is unknown.
-        runtime_policy["supported_architectures"] = sorted(set.intersection(*architecture_sets))
+        # Language support is the union of real version capabilities. Choices
+        # above are filtered independently for the component's target.
+        runtime_policy["supported_architectures"] = sorted(set.union(*architecture_sets))
         if target_architecture:
             runtime_policy["target_architecture"] = _normalize_cnb_architecture(target_architecture)
     return {definition["policy_key"]: {definition["runtime_key"]: runtime_policy}}
@@ -660,16 +664,16 @@ CNB_RUNTIME_ENV_KEYS = {
 
 
 def reconcile_cnb_runtime_envs(language, envs, summary, current_envs=None, validate=True):
-    """Keep valid saved versions; re-evaluate missing values against fresh policy.
-
-    Absence of new metadata is unknown, and remains compatible for explicit old
-    requests. A legacy form without an intent marker cannot silently pin an auto value.
-    """
+    """Validate saved versions against the API's prepared environment inventory."""
     result = dict(envs or {})
     definition = get_cnb_policy_definition(language)
     if not definition:
         return result
     runtime = (summary or {}).get(definition["policy_key"], {}).get(definition["runtime_key"], {})
+    if runtime.get("runtime_state") != "verified":
+        if validate:
+            raise ValueError("构建环境尚未就绪，请稍后重试或联系管理员检查镜像准备状态")
+        return result
     target = runtime.get("target_architecture")
     arch_ok = (not target or "supported_architectures" not in runtime
                or target in runtime["supported_architectures"])
@@ -703,10 +707,6 @@ def reconcile_cnb_runtime_envs(language, envs, summary, current_envs=None, valid
             result["CNB_RUNTIME_VERSION_SOURCE"] = "default"
         return result
     if source == "default":
-        if runtime.get("runtime_state") != "verified":
-            if validate:
-                raise ValueError("构建环境身份尚未确认或正在更新，请刷新配置后重试")
-            return result
         candidate = runtime.get("default_version", "")
         if not candidate or candidate not in allowed or candidate not in available or candidate not in runtime.get(
                 "visible_versions", []) or not arch_ok:
@@ -719,8 +719,8 @@ def reconcile_cnb_runtime_envs(language, envs, summary, current_envs=None, valid
         result["CNB_RUNTIME_VERSION_SOURCE"] = "default"
         if definition["policy_key"] == "nodejs":
             result["BUILD_NODE_VERSION_SOURCE"] = "default"
-    elif validate and normalized in available and normalized not in allowed:
-        raise ValueError("所选版本已被管理员禁止，请刷新构建配置")
+    elif validate:
+        raise ValueError("当前构建环境不支持所选版本，请刷新构建配置")
     return result
 
 
@@ -787,16 +787,7 @@ def compose_source_code_info(service, envs, build_strategy, cnb_policy_snapshot,
     return code_info
 
 
-def get_cnb_builder_image(language):
-    definition = get_cnb_policy_definition(language)
-    if not definition:
-        return ""
-    if definition["policy_key"] == "php":
-        return DEFAULT_PHP_CNB_BUILDER_IMAGE
-    return DEFAULT_CNB_BUILDER_IMAGE
-
-
-def summarize_build_env(language, build_strategy, build_env_dict):
+def summarize_build_env(language, build_strategy, build_env_dict, cnb_version_policy=None):
     build_strategy = (build_strategy or "").strip().lower()
     build_env_dict = dict(build_env_dict or {})
     summary = {
@@ -811,7 +802,9 @@ def summarize_build_env(language, build_strategy, build_env_dict):
     if not definition:
         return summary
 
-    summary["builder_image"] = get_cnb_builder_image(language)
+    runtime = (cnb_version_policy or {}).get(definition["policy_key"], {}).get(definition["runtime_key"], {})
+    if runtime.get("runtime_state") == "verified":
+        summary["builder_image"] = (runtime.get("images") or {}).get("builder", "")
     summary["start_command_source"] = _first_non_empty(build_env_dict, "start_command_source", "START_COMMAND_SOURCE")
     if not summary["start_command_source"]:
         summary["start_command_source"] = "procfile" if build_env_dict.get("BUILD_PROCFILE") else "buildpack-default"
