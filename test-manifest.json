@@ -3171,6 +3171,10 @@
         {
           "path": "console/tests/mcp_query_service_test.py",
           "selector": "MCPQueryServiceApplicationToolTests.test_create_app_calls_group_service"
+        },
+        {
+          "path": "console/tests/mcp_create_app_enterprise_test.py",
+          "selector": "MCPCreateAppEnterpriseTests"
         }
       ],
       "test_type": "regression",
