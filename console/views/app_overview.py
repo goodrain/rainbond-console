@@ -35,7 +35,8 @@ from console.services.kubeblocks_service import kubeblocks_service
 from console.services.virtual_machine import vms
 from console.utils.cnb_build import summarize_build_env
 from console.utils.oauth.oauth_types import get_oauth_instance
-from console.utils.realtime_proxy import build_console_realtime_proxy_url
+from console.utils.realtime_proxy import build_console_file_proxy_url
+from console.views.file_operate import ComponentFileAccessView
 from console.views.app_config.base import AppBaseView
 from console.views.base import RegionTenantHeaderView
 from django.db import transaction
@@ -764,8 +765,7 @@ class BuildSourceinfo(AppBaseView):
             if package_names:
                 bean["package_name"] = package_names[0]
         res, body = region_api.get_cluster_nodes_arch(self.region_name)
-        # NOTE: regionapi body typed Optional; legacy code assumes dict (backlog).
-        bean["arch"] = list(set(body.get("list")))  # type: ignore[union-attr, arg-type]
+        bean["arch"] = list(set((body or {}).get("list") or []))
         result = general_message(200, "success", "查询成功", bean=bean)
         return Response(result, status=result["code"])
 
@@ -969,22 +969,24 @@ class JobStrategy(AppBaseView):
 
 
 # 存储文件管理
-class ManageFile(AppBaseView):
+class ManageFile(ComponentFileAccessView):
     def get(self, request: Request, *args: Any, **kwargs: Any) -> Response:
         host_path = request.GET.get("host_path", "")
         pod_name = request.GET.get("pod_name", "")
         container_name = request.GET.get("container_name", "")
         region_name = request.GET.get("region_name", "")
+        namespace = self.tenant.namespace
         try:
-            res = group_service.get_file_and_dir(region_name, self.tenant_name, self.service.service_alias, host_path, pod_name,
-                                                 container_name, self.tenant.namespace)
+            res = [] if request.GET.get("metadata_only") == "true" else group_service.get_file_and_dir(
+                region_name, self.tenant_name, self.service.service_alias, host_path, pod_name, container_name, namespace)
         except Exception as e:
             logger.exception(e)
             raise e
         bean = {
             "host_path": host_path,
-            "ws_url": build_console_realtime_proxy_url(request, region_name, scheme_type="ws"),
-            "namespace": self.tenant.namespace,
+            "ws_url": build_console_file_proxy_url(
+                request, self.service.service_region, self.tenant_name, self.service.service_alias),
+            "namespace": namespace,
             "container_name": container_name or self.service.k8s_component_name
         }
         result = general_message(200, "success", "获取成功", list=res, bean=bean)

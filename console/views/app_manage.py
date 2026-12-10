@@ -762,7 +762,7 @@ class DeleteAppView(AppBaseView):
               type: string
               paramType: path
             - name: is_force
-              description: true直接删除，false进入回收站
+              description: 兼容旧调用参数，删除始终使用正常组件删除流程
               required: true
               type: boolean
               paramType: form

@@ -1066,6 +1066,7 @@ class OAuthServices(BaseModel):
     is_auto_login = models.BooleanField(null=True, default=False, help_text="is_auto_login")
     is_git = models.BooleanField(default=True, help_text="是否为git仓库")
     auto_create_user = models.BooleanField(default=False, help_text="首次登录自动创建账号")
+    provider_config = models.JSONField(default=dict, blank=True, help_text="身份源配置")
     user_id = models.IntegerField(help_text="用户ID", default=0)
     system = models.BooleanField(default=False, help_text="是否后台创建")
 
@@ -1094,9 +1095,9 @@ class UserOAuthServices(BaseModel):
     class Meta:
         db_table = "user_oauth_service"
 
-    oauth_user_id = models.CharField(max_length=64, null=True, help_text="oauth_user_id")
+    oauth_user_id = models.CharField(max_length=255, null=True, help_text="oauth_user_id")
     oauth_user_name = models.CharField(max_length=64, null=True, help_text="oauth_user_name")
-    oauth_user_email = models.CharField(max_length=64, null=True, help_text="oauth_user_email")
+    oauth_user_email = models.CharField(max_length=128, null=True, help_text="oauth_user_email")
     service_id = models.IntegerField(null=True, help_text="service_id")
     is_auto_login = models.BooleanField(null=True, default=False, help_text="is_auto_login")
     is_authenticated = models.BooleanField(null=True, default=False, help_text="is_authenticated")
@@ -1105,6 +1106,27 @@ class UserOAuthServices(BaseModel):
     refresh_token = models.TextField(null=True, help_text="refresh_token")
     user_id = models.IntegerField(null=True, default=None, help_text="user_id")
     code = models.CharField(max_length=256, null=True, help_text="user_id")
+
+
+class OAuthIdentityFlow(BaseModel):
+    """Short-lived, browser-bound identity requests; provider tokens are never stored."""
+    class Meta:
+        db_table = "oauth_identity_flow"
+
+    state_hash = models.CharField(max_length=64, unique=True)
+    browser_hash = models.CharField(max_length=64)
+    service_id = models.IntegerField(db_index=True)
+    config_hash = models.CharField(max_length=64)
+    purpose = models.CharField(max_length=8, choices=(("login", "login"), ("bind", "bind")))
+    user_id = models.IntegerField(null=True, default=None)
+    verifier = models.CharField(max_length=128, default="")
+    nonce = models.CharField(max_length=128, default="")
+    status = models.CharField(max_length=16, default="pending", choices=(
+        ("pending", "pending"), ("processing", "processing"), ("ready", "ready"), ("consumed", "consumed")))
+    profile = models.JSONField(default=dict)
+    error_code = models.CharField(max_length=48, default="")
+    expires_at = models.DateTimeField(db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True)
 
 
 class UserFavorite(BaseModel):

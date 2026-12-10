@@ -19,8 +19,8 @@ ENV PATH="/app/ui/py_venv/bin:$PATH"
 # Code and UI changes must not invalidate the installed Python dependencies.
 COPY requirements.txt ./
 RUN python -m venv --copies /app/ui/py_venv && \
-    python -m pip install --no-cache-dir --upgrade pip 'setuptools<70' && \
-    pip install --no-cache-dir -r requirements.txt $PYTHONPROXY
+    python -m pip install --no-cache-dir --upgrade pip 'setuptools==84.2.1' 'wheel==0.48.0' && \
+    pip install --no-cache-dir --only-binary=pillow -r requirements.txt $PYTHONPROXY
 
 COPY scripts/install_openapi_client.sh scripts/install_openapi_client.sh
 RUN bash scripts/install_openapi_client.sh --no-cache-dir $PYTHONPROXY
@@ -29,10 +29,14 @@ RUN find /app/ui/py_venv/lib/python3.11/site-packages -depth -type d \( -name __
 
 # Helm also stays stable when only the application version changes.
 ARG TARGETARCH
-RUN wget https://get.helm.sh/helm-v3.16.2-linux-$TARGETARCH.tar.gz -O /tmp/helm.tar.gz && \
-    tar -zxvf /tmp/helm.tar.gz -C /tmp && \
+ARG HELM_VERSION=v3.22.2
+RUN wget -q https://get.helm.sh/helm-${HELM_VERSION}-linux-$TARGETARCH.tar.gz -O /tmp/helm.tar.gz && \
+    wget -q https://get.helm.sh/helm-${HELM_VERSION}-linux-$TARGETARCH.tar.gz.sha256sum -O /tmp/helm.sha256 && \
+    echo "$(cut -d ' ' -f 1 /tmp/helm.sha256)  /tmp/helm.tar.gz" | sha256sum -c - && \
+    tar -zxf /tmp/helm.tar.gz -C /tmp && \
     mv /tmp/linux-$TARGETARCH/helm /tmp && \
-    chmod +x /tmp/helm
+    chmod +x /tmp/helm && \
+    rm -rf /tmp/helm.tar.gz /tmp/helm.sha256 /tmp/linux-$TARGETARCH
 
 FROM dependencies AS build-console
 COPY . /app/ui
@@ -61,10 +65,13 @@ RUN git clone --depth=1 -b main https://github.com/goodrain/rainbond-chart /app/
 # build console image
 FROM ${PYTHON_SLIM_BASE}
 
+# Refresh the global Python build tools as well as the application venv.
+RUN python -m pip install --no-cache-dir --upgrade 'setuptools==84.2.1' 'wheel==0.48.0'
+
 # OS packages are independent of source code and release metadata.
 RUN ln -sf /usr/share/zoneinfo/Asia/Shanghai /etc/localtime && \
 	echo 'Asia/Shanghai' >/etc/timezone && \
-	apt-get update && apt-get --no-install-recommends install -y \
+	apt-get update && apt-get upgrade -y && apt-get --no-install-recommends install -y \
 	curl mariadb-client sqlite3 libmariadb3 \
 	libjpeg62-turbo libfreetype6 libpng16-16 zlib1g liblcms2-2 libwebp7 libtiff6 libopenjp2-7 libxcb1 && \
   mkdir -p /app/logs /app/data && \

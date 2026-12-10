@@ -54,7 +54,8 @@ class VMDeliveryPreparationTest(unittest.TestCase):
             'capture_id': item.result['capture_id'],
             'image_name': 'registry.test/vm:captured',
             'event_id': 'captured-event',
-            'boot_mode': 'uefi'
+            'boot_mode': 'uefi',
+            'disk_bus': 'virtio'
         }
 
     def test_export_build_and_cleanup_are_distinct_persistent_steps(self):
@@ -185,6 +186,22 @@ class VMDeliveryPreparationTest(unittest.TestCase):
                 return task
         self.fail('capture did not settle')
 
+    def test_missing_controller_cleans_capture_instead_of_publishing_or_hanging(self):
+        original = self.capture
+
+        def without_bus(task, item, action):
+            result = original(task, item, action)
+            result.pop('disk_bus', None)
+            return result
+
+        self.fixture.gateway.vm_capture = without_bus
+        task = self.preparation.submit(f.USER, f.SCOPE, f.PAYLOAD, 'missing-bus')
+        self.complete(task)
+        self.assertEqual(task.status, 'failed')
+        self.assertEqual(f.models.DeliveryTemplateVersion.objects.count(), 0)
+        self.assertTrue(task.items.get().result.get('released'))
+        self.assertIn('系统盘控制器', task.items.get().error)
+
     def test_vm_cannot_be_created_by_retaining_the_base_image(self):
         with self.assertRaises(f.DeliveryError):
             self.service.create(f.USER, f.SCOPE, f.PAYLOAD, 'unsafe-direct')
@@ -201,6 +218,8 @@ class VMDeliveryPreparationTest(unittest.TestCase):
         self.assertEqual(app['share_image'], 'registry.test/vm:captured')
         self.assertEqual(app['vm']['disk_layout'][0]['format'], 'raw.gz')
         self.assertEqual(app['vm']['disk_layout'][0]['source_type'], 'http-artifact')
+        self.assertEqual(app['vm']['disk_layout'][0]['bus'], 'virtio')
+        self.assertTrue(app['vm']['disk_layout'][0]['captured_system_disk'])
         self.assertEqual(app['vm']['boot_mode'], 'uefi')
         self.assertFalse(any(a['name'] in ('vm_disk_imports', 'vm_disk_layout') for a in app['component_k8s_attributes']))
         self.assertEqual(self.source['apps'][0]['delivered_path'], f.SOURCE['apps'][0]['delivered_path'])

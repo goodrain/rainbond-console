@@ -428,6 +428,7 @@ class SourceComponentService(object):
             has_npmrc=has_npmrc,
             has_yarnrc=has_yarnrc,
             cnb_start_script=cnb_start_script,
+            build_env_dict={"CNB_RUNTIME_VERSION_SOURCE": runtime_info.get("version_source") or "default"},
         )
         if code != 200:
             raise ServiceHandleException(msg="save build config failed", msg_show=msg, status_code=500)

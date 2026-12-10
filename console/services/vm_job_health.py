@@ -7,7 +7,8 @@ import time
 
 
 def runtime_path():
-    return Path(os.environ.get('VM_JOB_RUNTIME_DIR', '/app/data/vm-jobs'))
+    # This heartbeat belongs to the local process instance, not persistent data.
+    return Path(os.environ.get('VM_JOB_RUNTIME_DIR', '/tmp/rainbond-vm-jobs'))
 
 
 def publish(state, now=None):

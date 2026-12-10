@@ -147,11 +147,16 @@ def run_worker(interval=2):
         while not stopped[0]:
             close_old_connections()
             try:
-                runner.run_once()
-                vm_job_health.publish('ready')
-            except Exception:
-                vm_job_health.publish('database_unavailable')
-                logger.warning('vm_job_scan_unavailable')
+                state = 'ready'
+                try:
+                    runner.run_once()
+                except Exception:
+                    state = 'database_unavailable'
+                    logger.warning('vm_job_scan_unavailable')
+                try:
+                    vm_job_health.publish(state)
+                except (OSError, ValueError):
+                    logger.warning('vm_job_heartbeat_unavailable', exc_info=True)
             finally:
                 close_old_connections()
             deadline = time.monotonic() + interval

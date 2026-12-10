@@ -6,6 +6,8 @@ import sys
 import time
 import uuid
 
+from console.services.vm_job_activation import VMJobActivation
+
 
 def _adopt_orphaned_descendants():
     # Non-PID1 Linux supervisors must adopt grandchildren before their leaders
@@ -24,7 +26,7 @@ def _adopt_orphaned_descendants():
     return lambda: libc.prctl(36, 0, 0, 0, 0)
 
 
-def supervise(web_command, worker_command, grace=20):
+def supervise(web_command, worker_command, grace=20, worker_enabled=None):
     children = []
     stopping = [None]
     previous = {}
@@ -34,8 +36,8 @@ def supervise(web_command, worker_command, grace=20):
         if stopping[0] is None:
             stopping[0] = signum
 
-    def send(signum):
-        for child in children:
+    def send(signum, owned):
+        for child in owned:
             # start_new_session pins our group ID to this PID. The group can
             # outlive its leader; poll() is not proof that its descendants died.
             try:
@@ -48,10 +50,10 @@ def supervise(web_command, worker_command, grace=20):
                 # below must still observe cleanup before reporting success.
                 pass
 
-    def owned_groups_exist():
-        for child in children:
+    def owned_groups_exist(owned):
+        for child in owned:
             child.poll()
-        for child in children:
+        for child in owned:
             try:
                 os.killpg(child.pid, 0)
                 return True
@@ -61,9 +63,9 @@ def supervise(web_command, worker_command, grace=20):
                 return True
         return False
 
-    def wait_direct_children():
+    def wait_direct_children(owned):
         deadline = time.monotonic() + max(.5, min(grace, 2))
-        for child in children:
+        for child in owned:
             try:
                 child.wait(timeout=max(.01, deadline - time.monotonic()))
             except subprocess.TimeoutExpired:
@@ -71,54 +73,68 @@ def supervise(web_command, worker_command, grace=20):
                 return False
         return True
 
-    def reap_owned_descendants():
+    def reap_owned_descendants(owned):
         # When this process is PID1 (or a subreaper), orphaned descendants are
         # ours to reap. Negative PGID restricts waitpid to our two owned groups.
         deadline = time.monotonic() + max(.5, min(grace, 2))
         while True:
-            for child in children:
+            for child in owned:
                 try:
                     while os.waitpid(-child.pid, os.WNOHANG)[0] > 0:
                         pass
                 except ChildProcessError:
                     pass
-            if not owned_groups_exist():
+            if not owned_groups_exist(owned):
                 return True
             if time.monotonic() >= deadline:
                 print('vm_supervisor_owned_group_cleanup_pending', file=sys.stderr)
                 return False
             time.sleep(.01)
 
+    def shutdown(owned, signum=signal.SIGTERM):
+        send(signum, owned)
+        deadline = time.monotonic() + max(0, grace)
+        while owned_groups_exist(owned) and time.monotonic() < deadline:
+            time.sleep(.02)
+        send(signal.SIGKILL, owned)
+        waited = wait_direct_children(owned)
+        reaped = reap_owned_descendants(owned)
+        return waited and reaped
+
     try:
         restore_adoption = _adopt_orphaned_descendants()
         for signum in (signal.SIGTERM, signal.SIGINT):
             previous[signum] = signal.signal(signum, requested)
         environment = dict(os.environ, VM_JOB_INSTANCE_ID=uuid.uuid4().hex)
-        for command in (web_command, worker_command):
-            children.append(subprocess.Popen(command, env=environment, start_new_session=True))
+        children.append(subprocess.Popen(web_command, env=environment, start_new_session=True))
+        next_worker_start = time.monotonic()
         unexpected = False
         while stopping[0] is None:
-            if any(child.poll() is not None for child in children):
+            if children[0].poll() is not None:
                 unexpected = True
                 break
+            enabled = worker_enabled is None or worker_enabled()
+            if (len(children) > 1 and (children[1].poll() is not None or not enabled)
+                    and time.monotonic() >= next_worker_start):
+                print('vm_supervisor_worker_exited' if enabled else 'vm_supervisor_worker_disabled', file=sys.stderr)
+                # Never start another worker until the previous process group
+                # has been reaped, including descendants of an exited leader.
+                if shutdown([children[1]]):
+                    children.pop()
+                next_worker_start = time.monotonic() + 1
+            if enabled and len(children) == 1 and stopping[0] is None and time.monotonic() >= next_worker_start:
+                try:
+                    children.append(subprocess.Popen(worker_command, env=environment, start_new_session=True))
+                except OSError:
+                    print('vm_supervisor_worker_start_failed', file=sys.stderr)
+                next_worker_start = time.monotonic() + 1
             time.sleep(.05)
-        send(stopping[0] or signal.SIGTERM)
-        deadline = time.monotonic() + max(0, grace)
-        while owned_groups_exist() and time.monotonic() < deadline:
-            time.sleep(.02)
-        send(signal.SIGKILL)
-        if not wait_direct_children() or not reap_owned_descendants():
+        if not shutdown(children, stopping[0] or signal.SIGTERM):
             return 1
         return 1 if unexpected else 128 + (stopping[0] or signal.SIGTERM)
     except OSError:
         print('vm_supervisor_child_start_failed', file=sys.stderr)
-        send(signal.SIGTERM)
-        deadline = time.monotonic() + max(0, grace)
-        while owned_groups_exist() and time.monotonic() < deadline:
-            time.sleep(.02)
-        send(signal.SIGKILL)
-        if wait_direct_children():
-            reap_owned_descendants()
+        shutdown(children)
         return 1
     finally:
         if restore_adoption:
@@ -134,7 +150,7 @@ def main():
     if not web:
         return 2
     worker = [sys.executable, 'manage.py', 'run_vm_restore_jobs']
-    return supervise(web, worker)
+    return supervise(web, worker, worker_enabled=VMJobActivation())
 
 
 if __name__ == '__main__':

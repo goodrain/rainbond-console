@@ -142,7 +142,8 @@ class UpgradeService(object):
             app_template_source.get_market_name(),  # type: ignore[union-attr]
             component_keys=[component.service_key],
             is_deploy=True,
-            is_upgrade_one=True)
+            is_upgrade_one=True,
+            is_delivery_source=bool(delivery_upgrade_source.template(str(tenant.enterprise_id), component_group.group_key)))
         record = app_upgrade.upgrade()
         self._reconcile_rbd_plugin(tenant, region, app_template, app.ID, record)
 

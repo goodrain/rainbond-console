@@ -175,6 +175,8 @@ class OpenRegionView(TenantHeaderView):
 class RegionMonitor(AlowAnyApiView):
     def post(self, request: Request, *args: Any, **kwargs: Any) -> Response:
         url = request.data.get("url", None)
+        if not isinstance(url, str) or not url:
+            return Response(general_message(400, "params error", "参数异常"), status=400)
         data = request.data.get("data", None)
         headers = {
             'Content-Type': 'application/json',

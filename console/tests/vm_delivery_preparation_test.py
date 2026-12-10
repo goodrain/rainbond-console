@@ -9,6 +9,7 @@ from pathlib import Path
 
 class VMDeliveryPreparationRegressionTest(unittest.TestCase):
     # capability_id: rainbond-console.delivery.vm-current-disk-preparation
+    # capability_id: rainbond-console.delivery.vm-boot-hardware
     def test_vm_delivery_lifecycle(self):
         root = Path(__file__).resolve().parents[2]
         environment = dict(os.environ, PYTHONPATH=str(root))

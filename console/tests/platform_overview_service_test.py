@@ -812,10 +812,10 @@ class PlatformOverviewServiceTest(TestCase):
     def test_certificate_expiry_is_compared_as_utc_absolute_time(self):
         certificate = SimpleNamespace(ID=7, certificate=base64.b64encode(b"certificate").decode("ascii"))
         parsed = mock.Mock()
-        parsed.get_notAfter.return_value = b"20261118120000Z"
+        parsed.not_valid_after_utc = datetime.datetime(2026, 11, 18, 12, 0, tzinfo=datetime.timezone.utc)
         now = datetime.datetime(2026, 10, 19, 20, 0, tzinfo=datetime.timezone(datetime.timedelta(hours=8)))
 
-        with mock.patch.object(overview_module.crypto, "load_certificate", return_value=parsed):
+        with mock.patch.object(overview_module.x509, "load_pem_x509_certificate", return_value=parsed):
             status, expires_at = self.service._certificate_status(certificate, now)
 
         self.assertEqual("warning", status)
@@ -824,11 +824,11 @@ class PlatformOverviewServiceTest(TestCase):
     def test_certificate_naive_now_is_localized_before_utc_comparison(self):
         certificate = SimpleNamespace(ID=7, certificate=base64.b64encode(b"certificate").decode("ascii"))
         parsed = mock.Mock()
-        parsed.get_notAfter.return_value = b"20261118100000Z"
+        parsed.not_valid_after_utc = datetime.datetime(2026, 11, 18, 10, 0, tzinfo=datetime.timezone.utc)
         naive_shanghai_now = datetime.datetime(2026, 10, 19, 15, 0)
         shanghai = datetime.timezone(datetime.timedelta(hours=8))
 
-        with mock.patch.object(overview_module.crypto, "load_certificate", return_value=parsed), \
+        with mock.patch.object(overview_module.x509, "load_pem_x509_certificate", return_value=parsed), \
                 mock.patch.object(overview_module.timezone, "get_current_timezone", return_value=shanghai):
             status, expires_at = self.service._certificate_status(certificate, naive_shanghai_now)
 

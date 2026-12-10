@@ -70,6 +70,94 @@ class Obj(object):
             self.META = {}
 
 
+# capability_id: console.resource-quota.actionable-errors
+class MarketAppQuotaErrorTests(SimpleTestCase):
+    @staticmethod
+    def quota_errors():
+        from console.exception.main import (ErrTenantLackOfCPU, ErrTenantLackOfMemory,
+                                            ErrTenantQuotaCPULack, ErrTenantQuotaMemoryLack)
+        return (ErrTenantLackOfCPU(), ErrTenantLackOfMemory(), ErrTenantQuotaCPULack(), ErrTenantQuotaMemoryLack())
+
+    def test_region_quota_errors_return_actionable_business_responses(self):
+        from console.exception.main import ServiceHandleException
+        from console.views.base import custom_exception_handler
+        from www.apiclient.regionapibaseclient import RegionApiBaseHttpClient
+
+        cases = (
+            ("tenant_lack_of_cpu", 10418, "CPU", "总限额"),
+            ("tenant_lack_of_memory", 10413, "内存", "总限额"),
+            ("tenant_quota_cpu_lack", 10419, "CPU", "启动"),
+            ("tenant_quota_memory_lack", 10420, "内存", "启动"),
+        )
+        for message, code, resource, scope in cases:
+            with self.subTest(message=message):
+                with self.assertRaises(ServiceHandleException) as raised:
+                    RegionApiBaseHttpClient()._check_status(
+                        "/v2/tenants/team-a/services", "POST", 412, json.dumps({"msg": message}).encode("utf-8"))
+                response = custom_exception_handler(raised.exception, {})
+                self.assertEqual(response.status_code, 412)
+                self.assertEqual(response.data["code"], code)
+                self.assertIn(resource, response.data["msg_show"])
+                self.assertIn(scope, response.data["msg_show"])
+                self.assertIn("当前集群", response.data["msg_show"])
+                self.assertIn("企业管理员", response.data["msg_show"])
+                self.assertIn("资源限额", response.data["msg_show"])
+
+    def test_install_rolls_back_created_components_and_preserves_quota_error(self):
+        from console.services.market_app_service import market_app_service
+
+        tenant = Obj(tenant_id="tenant-1", enterprise_id="eid-1")
+        region = Obj(region_name="region-a")
+        group = Obj(ID=9)
+        service = Obj(service_id="new-service", service_key="component-a")
+        market_app = Obj(app_id="model-1", app_name="Demo App")
+        version = Obj(version="1.0.0", update_time=None, app_template=json.dumps({
+            "apps": [{"service_id": "old-service", "service_key": "component-a"}],
+        }))
+
+        for error in self.quota_errors():
+            with self.subTest(code=error.error_code), \
+                    patch("console.services.market_app_service.region_services.get_enterprise_region_by_region_name",
+                          return_value=region), \
+                    patch.object(market_app_service, "_ensure_vm_template_allowed"), \
+                    patch.object(market_app_service, "_create_tenant_service_group", return_value=group), \
+                    patch.object(market_app_service, "_MarketAppService__save_component_meta", return_value=service), \
+                    patch.object(market_app_service, "_MarketAppService__save_service_deps"), \
+                    patch.object(market_app_service, "_MarketAppService__create_region_services", side_effect=error), \
+                    patch("console.services.market_app_service.tenant_service_group_repo."
+                          "delete_tenant_service_group_by_pk") as delete_group, \
+                    patch("console.services.market_app_service.app_manage_service.truncate_service") as truncate:
+                with self.assertRaises(type(error)) as raised:
+                    market_app_service.install_service(tenant, "region-a", Obj(), 7, market_app, version, True, False)
+
+                self.assertIs(raised.exception, error)
+                delete_group.assert_called_once_with(group.ID)
+                truncate.assert_called_once_with(tenant, service)
+
+    def test_predeploy_and_deploy_preserve_quota_error_details(self):
+        from console.services.market_app.app_upgrade import AppUpgrade
+
+        upgrade = AppUpgrade.__new__(AppUpgrade)
+        upgrade.app_template = {"group_name": "demo", "group_version": "1.0.0"}
+        for entrypoint, operation in (("_install_predeploy", "predeploy"), ("_install_deploy", "deploy")):
+            for error in self.quota_errors():
+                with self.subTest(entrypoint=entrypoint, code=error.error_code), \
+                        patch.object(upgrade, operation, side_effect=error):
+                    with self.assertRaises(type(error)) as raised:
+                        getattr(upgrade, entrypoint)()
+                    self.assertIs(raised.exception, error)
+
+    def test_unexpected_deploy_errors_still_use_install_failure(self):
+        from console.exception.main import ServiceHandleException
+        from console.services.market_app.app_upgrade import AppUpgrade
+
+        upgrade = AppUpgrade.__new__(AppUpgrade)
+        with patch.object(upgrade, "deploy", side_effect=RuntimeError("unexpected failure")):
+            with self.assertRaises(ServiceHandleException) as raised:
+                upgrade._install_deploy()
+        self.assertEqual(raised.exception.msg, "install app failure")
+
+
 class MarketAppServiceTelemetryTests(SimpleTestCase):
     def test_market_preflight_view_returns_structured_result(self):
         from console.views.center_pool.apps import CenterAppPreflightView

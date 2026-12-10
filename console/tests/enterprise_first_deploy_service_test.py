@@ -271,6 +271,51 @@ class EnterpriseFirstDeployServiceTests(TestCase):
         telemetry.track_first_app_deploy_success.assert_called_once()
         telemetry.mark_first_app_deploy_observed.assert_not_called()
 
+    def test_runtime_failure_emits_first_app_deploy_failed_with_stage_and_category(self):
+        payload = {
+            "enterprise_id": "eid-1",
+            "report_type": self.service.REPORT_TYPE_FIRST_DEPLOY,
+            "deploy_type": self.service.DEPLOY_TYPE_IMAGE,
+            "source_language": "",
+            "terminal_event_eligible": True,
+            "build_status": self.service.STATUS_SUCCESS,
+            "runtime_status": self.service.STATUS_FAILURE,
+            "failure_stage": self.service.FAILURE_STAGE_RUNTIME,
+            "failure_category": self.service.FAILURE_CATEGORY_POD_CRASH_LOOP,
+            "instance_deployed_before_tracking": False,
+            "deployment_context": {"deploy_attempt_id": "attempt-1", "trigger": "create_and_deploy"},
+        }
+
+        with mock.patch("console.services.enterprise_first_deploy_service.telemetry_service") as telemetry:
+            self.service._track_posthog_terminal_events(payload, self.service.STATUS_FAILURE)
+
+        telemetry.track_first_app_deploy_success.assert_not_called()
+        telemetry.track_first_app_deploy_failed.assert_called_once_with(
+            attempt_id="attempt-1",
+            deploy_type=self.service.DEPLOY_TYPE_IMAGE,
+            failure_stage=self.service.FAILURE_STAGE_RUNTIME,
+            failure_category=self.service.FAILURE_CATEGORY_POD_CRASH_LOOP,
+            language="",
+            attempt_id_source="backend",
+        )
+
+    def test_existing_instance_failure_does_not_emit_first_app_deploy_failed(self):
+        payload = {
+            "deploy_type": self.service.DEPLOY_TYPE_IMAGE,
+            "terminal_event_eligible": True,
+            "build_status": self.service.STATUS_FAILURE,
+            "runtime_status": self.service.STAGE_STATUS_PENDING,
+            "failure_stage": self.service.FAILURE_STAGE_BUILD,
+            "failure_category": self.service.FAILURE_CATEGORY_COMPILE_FAILED,
+            "instance_deployed_before_tracking": True,
+            "deployment_context": {"deploy_attempt_id": "attempt-1", "trigger": "create_and_deploy"},
+        }
+
+        with mock.patch("console.services.enterprise_first_deploy_service.telemetry_service") as telemetry:
+            self.service._track_posthog_terminal_events(payload, self.service.STATUS_FAILURE)
+
+        telemetry.track_first_app_deploy_failed.assert_not_called()
+
     def test_begin_tracking_persists_instance_deployment_baseline(self):
         repo = mock.Mock()
         repo.get_by_enterprise_id.return_value = None

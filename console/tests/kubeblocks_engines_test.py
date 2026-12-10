@@ -11,6 +11,12 @@ class KubeBlocksAdditionalEngineTests(TestCase):
         self.service.env_service.add_service_env_var.return_value = (200, "", None)
 
     def test_kafka_without_account_injects_bootstrap_servers(self):
+        port = SimpleNamespace(container_port=9092, port_alias="KAFKA", is_inner_service=True)
+        self.service.port_service = mock.Mock()
+        self.service.port_service.get_service_ports.return_value = [port]
+        self.service.port_service.get_port_variables.return_value = {
+            "environment": [{"name": "KAFKA_HOST", "value": "gr000001"},
+                            {"name": "KAFKA_PORT", "value": "9092"}]}
         self.service._add_database_env_vars(None,
                                             mock.Mock(),
                                             "region",
@@ -31,7 +37,7 @@ class KubeBlocksAdditionalEngineTests(TestCase):
             call.kwargs["attr_name"]: call.kwargs["attr_value"]
             for call in self.service.env_service.add_service_env_var.call_args_list
         }
-        self.assertEqual(envs["KAFKA_BOOTSTRAP_SERVERS"], "events-kafka-combine-headless.team.svc:9092")
+        self.assertEqual(envs["KAFKA_BOOTSTRAP_SERVERS"], "gr000001:9092")
         self.assertNotIn("KAFKA_PASSWORD", envs)
         self.assertNotIn("KAFKA_USER", envs)
 

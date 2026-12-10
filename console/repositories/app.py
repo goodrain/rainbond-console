@@ -379,22 +379,8 @@ class ServiceRecycleBinRepository(object):
     def get_team_trash_services(self, tenant_id: str) -> "QuerySet[ServiceRecycleBin]":
         return ServiceRecycleBin.objects.filter(tenant_id=tenant_id)
 
-    def create_trash_service(self, **params: Any) -> ServiceRecycleBin:
-        field_names = {field.attname for field in ServiceRecycleBin._meta.concrete_fields if not field.primary_key}
-        data = {key: value for key, value in params.items() if key in field_names}
-        return ServiceRecycleBin.objects.create(**data)
-
-    def delete_trash_service_by_service_id(self, service_id: str) -> None:
-        ServiceRecycleBin.objects.filter(service_id=service_id).delete()
-
-    def delete_transh_service_by_service_ids(self, service_ids: Any) -> None:
-        ServiceRecycleBin.objects.filter(service_id__in=service_ids).delete()
-
 
 class ServiceRelationRecycleBinRepository(object):
-    def create_trash_service_relation(self, **params: Any) -> None:
-        ServiceRelationRecycleBin.objects.create(**params)
-
     def get_by_dep_service_id(self, dep_service_id: str) -> "QuerySet[ServiceRelationRecycleBin]":
         return ServiceRelationRecycleBin.objects.filter(dep_service_id=dep_service_id)
 

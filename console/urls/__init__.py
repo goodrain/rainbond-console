@@ -8,6 +8,7 @@ from console.views.vm_snapshot import VMSnapshotListView, VMSnapshotDetailView, 
 from console.views.vm_jobs import VMActiveSnapshotJobView, VMJobCapabilityView, VMJobStatusView, VMSnapshotJobRetryView
 from console.views.delivery_templates import (
     DeliveryTemplatesView,
+    DeliveryMarketTemplatesView,
     DeliveryVMPreparationView,
     DeliverySourceView,
     DeliveryChangesView,
@@ -160,7 +161,6 @@ from console.views.app_create.source_outer import (
     ThirdPartyUpdateSecretKeyView,
 )
 from console.views.app_create.vm_run import VMRunCreateView
-from console.views.component_recycle import ComponentRecycleListView, ComponentRecycleRestoreView, ComponentRecyclePurgeView
 from console.views.app_create.kubeblocks_create import KubeBlocksComponentCreateView
 from console.views.app_event import (
     AppEventLogView,
@@ -390,6 +390,7 @@ from console.views.logos import (
     UserSourceView,
 )
 from console.views.message import UserMessageView
+from console.views.oauth_identity import OAuthIdentityLogin, OAuthIdentityBind, OAuthIdentityCallback, OAuthIdentityComplete
 from console.views.oauth import (
     EnterpriseOauthService,
     OauthConfig,
@@ -471,6 +472,7 @@ from console.views.protocols import RegionProtocolView
 from console.views.posthog_proxy import PostHogProxyView
 from console.views.proxy import ProxyPassView, ProxySSEView
 from console.views.realtime_proxy import RegionRealtimeProxyView
+from console.views.file_operate import FileOperateProxyView
 from console.views.sentry_proxy import SentryProxyView
 from console.views.mcp_query import MCPQueryHTTPView, MCPQueryMessageView, MCPQuerySSEView
 from console.views.internal_rainskills_audit import (
@@ -596,6 +598,7 @@ from console.views.upgrade import (
     UpgradeVersionRView,
     UpgradeVersionImagesView,
 )
+from console.views.offline_upgrade import OfflineUpgradeView
 from console.views.user import (
     CheckSourceView,
     UserLogoutView,
@@ -631,6 +634,7 @@ from console.views.webhook import (
 from console.views.yaml_resource import YamlResourceName, YamlResourceDetailed
 from console.views.platform_settings import PlatformSettingsView, PlatformSettingsUpdateView
 from console.views.team_overview import UserTeamDetailsView
+from console.views.user_deletion import UserDeletionCandidatesView, UserDeletionPreviewView
 from console.views.sms_config import SMSConfigView
 from console.views.sms_verification import SMSVerificationView
 from console.views.user_operation import RegisterByPhoneView, LoginByPhoneView
@@ -650,12 +654,9 @@ urlpatterns = [
             ComponentVNCView.as_view()),
     re_path(r'^delivery-targets$', DeliveryTargetsView.as_view()),
     # Delivery templates are independent of application snapshot routes and records.
-    re_path(r'^teams/(?P<team_name>[\w\-]+)/recycle-bin$', ComponentRecycleListView.as_view()),
-    re_path(r'^teams/(?P<team_name>[\w\-]+)/recycle-bin/(?P<service_id>[a-zA-Z0-9\-]+)/restore$',
-            ComponentRecycleRestoreView.as_view()),
-    re_path(r'^teams/(?P<team_name>[\w\-]+)/recycle-bin/(?P<service_id>[a-zA-Z0-9\-]+)$',
-            ComponentRecyclePurgeView.as_view()),
     re_path(r'^teams/(?P<team_name>[\w-]+)/groups/(?P<app_id>[\w-]+)/delivery-templates$', DeliveryTemplatesView.as_view()),
+    re_path(r'^teams/(?P<team_name>[\w-]+)/groups/(?P<app_id>[\w-]+)/delivery-templates/market-templates$',
+            DeliveryMarketTemplatesView.as_view()),
     re_path(r'^teams/(?P<team_name>[\w-]+)/groups/(?P<app_id>[\w-]+)/delivery-templates/vm-preparations$',
             DeliveryVMPreparationView.as_view()),
     re_path(r'^teams/(?P<team_name>[\w-]+)/groups/(?P<app_id>[\w-]+)/delivery-templates/vm-preparations/(?P<task_id>[\w-]+)$',
@@ -692,6 +693,9 @@ urlpatterns = [
     re_path(r'^delivery-tasks/(?P<task_id>[\w-]+)$', DeliveryTaskView.as_view()),
     re_path(r'^delivery-tasks/(?P<task_id>[\w-]+)/download$', DeliveryTaskView.as_view(), {'download': True}),
     # 升级
+    re_path(r'^regions/(?P<region_name>[\w\-]+)/offline/(?P<resource>(?:packages(?:/[a-f0-9]{32}'
+            r'(?:/(?:content|complete|plans))?)?|operations(?:/[a-f0-9]{32}(?:/(?:logs|retry))?)?'
+            r'|build-environments(?:/[a-f0-9]{64}/plans)?))$', OfflineUpgradeView.as_view()),
     re_path(r'^update$', UpgradeView.as_view()),
     re_path(r'^update/regions/(?P<region_name>[\w\-]+)/status$', UpgradeView.as_view()),
     re_path(r'^update/versions$', UpgradeVersionLView.as_view()),
@@ -761,6 +765,10 @@ urlpatterns = [
     # 超分比例
     re_path(r"^over_score$", OverScore.as_view()),
     # OAuth
+    re_path(r"^oauth/identity/(?P<service_id>[0-9]+)/login$", OAuthIdentityLogin.as_view()),
+    re_path(r"^oauth/identity/(?P<service_id>[0-9]+)/bind$", OAuthIdentityBind.as_view()),
+    re_path(r"^oauth/identity/callback$", OAuthIdentityCallback.as_view()),
+    re_path(r"^oauth/identity/complete$", OAuthIdentityComplete.as_view()),
     re_path(r"^oauth/oauth-config$", OauthConfig.as_view()),
     re_path(r"^oauth/oauth-services$", OauthService.as_view()),
     re_path(r"^oauth/oauth-services/(?P<service_id>[\w\-]+)$", OauthServiceInfo.as_view()),
@@ -1576,6 +1584,10 @@ urlpatterns = [
     re_path(r'^enterprise/(?P<enterprise_id>[\w\-]+)/users$', EnterPriseUsersCLView.as_view()),
     re_path(r'^enterprise/(?P<enterprise_id>[\w\-]+)/agent/feishu/eligible-users$', AgentFeishuEligibleUsersView.as_view()),
     re_path(r'^enterprise/(?P<enterprise_id>[\w\-]+)/user/(?P<user_id>[\d\-]+)$', EnterPriseUsersUDView.as_view()),
+    re_path(r'^enterprise/(?P<enterprise_id>[\w\-]+)/user/(?P<user_id>[\d\-]+)/deletion-preview$',
+            UserDeletionPreviewView.as_view()),
+    re_path(r'^enterprise/(?P<enterprise_id>[\w\-]+)/user/(?P<user_id>[\d\-]+)/deletion-candidates$',
+            UserDeletionCandidatesView.as_view()),
     re_path(r'^enterprise/(?P<enterprise_id>[\w\-]+)/user/(?P<user_id>[\d\-]+)/teams$', EnterpriseUserTeams.as_view()),
     re_path(r'^enterprise/(?P<enterprise_id>[\w\-]+)/myteams$', EnterpriseMyTeams.as_view()),
     re_path(r'^enterprise/(?P<enterprise_id>[\w\-]+)/user/favorite$', UserFavoriteLCView.as_view()),
@@ -1735,6 +1747,10 @@ urlpatterns = [
     re_path(r'^teams/(?P<tenantName>[\w\-]+)/apps/(?P<serviceAlias>[\w\-]+)/job_strategy$', JobStrategy.as_view()),
     # 文件上传下载
     re_path(r'^teams/(?P<tenantName>[\w\-]+)/apps/(?P<serviceAlias>[\w\-]+)/file-manage$', ManageFile.as_view()),
+    re_path(r'^regions/(?P<region_name>[\w\-]+)/teams/(?P<tenantName>[\w\-]+)/apps/(?P<serviceAlias>[\w\-]+)/'
+            r'file-proxy/(?P<proxy_path>v2/file-operate/(?:list|upload|mkdir|archive|delete|download/[^/]+|'
+            r'transfers/(?:uploads|downloads|[a-f0-9]{32}(?:/(?:chunk|complete|cancel|content))?)))$',
+            FileOperateProxyView.as_view()),
     # 针对target 查看日志
     re_path(r'^teams/(?P<tenantName>[\w\-]+)/events$', AppEventsView.as_view()),
     re_path(r'^teams/(?P<tenantName>[\w\-]+)/events/(?P<eventId>[\w\-]+)/log$', AppEventsLogView.as_view()),

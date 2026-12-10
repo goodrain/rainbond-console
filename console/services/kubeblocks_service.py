@@ -23,7 +23,7 @@ from console.repositories.group import group_repo
 from console.repositories.kubeblocks_backup_repo import kubeblocks_backup_repo_repo
 from console.repositories.region_app import region_app_repo
 from www.apiclient.regionapi import RegionInvokeApi
-from www.models.main import Tenants, TenantServiceInfo
+from www.models.main import Tenants, TenantServiceInfo, TenantServicesPort
 
 logger = logging.getLogger("default")
 region_api = RegionInvokeApi()
@@ -100,8 +100,8 @@ class KubeBlocksService(object):
                 msg_show="获取数据库连接信息失败"
             )
 
-            # 添加数据库连接账号信息
-            self._add_database_env_vars(
+            # 配置端口信息,传递数据库类型
+            self._configure_service_ports(
                 tenant,
                 user,
                 region_name,
@@ -110,8 +110,8 @@ class KubeBlocksService(object):
                 database_type=database_type
             )
 
-            # 配置端口信息,传递数据库类型
-            self._configure_service_ports(
+            # 添加数据库连接账号信息
+            self._add_database_env_vars(
                 tenant,
                 user,
                 region_name,
@@ -597,24 +597,31 @@ class KubeBlocksService(object):
             "scope": "outer"
         }]
 
-        host = connect_info.get("host")
         ports = connect_info.get("ports") or []
-        if host and ports:
-            first = ports[0]
-            values = {f"{db_type_upper}_HOST": host, f"{db_type_upper}_PORT": str(first["port"])}
-            scheme = first.get("protocol", "tcp")
-            address = f"{host}:{first['port']}"
-            values[f"{db_type_upper}_ENDPOINT"] = f"{scheme}://{address}" if scheme in ("http", "https") else address
-            if database_type == "kafka":
-                values["KAFKA_BOOTSTRAP_SERVERS"] = address
-            if database_type == "mongodb":
-                values["MONGODB_AUTH_SOURCE"] = connect_info.get("options", {}).get("authSource", "admin")
+        if ports:
+            # HOST/PORT belong to Rainbond's port bindings. Never replace them
+            # with the native KubeBlocks Service returned for engine discovery.
+            bindings = {port.container_port: port for port in self.port_service.get_service_ports(service) or []}
+            endpoints = [self._get_database_port_endpoint(tenant, service, bindings.get(port["port"])) for port in ports]
+            values = {}
+            if endpoints[0] is not None:
+                host, port = endpoints[0]
+                address = f"{host}:{port}"
+                scheme = ports[0].get("protocol", "tcp")
+                values[f"{db_type_upper}_ENDPOINT"] = f"{scheme}://{address}" if scheme in ("http", "https") else address
+                if database_type == "kafka":
+                    values["KAFKA_BOOTSTRAP_SERVERS"] = address
+                if database_type == "mongodb":
+                    values["MONGODB_AUTH_SOURCE"] = connect_info.get("options", {}).get("authSource", "admin")
             if database_type == "minio":
                 values["MINIO_ACCESS_KEY"] = connect_info.get("username", "")
                 values["MINIO_SECRET_KEY"] = connect_info.get("password", "")
-            for port_info in ports[1:]:
+            for port_info, endpoint in zip(ports[1:], endpoints[1:]):
+                if endpoint is None:
+                    continue
+                host, port = endpoint
                 suffix = "CONSOLE_ENDPOINT" if port_info.get("name") == "minio-console" else "HTTP_ENDPOINT"
-                values[f"{db_type_upper}_{suffix}"] = f"{port_info.get('protocol', 'http')}://{host}:{port_info['port']}"
+                values[f"{db_type_upper}_{suffix}"] = f"{port_info.get('protocol', 'http')}://{host}:{port}"
             env_vars.extend({
                 "name": key,
                 "attr_name": key,
@@ -640,14 +647,42 @@ class KubeBlocksService(object):
                                                                   user_name=user.get_username())
 
             if code == 412 and env is not None and str(env.attr_value) != str(env_var["attr_value"]):
-                code, msg, env = self.env_service.update_env_by_env_id(
-                    tenant, service, str(env.ID), env_var["name"], str(env_var["attr_value"]),
-                    user_name=user.get_username())
+                code, msg, env = self.env_service.update_env_by_env_id(tenant,
+                                                                       service,
+                                                                       str(env.ID),
+                                                                       env_var["name"],
+                                                                       str(env_var["attr_value"]),
+                                                                       user_name=user.get_username())
             # 检查环境变量添加结果
             if code != 200 and code != 412:  # 412表示环境变量已存在，这是可接受的
                 raise ServiceHandleException(msg=f"failed to add env var {env_var['attr_name']}: {msg}",
                                              msg_show="添加数据库环境变量失败",
                                              status_code=code)
+
+    def _get_database_port_endpoint(self, tenant: Tenants, service: TenantServiceInfo,
+                                    port: Optional[TenantServicesPort]) -> Optional[Tuple[str, int]]:
+        if port is None:
+            raise ServiceHandleException(msg="database platform port is not configured",
+                                         msg_show="数据库内部端口尚未就绪",
+                                         status_code=503)
+        if not port.is_inner_service:
+            return None
+        variables = self.port_service.get_port_variables(tenant, service, port)
+        values = {item.get("name"): item.get("value") for item in variables.get("environment", [])}
+        prefix = (port.port_alias or "").upper()
+        host = values.get(prefix + "_HOST")
+        number = values.get(prefix + "_PORT")
+        if not isinstance(host, str) or not host.strip() or isinstance(number, bool) or not isinstance(number, (str, int)):
+            raise ServiceHandleException(msg="database platform port variables are not ready",
+                                         msg_show="数据库内部连接信息尚未就绪",
+                                         status_code=503)
+        try:
+            number = int(number)
+        except (TypeError, ValueError, OverflowError):
+            number = 0
+        if not 1 <= number <= 65535:
+            raise ServiceHandleException(msg="invalid database platform port", msg_show="数据库内部连接端口无效", status_code=503)
+        return host, number
 
     def _get_database_connect_info(self,
                                    service: TenantServiceInfo,
@@ -931,13 +966,19 @@ class KubeBlocksService(object):
         try:
             if new_service and new_service.service_id:
                 # 清理KubeBlocks集群
-                self.delete_kubeblocks_cluster([new_service.service_id], region_name)
+                self.delete_kubeblocks_cluster([new_service.service_id], region_name, strict=True)
 
                 # 清理组件（如果已创建）
                 if new_service.pk:
-                    new_service.delete()
+                    self._delete_local_component_metadata(new_service)
         except Exception as e:
             logger.exception(f"清理失败资源时出错: {str(e)}")
+
+    def _delete_local_component_metadata(self, service: TenantServiceInfo) -> None:
+        """Remove failed allocation metadata and its app membership together."""
+        with transaction.atomic():
+            self.group_service.delete_service_group_relation_by_service_id(service.service_id)
+            service.delete()
 
     def restore_component_from_backup(self, tenant: Tenants, user: Any, region_name: str,
                                       old_service: TenantServiceInfo, backup_name: str) -> Tuple[int, dict]:
@@ -1242,7 +1283,7 @@ class KubeBlocksService(object):
             logger.exception(f"解析 KubeBlocks manage_cluster_status 响应异常: {e}")
         return status_code, message
 
-    def delete_kubeblocks_cluster(self, service_ids: Any, region_name: str) -> None:
+    def delete_kubeblocks_cluster(self, service_ids: Any, region_name: str, strict: bool = False) -> None:
         """
         删除 KubeBlocks 集群
 
@@ -1264,10 +1305,16 @@ class KubeBlocksService(object):
                 status_code = res.get("status", 500)
                 logger.error("删除 KubeBlocks 集群 API 调用返回非 200 状态: status=%s, service_ids=%s",
                              status_code, str(service_ids))
+                if strict:
+                    raise ServiceHandleException(msg="database cleanup was not confirmed",
+                                                 msg_show="数据库资源清理未完成，组件记录已保留",
+                                                 status_code=status_code)
 
         except Exception as e:
             logger.exception("删除 KubeBlocks 集群发生异常: service_ids=%s, region=%s, 错误=%s",
                              str(service_ids), region_name, str(e))
+            if strict:
+                raise
 
     def get_kubeblocks_service_status(self, region_name: str, service_id: str,
                                       cluster_detail: Optional[dict] = None, polling: bool = False) -> Optional[dict]:

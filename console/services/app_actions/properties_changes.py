@@ -504,6 +504,13 @@ def get_upgrade_app_template(tenant: Tenants, version: Any, pc: "PropertiesChang
         template = json.loads(data.template)
         pc.template_updatetime = data.update_time
     else:
+        from console.services.delivery_upgrade_source import delivery_upgrade_source
+        enterprise_id, source = tenant.enterprise_id, pc.service_source
+        if enterprise_id and source and source.group_key and delivery_upgrade_source.template(enterprise_id, source.group_key):
+            from console.services.upgrade_services import UpgradeService
+            template = UpgradeService._app_template(enterprise_id, source.group_key, version, source)
+            pc.template_updatetime = template.get("update_time")
+            return template
         # NOTE: pc.service_source non-None invariant.
         data = rainbond_app_repo.get_enterpirse_app_by_key_and_version(
             tenant.enterprise_id, pc.service_source.group_key, version)  # type: ignore[union-attr,arg-type]

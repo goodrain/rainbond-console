@@ -2,7 +2,7 @@ import collections
 import json
 import os
 from types import ModuleType, SimpleNamespace
-from unittest import mock
+from unittest import TestCase as UnitTestCase, mock
 
 for attr in ("Mapping", "MutableMapping", "Sequence", "Iterable", "Iterator"):
     if not hasattr(collections, attr):
@@ -77,7 +77,7 @@ class VirtualMachineServiceTests(TestCase):
             ("root.RAW", "raw"),
             ("root.img", "img"),
             ("root.iso", "iso"),
-            ("root.raw.gz", "gz"),
+            ("root.raw.gz", "raw.gz"),
             ("root.qcow2.tar.xz", "tar.xz"),
             ("root.vmdk.exe", ""),
         ]
@@ -1544,3 +1544,35 @@ class VirtualMachineServiceTests(TestCase):
                 "usb_enabled": True,
                 "usb_resources": []
             })
+
+
+# capability_id: console.vm-source.raw-format-inference
+class VMImageFormatInferenceTests(UnitTestCase):
+    def test_native_raw_and_compressed_media_formats_match_ui_hints(self):
+        for candidate, expected in (
+                ("disk.raw", "raw"), ("DISK.RAW", "raw"),
+                ("disk.raw.gz", "raw.gz"), ("disk.RAW.XZ", "raw"),
+                ("https://example.invalid/disk.%52%41%57", "raw"),
+                ("https://example.invalid/%E7%A3%81%E7%9B%98%2ERAW?download=/other.iso#other.qcow2", "raw"),
+                ("disk.qcow2.gz", "qcow2"), ("disk.img.xz", "img"),
+                ("disk.IMG.GZ", "img.gz"),
+                ("installer.iso.gz", "iso"), ("installer.ISO.XZ", "iso")):
+            with self.subTest(candidate=candidate):
+                self.assertEqual(vms._infer_asset_format(candidate), expected)
+
+    def test_existing_media_and_archives_remain_supported(self):
+        for suffix in ("qcow2", "img", "iso", "tar.gz", "tar.xz", "gz", "xz", "tar"):
+            with self.subTest(suffix=suffix):
+                self.assertEqual(vms._infer_asset_format("disk." + suffix), suffix)
+        self.assertEqual(vms._infer_asset_format("unknown", "disk.raw"), "raw")
+        self.assertEqual(vms._infer_asset_format(None, "disk.vmdk"), "vmdk")
+
+    def test_builder_formats_and_whitespace_remain_supported(self):
+        for disk_format in ("vmdk", "vdi", "vhd", "vhdx"):
+            for wrapper in ("", ".gz", ".xz", ".tar", ".tar.gz", ".tar.xz"):
+                expected = disk_format + wrapper
+                with self.subTest(expected=expected):
+                    self.assertEqual(vms._infer_asset_format("  disk." + expected + "  "), expected)
+        self.assertEqual(vms._infer_asset_format("  disk.RAW.GZ  "), "raw.gz")
+        self.assertEqual(vms._infer_asset_format("disk.raw?download=other.iso#other.qcow2"), "raw")
+        self.assertEqual(vms._infer_asset_format("http://[invalid", "disk.raw"), "raw")

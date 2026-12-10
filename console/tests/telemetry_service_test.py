@@ -484,6 +484,68 @@ class RainbondTelemetryServiceTests(TestCase):
         meaningful_properties = transport.requests[1]["json"]["batch"][0]["properties"]
         self.assertEqual(meaningful_properties["action_type"], "first_app_deploy")
 
+    def test_first_app_deploy_failed_is_reported_once_per_attempt_until_first_success(self):
+        transport = FakeTransport()
+
+        def build_service():
+            return RainbondTelemetryService(
+                env={"RAINBOND_POSTHOG_ENABLED": "true"},
+                transport=transport,
+                dispatcher=ImmediateDispatcher(),
+            )
+
+        with mock.patch("console.services.telemetry.get_external_telemetry_enabled", return_value=True):
+            self.assertTrue(build_service().track_first_app_deploy_failed(
+                attempt_id="attempt-1",
+                deploy_type="image",
+                failure_stage="runtime",
+                failure_category="pod_crash_loop",
+            ))
+            self.assertFalse(build_service().track_first_app_deploy_failed(
+                attempt_id="attempt-1",
+                deploy_type="image",
+                failure_stage="runtime",
+                failure_category="pod_crash_loop",
+            ))
+            self.assertTrue(build_service().track_first_app_deploy_failed(
+                attempt_id="attempt-2",
+                deploy_type="not-a-type",
+                failure_stage="not-a-stage",
+                failure_category="raw error text from a log",
+            ))
+            self.assertTrue(build_service().track_first_app_deploy_success(attempt_id="attempt-3", deploy_type="image"))
+            self.assertFalse(build_service().track_first_app_deploy_failed(
+                attempt_id="attempt-4",
+                deploy_type="image",
+                failure_stage="build",
+                failure_category="compile_failed",
+            ))
+
+        events = [request["json"]["batch"][0]["event"] for request in transport.requests]
+        self.assertEqual(
+            events,
+            ["first_app_deploy_failed", "first_app_deploy_failed", "first_app_deploy_success", "meaningful_active"])
+        first = transport.requests[0]["json"]["batch"][0]["properties"]
+        self.assertEqual(first["deploy_type"], "image")
+        self.assertEqual(first["failure_stage"], "runtime")
+        self.assertEqual(first["failure_category"], "pod_crash_loop")
+        self.assertEqual(first["source"], "backend")
+        second = transport.requests[1]["json"]["batch"][0]["properties"]
+        self.assertEqual(second["deploy_type"], "other")
+        self.assertEqual(second["failure_stage"], "unknown")
+        self.assertEqual(second["failure_category"], "unknown")
+
+    def test_disabled_telemetry_does_not_report_first_app_deploy_failed(self):
+        transport = FakeTransport()
+        service = RainbondTelemetryService(env={}, transport=transport, dispatcher=ImmediateDispatcher())
+
+        with mock.patch("console.services.telemetry.get_external_telemetry_enabled", return_value=False):
+            self.assertFalse(service.track_first_app_deploy_failed(
+                attempt_id="attempt-1", deploy_type="image", failure_stage="runtime", failure_category="unknown"))
+
+        self.assertEqual(transport.requests, [])
+        self.assertFalse(ConsoleSysConfig.objects.filter(key__startswith="RBD_TEL_DEPLOY_FAIL_").exists())
+
     def test_capture_queues_network_send_after_business_request(self):
         transport = FakeTransport()
         dispatcher = DeferredDispatcher()

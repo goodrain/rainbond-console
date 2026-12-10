@@ -9,6 +9,9 @@ from console.exception.main import ServiceHandleException, AbortRequest
 from console.repositories.oauth_repo import oauth_repo, oauth_user_repo
 from console.services.config_service import EnterpriseConfigService
 from console.services.oauth_service import oauth_sev_user_service
+from console.services.oauth_identity_accounts import IdentityError
+from console.views.oauth_identity import identity_error_response
+from console.services.oauth_identity_config import is_identity_type, require_identity_admin, serialize_identity_service
 from console.services.operation_log import Operation, operation_log_service, OperationModule
 from console.utils.oauth.oauth_types import (
     NoSupportOAuthType,
@@ -44,6 +47,7 @@ class OauthType(JWTAuthApiView):
 
 class OauthConfig(EnterpriseAdminView):
     def put(self, request: Request, *args: Any, **kwargs: Any) -> Response:
+        require_identity_admin(self.user.enterprise_id, self.user.user_id)
         data = request.data.get("oauth_services")
         # NOTE: request.data.get may return None; legacy assumes present (backlog).
         enable = data.get("enable")  # type: ignore[union-attr]
@@ -74,6 +78,10 @@ class OauthService(EnterpriseAdminView):
         user_oauth_dict = {uol.service_id: uol for uol in user_oauth_list}
         if all_services is not None:
             for l_service in all_services:
+                if is_identity_type(l_service.oauth_type):
+                    require_identity_admin(eid, self.user.user_id)
+                    all_services_list.append(serialize_identity_service(l_service, public=False))
+                    continue
                 api = get_oauth_instance(l_service.oauth_type, l_service, None)
                 authorize_url = api.get_authorize_url()
                 all_services_list.append({
@@ -139,6 +147,9 @@ class OauthService(EnterpriseAdminView):
         data = []
         # NOTE: services may be None; legacy assumes iterable result (backlog).
         for service in services:  # type: ignore[union-attr]
+            if is_identity_type(service.oauth_type):
+                data.append(serialize_identity_service(service, public=False))
+                continue
             api = get_oauth_instance(service.oauth_type, service, None)
             authorize_url = api.get_authorize_url()
             data.append({
@@ -172,6 +183,17 @@ class EnterpriseOauthService(EnterpriseAdminView):
     def get(self, request: Request, enterprise_id: str, *args: Any, **kwargs: Any) -> Response:
         all_services_list = []
         public_only = request.GET.get('system', 'false').lower() == 'true'
+        identity_admin = False
+        if OAuthServices.objects.filter(eid=enterprise_id, oauth_type__in=("auth0", "feishu"), is_deleted=False).exists():
+            if (self.user.enterprise_id != enterprise_id or not Users.objects.filter(
+                    user_id=self.user.user_id, enterprise_id=enterprise_id, is_active=True).exists()):
+                raise ServiceHandleException("enterprise mismatch", "不能查看其他企业的认证配置", status_code=403)
+            try:
+                require_identity_admin(enterprise_id, self.user.user_id)
+                identity_admin = True
+            except ServiceHandleException:
+                if public_only:
+                    raise
         if public_only:
             # Only get public services
             all_services = oauth_repo.get_all_oauth_services_by_system(enterprise_id, True)
@@ -189,6 +211,14 @@ class EnterpriseOauthService(EnterpriseAdminView):
             user_oauth_dict = {uol.service_id: uol for uol in user_oauth_list}
 
             for l_service in all_services:
+                if is_identity_type(l_service.oauth_type):
+                    entry = serialize_identity_service(l_service, public=not identity_admin)
+                    binding = user_oauth_dict.get(l_service.ID)
+                    entry.update(is_authenticated=bool(binding and binding.is_authenticated),
+                                 is_expired=bool(binding and binding.is_expired),
+                                 oauth_user_name=binding.oauth_user_name if binding else "")
+                    all_services_list.append(entry)
+                    continue
                 api = get_oauth_instance(l_service.oauth_type, l_service, None)
                 authorize_url = api.get_authorize_url()
                 is_authenticated = False
@@ -231,6 +261,10 @@ class EnterpriseOauthService(EnterpriseAdminView):
 
         data = []
         for service in services:
+            if is_identity_type(service.oauth_type):
+                require_identity_admin(enterprise_id, self.user.user_id)
+                data.append(serialize_identity_service(service, public=False))
+                continue
             api = get_oauth_instance(service.oauth_type, service, None)
             authorize_url = api.get_authorize_url()
             data.append({
@@ -351,6 +385,8 @@ class OAuthServerAuthorize(AlowAnyApiView):
         home_split_url = None
         try:
             oauth_service = OAuthServices.objects.get(ID=service_id)  # type: ignore[misc]
+            if is_identity_type(oauth_service.oauth_type):
+                return identity_error_response(IdentityError("invalid_flow"))
             if not oauth_service.enable:
                 raise ServiceHandleException(msg="OAuth service disabled", msg_show="该 OAuth 服务已被禁用")
             if oauth_service.oauth_type == "enterprisecenter" and domain:
@@ -484,6 +520,8 @@ class OAuthServerUserAuthorize(JWTAuthApiView):
             logger.debug(e)
             rst = {"data": {"bean": None}, "status": 404, "msg_show": "未找到oauth服务, 请检查该服务是否存在且属于开启状态"}
             return Response(rst, status=status.HTTP_200_OK)
+        if is_identity_type(oauth_service.oauth_type):
+            return identity_error_response(IdentityError("invalid_flow"))
         try:
             api = get_oauth_instance(oauth_service.oauth_type, oauth_service, None)
         except NoSupportOAuthType as e:
@@ -574,6 +612,8 @@ class UserOAuthLink(JWTAuthApiView):
             logger.debug(e)
             rst = {"data": {"bean": None}, "status": 404, "msg_show": "未找到oauth服务, 请检查该服务是否存在且属于开启状态"}
             return Response(rst, status=status.HTTP_200_OK)
+        if oauth_service is not None and is_identity_type(oauth_service.oauth_type):
+            return identity_error_response(IdentityError("invalid_flow"))
         # NOTE: request.user is User|AnonymousUser; auth guarantees authenticated user (backlog).
         user_id = request.user.user_id  # type: ignore[union-attr]
         # NOTE: service_id is str|None; repo expects str (backlog).
