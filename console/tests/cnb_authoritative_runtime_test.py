@@ -70,6 +70,24 @@ class CNBAPIAuthorityTests(TestCase):
         self.assertEqual(policy["python"]["cpython"]["images"], self.images)
         summary = cnb_build.summarize_build_env("Python", "cnb", {}, policy)
         self.assertEqual(summary["builder_image"], self.images["builder"])
+        php_policy = cnb_build.build_cnb_version_policy("PHP", [{
+            "lang": "php",
+            "version": "8.3",
+            "build_strategy": "cnb",
+            "show": True,
+            "is_allowed": True,
+            "is_available": True,
+            "first_choice": True,
+            "supported_architectures": ["amd64", "arm64"],
+            "cnb_runtime": {
+                "state": "verified",
+                "identity": "c" * 64,
+                "images": self.images
+            }
+        }], [], "arm64")
+        self.assertEqual(php_policy["php"]["php"]["images"], self.images)
+        self.assertEqual(php_policy["php"]["php"]["visible_versions"], ["8.3"])
+        self.assertEqual(cnb_build.summarize_build_env("PHP", "cnb", {}, php_policy)["builder_image"], self.images["builder"])
 
     def test_summary_never_invents_images_without_ready_api_evidence(self):
         for language in ("Python", "PHP", "Node.js"):
