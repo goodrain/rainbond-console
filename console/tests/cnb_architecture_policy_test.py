@@ -20,11 +20,11 @@ class CNBArchitecturePolicyTests(TestCase):
         result.update(kwargs)
         return result
 
-    def test_php_capability_and_arm_target_are_preserved_without_hiding_versions(self):
+    def test_php_capability_and_arm_target_exclude_versions_without_arm_support(self):
         policy = build_cnb_version_policy("PHP", [self.record(["amd64"])], [], target_architecture="arm64")
         runtime = policy["php"]["php"]
-        self.assertEqual(runtime["visible_versions"], ["8.3"])
-        self.assertEqual(runtime["allowed_versions"], ["8.3"])
+        self.assertEqual(runtime["visible_versions"], [])
+        self.assertEqual(runtime["allowed_versions"], [])
         self.assertEqual(runtime["supported_architectures"], ["amd64"])
         self.assertEqual(runtime["target_architecture"], "arm64")
         snapshot = policy_summary_to_snapshot("PHP", policy)
@@ -48,9 +48,19 @@ class CNBArchitecturePolicyTests(TestCase):
                 policy = build_cnb_version_policy("PHP", [self.record(architectures)], [], target_architecture="arm64")
                 self.assertEqual(policy["php"]["php"]["supported_architectures"], [])
 
-    def test_mixed_record_capabilities_use_only_common_supported_architectures(self):
+    def test_mixed_record_capabilities_report_the_language_support_union(self):
         policy = build_cnb_version_policy("PHP", [self.record(["amd64", "arm64"]), self.record(["amd64"], version="8.4")], [])
-        self.assertEqual(policy["php"]["php"]["supported_architectures"], ["amd64"])
+        self.assertEqual(policy["php"]["php"]["supported_architectures"], ["amd64", "arm64"])
+
+    def test_versions_follow_actual_target_support_without_blocking_a_supported_older_version(self):
+        rows = [self.record(["amd64", "arm64"]), self.record(["amd64"], version="8.4", first_choice=False)]
+        policy = build_cnb_version_policy("PHP", rows, [], target_architecture="arm64")["php"]["php"]
+        self.assertEqual(policy["visible_versions"], ["8.3"])
+        self.assertEqual(policy["allowed_versions"], ["8.3"])
+        self.assertEqual(policy["supported_architectures"], ["amd64", "arm64"])
+        self.assertEqual(policy["default_version"], "8.3")
+        policy = build_cnb_version_policy("PHP", rows, [], target_architecture="amd64")["php"]["php"]
+        self.assertEqual(policy["visible_versions"], ["8.3", "8.4"])
 
     def test_unrelated_slug_or_invalid_record_does_not_change_capability(self):
         policy = build_cnb_version_policy(

@@ -756,7 +756,8 @@ class BuildSourceinfo(AppBaseView):
             bean = {}
         bean.setdefault("cnb_version_policy", {})
         build_strategy = bean.get("build_strategy") or getattr(self.service, "build_strategy", "") or ""
-        build_summary = summarize_build_env(self.service.language, build_strategy, bean.get("build_env_dict", {}))
+        build_summary = summarize_build_env(
+            self.service.language, build_strategy, bean.get("build_env_dict", {}), bean.get("cnb_version_policy"))
         bean.setdefault("builder_image", build_summary.get("builder_image", ""))
         bean.setdefault("yaml_observable", build_summary.get("yaml_observable", {}))
         bean.setdefault("start_command_source", build_summary.get("start_command_source", ""))

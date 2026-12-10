@@ -4289,6 +4289,53 @@
       "status": "active"
     },
     {
+      "id": "console.cnb-build.api-authority",
+      "title": "Console uses prepared API CNB inventory and selected image evidence",
+      "title_zh": "Console uses prepared API CNB inventory and selected image evidence",
+      "interface_type": "workflow",
+      "interface": "console.services.service_services.BaseService._get_cnb_version_policy",
+      "code_paths": [
+        "console/services/service_services.py",
+        "console/utils/cnb_build.py",
+        "console/views/app_overview.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/cnb_authoritative_runtime_test.py",
+          "selector": "CNBAPIAuthorityTests"
+        },
+        {
+          "path": "console/tests/buildsource_info_test.py",
+          "selector": "BuildSourceInfoServiceTests.test_slug_build_info_does_not_depend_on_cnb_readiness"
+        }
+      ],
+      "test_type": "regression",
+      "status": "active"
+    },
+    {
+      "id": "console.cnb-build.architecture-transport",
+      "title": "Pass CNB component architecture through the existing language endpoint",
+      "title_zh": "Pass CNB component architecture through the existing language endpoint",
+      "interface_type": "workflow",
+      "interface": "www.apiclient.regionapi.RegionInvokeApi.get_lang_version",
+      "code_paths": [
+        "console/services/region_lang_version.py",
+        "www/apiclient/regionapi.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/cnb_authoritative_runtime_test.py",
+          "selector": "CNBAPIAuthorityTests.test_region_language_helper_passes_target_architecture_to_existing_endpoint"
+        },
+        {
+          "path": "console/tests/cnb_authoritative_runtime_test.py",
+          "selector": "CNBAPIAuthorityTests.test_region_http_client_encodes_optional_architecture"
+        }
+      ],
+      "test_type": "regression",
+      "status": "active"
+    },
+    {
       "id": "console.cnb-build.auto-set-build-type",
       "title": "Auto set CNB build type from build parameters",
       "title_zh": "根据构建参数自动设置 CNB 构建类型",

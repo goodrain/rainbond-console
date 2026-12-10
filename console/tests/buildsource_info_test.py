@@ -128,7 +128,7 @@ class BuildSourceInfoServiceTests(TestCase):
         policy = service_module.base_service._get_cnb_version_policy(DummyTenant(), service)
         self.assertEqual(policy["php"]["php"]["supported_architectures"], ["amd64"])
         self.assertEqual(policy["php"]["php"]["target_architecture"], "arm64")
-        self.assertEqual(policy["php"]["php"]["visible_versions"], ["8.3"])
+        self.assertEqual(policy["php"]["php"]["visible_versions"], [])
 
     def test_build_infos_attach_cnb_version_policy(self):
         service_module = self.import_service_module()
@@ -144,12 +144,22 @@ class BuildSourceInfoServiceTests(TestCase):
                     "default_version": "3.11"
                 }
             }})
-        self.assertEqual(build_infos["svc-1"]["builder_image"],
-                         "registry.cn-hangzhou.aliyuncs.com/goodrain/ubuntu-noble-builder:0.0.72")
+        self.assertEqual(build_infos["svc-1"]["builder_image"], "")
         self.assertEqual(build_infos["svc-1"]["start_command_source"], "buildpack-default")
         self.assertEqual(build_infos["svc-1"]["yaml_observable"]["annotations"]["rainbond.io/cnb-language"], "python")
         self.assertNotIn("build_migration_status", build_infos["svc-1"])
         self.assertNotIn("build_migration_message", build_infos["svc-1"])
+
+    # capability_id: console.cnb-build.api-authority
+    def test_slug_build_info_does_not_depend_on_cnb_readiness(self):
+        service = DummyService()
+        service.build_strategy = "slug"
+        service_module = self.import_service_module_with_service(service)
+        loader = sys.modules["console.services.region_lang_version"].region_lang_version.show_long_version
+        loader.side_effect = RuntimeError("CNB not ready")
+        result = service_module.base_service.get_build_infos(DummyTenant(), ["svc-1"])
+        self.assertEqual(result["svc-1"]["build_strategy"], "slug")
+        loader.assert_not_called()
 
     def test_java_build_infos_use_cnb_long_version_records(self):
         service_repo = MagicMock()

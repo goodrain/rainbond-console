@@ -230,6 +230,8 @@
 | console.cleanup.upload-package-size-projection | Keep package and chunk sizes separate without counting events twice | active | regression | upload_resources | console/tests/cleanup_upload_inventory_test.py::UploadInventoryTests.test_package_size_is_separate_from_chunks_and_event_is_unique |
 | console.cleanup.upload-size-projection | Preserve actual upload sizes without granting deletion | active | regression | upload_resources | console/tests/cleanup_upload_inventory_test.py::UploadInventoryTests.test_actual_size_and_unavailable_measurements_remain_distinct |
 | console.cleanup.writer-runtime-announcement | Announce only verified Console Pod identity through the private Region client | active | regression | console.services.cleanup_writer_registration.announce_console_writer | console/tests/cleanup_writer_registration_test.py |
+| console.cnb-build.api-authority | Console uses prepared API CNB inventory and selected image evidence | active | regression | console.services.service_services.BaseService._get_cnb_version_policy | console/tests/cnb_authoritative_runtime_test.py::CNBAPIAuthorityTests<br>console/tests/buildsource_info_test.py::BuildSourceInfoServiceTests.test_slug_build_info_does_not_depend_on_cnb_readiness |
+| console.cnb-build.architecture-transport | Pass CNB component architecture through the existing language endpoint | active | regression | www.apiclient.regionapi.RegionInvokeApi.get_lang_version | console/tests/cnb_authoritative_runtime_test.py::CNBAPIAuthorityTests.test_region_language_helper_passes_target_architecture_to_existing_endpoint<br>console/tests/cnb_authoritative_runtime_test.py::CNBAPIAuthorityTests.test_region_http_client_encodes_optional_architecture |
 | console.cnb-build.auto-set-build-type | 根据构建参数自动设置 CNB 构建类型 | active | regression | console.utils.cnb_build.has_cnb_build_params | console/tests/cnb_build_test.py::BuildTypeAutoSetTestCase.test_auto_set_build_type_cnb_for_node_language |
 | console.cnb-build.detect-build-params | 识别 CNB 构建参数 | active | regression | console.utils.cnb_build.has_cnb_build_params | console/tests/cnb_build_test.py::CNBParamsDetectionTestCase.test_node_language_detects_cnb_params<br>console/tests/cnb_build_test.py::CNBParamsDetectionTestCase.test_non_cnb_language_ignores_stale_cnb_params<br>console/tests/cnb_build_test.py::CNBParamsDetectionTestCase.test_empty_build_env_dict_has_no_cnb_params<br>console/tests/cnb_build_test.py::CNBParamsDetectionTestCase.test_each_supported_cnb_param_is_detected_for_node_language |
 | console.cnb-build.detect-supported-language | 识别支持 CNB 的构建语言 | active | regression | console.utils.cnb_build.is_cnb_language | console/tests/cnb_build_test.py::CNBLanguageDetectionTestCase.test_nodejs_language_is_cnb<br>console/tests/cnb_build_test.py::CNBLanguageDetectionTestCase.test_static_language_is_cnb |
@@ -3125,6 +3127,26 @@
 - 业务入口: `console.services.cleanup_writer_registration.announce_console_writer`
 - 代码路径: `console/services/cleanup_writer_registration.py`, `console/views/cleanup_inventory.py`, `www/apiclient/regionapi.py`
 - 测试路径: `console/tests/cleanup_writer_registration_test.py`
+
+### Console uses prepared API CNB inventory and selected image evidence
+
+- Capability ID: `console.cnb-build.api-authority`
+- 状态: `active`
+- 测试类型: `regression`
+- 接口类型: `workflow`
+- 业务入口: `console.services.service_services.BaseService._get_cnb_version_policy`
+- 代码路径: `console/services/service_services.py`, `console/utils/cnb_build.py`, `console/views/app_overview.py`
+- 测试路径: `console/tests/cnb_authoritative_runtime_test.py::CNBAPIAuthorityTests`, `console/tests/buildsource_info_test.py::BuildSourceInfoServiceTests.test_slug_build_info_does_not_depend_on_cnb_readiness`
+
+### Pass CNB component architecture through the existing language endpoint
+
+- Capability ID: `console.cnb-build.architecture-transport`
+- 状态: `active`
+- 测试类型: `regression`
+- 接口类型: `workflow`
+- 业务入口: `www.apiclient.regionapi.RegionInvokeApi.get_lang_version`
+- 代码路径: `console/services/region_lang_version.py`, `www/apiclient/regionapi.py`
+- 测试路径: `console/tests/cnb_authoritative_runtime_test.py::CNBAPIAuthorityTests.test_region_language_helper_passes_target_architecture_to_existing_endpoint`, `console/tests/cnb_authoritative_runtime_test.py::CNBAPIAuthorityTests.test_region_http_client_encodes_optional_architecture`
 
 ### 根据构建参数自动设置 CNB 构建类型
 

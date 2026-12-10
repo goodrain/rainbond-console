@@ -53,10 +53,16 @@ class BaseService(object):
         try:
             response = region_lang_version.show_long_version(
                 tenant.enterprise_id, service.service_region, definition["lang_key"],  # type: ignore[arg-type]
-                "cnb")  # type: ignore[arg-type]  # NOTE: Optional region_name (latent)
+                "cnb", architecture=getattr(service, "arch", "") or "")  # type: ignore[arg-type]
             records = response.get("list", []) if isinstance(response, dict) else []
         except Exception as err:
-            logger.debug("load enterprise cnb version policy failed: %s", err)
+            reason = "构建环境尚未就绪，请稍后重试或联系管理员检查镜像准备状态"
+            body = getattr(err, "body", None)
+            if getattr(err, "status", None) == 503 and isinstance(body, dict):
+                detail = body.get("msg")
+                if isinstance(detail, str) and 0 < len(detail) <= 512 and not any(char in detail for char in ("\r", "\n")):
+                    reason = detail
+            raise ServiceHandleException(status_code=503, msg="cnb build environment unavailable", msg_show=reason) from None
 
         return build_cnb_version_policy(language, records, [], target_architecture=getattr(service, "arch", "") or "")
 
@@ -397,14 +403,14 @@ class BaseService(object):
                     bean["group_key"] = app.app_id
                     bean["app_version"] = service_source.version
                     bean["version"] = service_source.version
-            cnb_version_policy = self._get_cnb_version_policy(tenant, service)
+            cnb_version_policy = self._get_cnb_version_policy(tenant, service) if bean.get("build_strategy") == "cnb" else {}
             if bean.get("build_strategy") == "cnb":
                 build_env_dict = self.reconcile_cnb_build_envs(
                     tenant, service, build_env_dict, cnb_version_policy, validate=False, persist=True)
                 bean["build_env_dict"] = build_env_dict
             if cnb_version_policy:
                 bean["cnb_version_policy"] = cnb_version_policy
-            build_summary = summarize_build_env(service.language, bean.get("build_strategy"), build_env_dict)
+            build_summary = summarize_build_env(service.language, bean.get("build_strategy"), build_env_dict, cnb_version_policy)
             bean["builder_image"] = build_summary.get("builder_image", "")
             bean["yaml_observable"] = build_summary.get("yaml_observable", {})
             bean["start_command_source"] = build_summary.get("start_command_source", "")
