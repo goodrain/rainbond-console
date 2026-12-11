@@ -44,12 +44,14 @@ MUTABLE_TOOL_POLICY: Dict[str, ToolAuditSpec] = {
     "rainbond_create_component_from_package": _write("medium", "component"),
     "rainbond_create_component_from_source": _write("medium", "component"),
     "rainbond_create_gateway_rules": _write("medium", "app"),
+    "rainbond_create_kubeblocks_cluster": _write("medium", "app", "kubeblocks_cluster"),
     "rainbond_create_region": _write("medium", "enterprise"),
     "rainbond_delete_app": _write("high", "app"),
     "rainbond_delete_app_share_record": _write("high", "app"),
     "rainbond_delete_app_version_rollback_record": _write("high", "app"),
     "rainbond_delete_app_version_snapshot": _write("high", "app"),
     "rainbond_delete_component": _write("high", "component"),
+    "rainbond_delete_kubeblocks_cluster": _write("high", "app", "kubeblocks_cluster"),
     "rainbond_delete_package_upload": _write("low", "component"),
     "rainbond_delete_region": _write("high", "enterprise"),
     "rainbond_deploy_app_upgrade_record": _write("medium", "app"),
@@ -110,6 +112,10 @@ READ_ONLY_TOOL_POLICY: Dict[str, ToolAuditSpec] = {
     "rainbond_get_ai_engine_gpu_device_timeseries": _read("team", "ai_engine_gpu"),
     "rainbond_list_ai_engine_gpu_instance_bindings": _read("team", "ai_engine_gpu"),
     "rainbond_list_ai_engine_gpu_instance_usage": _read("team", "ai_engine_gpu"),
+    "rainbond_list_kubeblocks_engines": _read("team", "kubeblocks_engine"),
+    "rainbond_get_kubeblocks_connection": _read("component", "kubeblocks_cluster"),
+    "rainbond_get_cnb_build_capabilities": _read("team", "cnb_build"),
+    "rainbond_validate_app_topology_plan": _read("app", "app_topology"),
 }
 
 READ_ONLY_TOOL_NAMES: FrozenSet[str] = frozenset({
