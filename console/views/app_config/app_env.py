@@ -33,7 +33,7 @@ from console.utils.cache_decorators import never_cache
 from rest_framework.request import Request
 from rest_framework.response import Response
 from www.utils.return_message import general_message
-from console.exception.main import AbortRequest
+from console.exception.main import AbortRequest, ServiceHandleException
 
 logger = logging.getLogger("default")
 
@@ -495,14 +495,30 @@ class AppBuildEnvView(AppBaseView):
         build_env_dict = normalize_php_cnb_env_dict_for_response(build_env_dict, self.service.language, build_strategy)
         build_env_dict = normalize_golang_cnb_env_dict_for_response(build_env_dict, self.service.language, build_strategy)
         build_env_dict = normalize_dotnet_cnb_env_dict_for_response(build_env_dict, self.service.language, build_strategy)
-        cnb_version_policy = base_service._get_cnb_version_policy(self.tenant, self.service) if build_strategy == "cnb" else {}
+        cnb_version_policy: dict = {}
+        cnb_unavailable_reason = ""
         if build_strategy == "cnb":
-            # Reading the page must not pin the current default; saving and
-            # building persist the reconciled values.
-            build_env_dict = base_service.reconcile_cnb_build_envs(
-                self.tenant, self.service, build_env_dict, cnb_version_policy, validate=False)
-        result = general_message(200, "success", "查询成功", bean=compose_build_env_response(
-            build_env_dict, build_strategy, cnb_version_policy))
+            try:
+                cnb_version_policy = base_service._get_cnb_version_policy(self.tenant, self.service)
+                # Reading the page must not pin the current default; saving and
+                # building persist the reconciled values.
+                build_env_dict = base_service.reconcile_cnb_build_envs(
+                    self.tenant, self.service, build_env_dict, cnb_version_policy, validate=False)
+            except ServiceHandleException as err:
+                if getattr(err, "status_code", None) != 503:
+                    raise
+                cnb_unavailable_reason = getattr(err, "msg_show", None) or "构建环境尚未就绪，请稍后重试或联系管理员检查镜像准备状态"
+                logger.warning("cnb build environment unavailable while loading build envs for service %s: %s",
+                               self.service.service_id, cnb_unavailable_reason)
+        bean = compose_build_env_response(build_env_dict, build_strategy, cnb_version_policy)
+        if cnb_unavailable_reason:
+            bean["cnb_runtime"] = {
+                "state": "unavailable",
+                "ready": False,
+                "message": cnb_unavailable_reason,
+            }
+            bean["cnb_warning"] = cnb_unavailable_reason
+        result = general_message(200, "success", "查询成功", bean=bean)
         return Response(result, status=result["code"])
 
     # 全量更新，build_env_dict必须为包含环境变量

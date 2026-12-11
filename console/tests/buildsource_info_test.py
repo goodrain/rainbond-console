@@ -41,6 +41,14 @@ class DummyRegionInvokeApi(object):
     pass
 
 
+class DummyServiceHandleException(Exception):
+    def __init__(self, msg="", msg_show="", status_code=400, **kwargs):
+        self.msg = msg
+        self.msg_show = msg_show
+        self.status_code = status_code
+        super(DummyServiceHandleException, self).__init__(msg_show or msg)
+
+
 def install_stub(module_name, **attrs):
     module = types.ModuleType(module_name)
     for key, value in attrs.items():
@@ -81,7 +89,7 @@ class BuildSourceInfoServiceTests(TestCase):
             "console.exception.main",
             AbortRequest=Exception,
             RbdAppNotFound=Exception,
-            ServiceHandleException=Exception,
+            ServiceHandleException=DummyServiceHandleException,
         )
         install_stub("console.repositories.app", service_repo=service_repo, service_source_repo=service_source_repo)
         install_stub("console.repositories.service_repo", service_repo=service_repo)
@@ -177,7 +185,7 @@ class BuildSourceInfoServiceTests(TestCase):
             "console.exception.main",
             AbortRequest=Exception,
             RbdAppNotFound=Exception,
-            ServiceHandleException=Exception,
+            ServiceHandleException=DummyServiceHandleException,
         )
         install_stub("console.repositories.app", service_repo=service_repo, service_source_repo=service_source_repo)
         install_stub("console.repositories.service_repo", service_repo=service_repo)
@@ -262,3 +270,33 @@ class BuildSourceInfoServiceTests(TestCase):
             build_infos["svc-1"]["git_url"],
             "https://github.com/duxianwei520/react.git",
         )
+
+    def test_cnb_unavailable_503_degrades_gracefully_on_build_source_info(self):
+        service = DummyService()
+        service_module = self.import_service_module_with_service(service)
+        loader = sys.modules["console.services.region_lang_version"].region_lang_version.show_long_version
+        error = RuntimeError("region api 503")
+        error.status = 503
+        error.body = {"msg": "build environment is preparing"}
+        loader.side_effect = error
+
+        build_infos = service_module.base_service.get_build_infos(DummyTenant(), ["svc-1"])
+
+        bean = build_infos["svc-1"]
+        self.assertEqual(bean["git_url"], "https://example.com/demo.git")
+        self.assertEqual(bean["code_version"], "main")
+        self.assertEqual(bean["build_strategy"], "cnb")
+        self.assertEqual(bean["language"], "Python")
+        self.assertEqual(bean["builder_image"], "")
+        self.assertNotIn("cnb_version_policy", bean)
+        self.assertEqual(bean["cnb_runtime"], {
+            "state": "unavailable",
+            "ready": False,
+            "message": "build environment is preparing",
+        })
+        self.assertEqual(bean["cnb_warning"], "build environment is preparing")
+        service_module.env_var_repo.update_or_create_env_var.assert_not_called()
+
+        with self.assertRaises(DummyServiceHandleException) as ctx:
+            service_module.base_service._get_cnb_version_policy(DummyTenant(), service)
+        self.assertEqual(ctx.exception.status_code, 503)
