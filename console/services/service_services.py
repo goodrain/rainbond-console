@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 import json
 import logging
-from typing import Any, Optional
+from typing import Any, Optional, Tuple
 from urllib.parse import urlsplit, urlunsplit
 
 from www.models.main import TenantServiceInfo, Tenants
@@ -65,6 +65,22 @@ class BaseService(object):
             raise ServiceHandleException(status_code=503, msg="cnb build environment unavailable", msg_show=reason) from None
 
         return build_cnb_version_policy(language, records, [], target_architecture=getattr(service, "arch", "") or "")
+
+    def _get_cnb_version_policy_optional(
+        self, tenant: Tenants, service: TenantServiceInfo, language: Optional[str] = None
+    ) -> Tuple[dict, str]:
+        try:
+            return self._get_cnb_version_policy(tenant, service, language=language), ""
+        except ServiceHandleException as err:
+            if getattr(err, "status_code", None) != 503:
+                raise
+            reason = getattr(err, "msg_show", None) or "构建环境尚未就绪，请稍后重试或联系管理员检查镜像准备状态"
+            logger.warning(
+                "cnb build environment unavailable while inspecting service %s: %s",
+                getattr(service, "service_id", ""),
+                reason,
+            )
+            return {}, str(reason)
 
     def reconcile_cnb_build_envs(self, tenant: Tenants, service: TenantServiceInfo, envs: Optional[dict],
                                  summary: Optional[dict] = None, current_envs: Optional[dict] = None,
@@ -403,13 +419,23 @@ class BaseService(object):
                     bean["group_key"] = app.app_id
                     bean["app_version"] = service_source.version
                     bean["version"] = service_source.version
-            cnb_version_policy = self._get_cnb_version_policy(tenant, service) if bean.get("build_strategy") == "cnb" else {}
+            cnb_version_policy: dict = {}
+            cnb_unavailable_reason = ""
             if bean.get("build_strategy") == "cnb":
-                build_env_dict = self.reconcile_cnb_build_envs(
-                    tenant, service, build_env_dict, cnb_version_policy, validate=False, persist=True)
-                bean["build_env_dict"] = build_env_dict
+                cnb_version_policy, cnb_unavailable_reason = self._get_cnb_version_policy_optional(tenant, service)
+                if not cnb_unavailable_reason:
+                    build_env_dict = self.reconcile_cnb_build_envs(
+                        tenant, service, build_env_dict, cnb_version_policy, validate=False, persist=True)
+                    bean["build_env_dict"] = build_env_dict
             if cnb_version_policy:
                 bean["cnb_version_policy"] = cnb_version_policy
+            if cnb_unavailable_reason:
+                bean["cnb_runtime"] = {
+                    "state": "unavailable",
+                    "ready": False,
+                    "message": cnb_unavailable_reason,
+                }
+                bean["cnb_warning"] = cnb_unavailable_reason
             build_summary = summarize_build_env(service.language, bean.get("build_strategy"), build_env_dict, cnb_version_policy)
             bean["builder_image"] = build_summary.get("builder_image", "")
             bean["yaml_observable"] = build_summary.get("yaml_observable", {})

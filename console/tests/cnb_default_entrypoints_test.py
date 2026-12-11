@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 class ConfigurationError(Exception):
     def __init__(self, **kwargs):
         self.status_code = kwargs["status_code"]
+        self.msg_show = kwargs["msg_show"]
         super().__init__(kwargs["msg_show"])
 
 
@@ -88,7 +89,8 @@ class CNBDefaultEntrypointTests(TestCase):
         scope.update({"env_var_service": env_service, "base_service": self.base, "service_repo": mock.Mock(),
                       "source_build_state_service": mock.Mock(), "operation_log_service": mock.Mock(),
                       "Operation": SimpleNamespace(CHANGE="change"), "json": __import__("json"),
-                      "general_message": lambda code, msg, text, **kwargs: {"code": code},
+                      "ServiceHandleException": ConfigurationError, "logger": mock.Mock(),
+                      "general_message": lambda code, msg, text, **kwargs: {"code": code, **kwargs},
                       "Response": lambda body, **kwargs: SimpleNamespace(data=body)})
         scope["never_cache"] = lambda func: func
         view_class = production_methods("views/app_config/app_env.py", "AppBuildEnvView", ["get", "put"], scope)
@@ -130,3 +132,30 @@ class CNBDefaultEntrypointTests(TestCase):
         self.assertEqual(error.exception.status_code, 409)
         self.assertTrue(all(not item.delete.called for item in records))
         env_service.add_service_build_env_var.assert_not_called()
+
+    def test_reading_build_envs_degrades_gracefully_on_503_while_put_fails_fast(self):
+        view, env_service, records = self.view()
+
+        def unavailable(*args, **kwargs):
+            raise ConfigurationError(status_code=503, msg="cnb build environment unavailable",
+                                     msg_show="build environment is preparing")
+
+        self.base._get_cnb_version_policy = unavailable
+        result = view.get(SimpleNamespace(data={}))
+        self.assertEqual(result.data["code"], 200)
+        bean = result.data["bean"]
+        self.assertEqual(bean["build_strategy"], "cnb")
+        self.assertNotIn("cnb_version_policy", bean)
+        self.assertEqual(bean["cnb_runtime"], {
+            "state": "unavailable",
+            "ready": False,
+            "message": "build environment is preparing",
+        })
+        self.assertEqual(bean["cnb_warning"], "build environment is preparing")
+        self.assertTrue(all(not item.delete.called for item in records))
+
+        with self.assertRaises(ConfigurationError) as error:
+            view.put(SimpleNamespace(data={"build_env_dict": {
+                "CNB_NODE_VERSION": "24.13.0", "CNB_RUNTIME_VERSION_SOURCE": "default"}}))
+        self.assertEqual(error.exception.status_code, 503)
+        self.assertTrue(all(not item.delete.called for item in records))
