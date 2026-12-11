@@ -337,6 +337,8 @@ class AppPortService(object):
                 else:
                     return code, msg, None
 
+        if isinstance(protocol, str) and protocol.strip().lower() == "stream":
+            protocol = "tcp"
         service_port = {
             "tenant_id": tenant.tenant_id,
             "service_id": service.service_id,

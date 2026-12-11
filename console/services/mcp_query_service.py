@@ -54,6 +54,7 @@ from console.services.helm_app_yaml import helm_app_service
 from console.services.market_app_service import market_app_service
 from console.services.mcp_ai_engine_tools import mcp_ai_engine_tools
 from console.services.mcp_failure_classifier import classify_failure
+from console.services.mcp_platform_capability_tools import mcp_platform_capability_tools
 from console.services.mcp_platform_plugin_tools import mcp_platform_plugin_tools
 from console.services.package_component_service import package_component_service
 from console.services.package_upload_tool_service import package_upload_tool_service
@@ -126,8 +127,8 @@ class MCPQueryService(object):
                                                     "而是沿用组件当前的 min_memory/min_cpu。")
     PORT_ACTION_ENUM = ("open_outer", "only_open_outer", "close_outer", "open_inner", "close_inner", "change_protocol",
                         "change_port_alias")
-    PORT_PROTOCOL_ENUM = ("http", "https", "stream", "grpc")
-    PORT_PROTOCOL_DESCRIPTION = "端口协议，仅支持小写: http、https、stream、grpc。"
+    PORT_PROTOCOL_ENUM = ("http", "https", "tcp", "udp", "tcp+udp", "grpc")
+    PORT_PROTOCOL_DESCRIPTION = "端口协议，仅支持小写: http、https、tcp、udp、tcp+udp、grpc（历史别名 stream 自动归一化为 tcp）。"
     PORT_ACTION_ALIASES = {
         "open_public": "open_outer",
         "open_outer": "open_outer",
@@ -384,6 +385,7 @@ class MCPQueryService(object):
             ] + tools
         tools.extend(mcp_platform_plugin_tools.list_tools(user))
         tools.extend(mcp_ai_engine_tools.list_tools(user))
+        tools.extend(mcp_platform_capability_tools.list_tools(user))
         if is_rainskills_invocation():
             tools = [tool for tool in tools if tool["name"] not in self.RAINSKILLS_HIDDEN_TOOL_NAMES]
         return tools
@@ -427,6 +429,8 @@ class MCPQueryService(object):
             return mcp_platform_plugin_tools.call_tool(user, name, arguments)
         if mcp_ai_engine_tools.handles(name):
             return mcp_ai_engine_tools.call_tool(user, name, arguments)
+        if mcp_platform_capability_tools.handles(name):
+            return mcp_platform_capability_tools.call_tool(user, name, arguments, host_service=self)
 
         if name == "rainbond_get_current_user":
             return self.get_current_user(user)
@@ -2136,7 +2140,7 @@ class MCPQueryService(object):
             }
         if operation == "add":
             port = self._require_int(arguments, "port")
-            protocol = self._require_string(arguments, "protocol")
+            protocol = self._normalize_port_protocol(arguments.get("protocol"))
             port_alias = arguments.get("port_alias", "") or ""
             is_inner_service = bool(arguments.get("is_inner_service", False))
             code, msg, port_info = port_service.add_service_port(team, service, port, protocol, port_alias, is_inner_service,
@@ -3448,7 +3452,11 @@ class MCPQueryService(object):
         if repo_url:
             if service.service_source == "source_code":
                 service.git_url = repo_url
-                service.code_version = build_info.get("branch", "master")
+                branch = build_info.get("branch")
+                if isinstance(branch, str) and branch.strip():
+                    service.code_version = branch.strip()
+                elif not getattr(service, "code_version", None):
+                    service.code_version = "master"
             elif service.service_source in ("docker_run", "docker_compose", "docker_image"):
                 service.image = repo_url
             service.save()
@@ -5261,6 +5269,8 @@ class MCPQueryService(object):
         if not isinstance(protocol, str) or not protocol.strip():
             raise ServiceHandleException(msg="invalid protocol", msg_show="参数protocol无效", status_code=400)
         normalized = protocol.strip().lower()
+        if normalized == "stream":
+            return "tcp"
         if normalized in self.PORT_PROTOCOL_ENUM:
             return normalized
         raise ServiceHandleException(

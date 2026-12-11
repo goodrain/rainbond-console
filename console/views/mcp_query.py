@@ -330,10 +330,11 @@ class MCPQueryRPCMixin(object):
                 })
 
             try:
+                detail_level = str(arguments.get("detail_level") or "full")
                 data = self._call_tool(user, tool_name, arguments, request_meta=request_meta)
                 return self._jsonrpc_result(request_id, {
                     "isError": False,
-                    "content": [{"type": "text", "text": render_result_text(data)}],
+                    "content": [{"type": "text", "text": render_result_text(data, detail_level=detail_level)}],
                     "structuredContent": data,
                 })
             except ServiceHandleException as exc:

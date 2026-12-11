@@ -47,5 +47,5 @@ class RegionProtocolView(RegionTenantHeaderView):
             result = general_message(200, "success", "查询成功", list=list(set(p_list)))
         except Exception as e:
             logger.exception(e)
-            result = general_message(200, "", "查询成功", list=["http", "stream"])
+            result = general_message(200, "", "查询成功", list=["http", "tcp", "udp", "tcp+udp"])
         return Response(result, status=result["code"])

@@ -453,8 +453,8 @@ class MCPQueryServiceToolVisibilityTests(SimpleTestCase):
         protocol_schema = tool["inputSchema"]["properties"]["protocol"]
         port_item_schema = tool["inputSchema"]["properties"]["ports"]["items"]["oneOf"][1]["properties"]["protocol"]
 
-        self.assertEqual(protocol_schema["enum"], ["http", "https", "stream", "grpc"])
-        self.assertEqual(port_item_schema["enum"], ["http", "https", "stream", "grpc"])
+        self.assertEqual(protocol_schema["enum"], ["http", "https", "tcp", "udp", "tcp+udp", "grpc"])
+        self.assertEqual(port_item_schema["enum"], ["http", "https", "tcp", "udp", "tcp+udp", "grpc"])
         self.assertIn("小写", protocol_schema["description"])
 
     # capability_id: console.gateway.port-constraints-schema
@@ -2808,7 +2808,7 @@ class MCPQueryServiceApplicationToolTests(SimpleTestCase):
         self.assertEqual(passed_ports[0]["port"], 80)
         self.assertEqual(passed_ports[0]["protocol"], "http")
         self.assertEqual(passed_ports[1]["port"], 8080)
-        self.assertEqual(passed_ports[1]["protocol"], "stream")
+        self.assertEqual(passed_ports[1]["protocol"], "tcp")
 
     @patch("console.services.mcp_query_service.team_services.get_enterprise_tenant_by_tenant_name")
     @patch("console.services.mcp_query_service.region_services.get_enterprise_region_by_region_name")
@@ -2968,7 +2968,7 @@ class MCPQueryServiceApplicationToolTests(SimpleTestCase):
                     "service_id": "svc-1",
                     "operation": "update_protocol",
                     "port": 80,
-                    "protocol": "tcp",
+                    "protocol": "invalid-proto",
                 },
             )
 

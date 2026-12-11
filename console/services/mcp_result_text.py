@@ -42,6 +42,16 @@ ARRAY_TAIL = 10
 MIN_STRING_KEEP = 240
 MARKER_RESERVE = 320
 DEFAULT_MAX_CHARS = 16_000
+COMPACT_MAX_CHARS = 4_000
+COMPACT_STRIP_KEYS = frozenset({
+    "create_time",
+    "update_time",
+    "tenant_id",
+    "service_region",
+    "order_index",
+    "logo",
+    "note",
+})
 
 
 def _dump(value: Any) -> str:
@@ -95,8 +105,12 @@ def _trim_string(item: Tuple[Any, Any, str], hint: str) -> bool:
     parent, key, value = item
     if isinstance(key, str) and key in PROTECTED_STRING_KEYS:
         return False
-    head = int(len(value) * 0.6)
-    tail = int(len(value) * 0.25)
+    if len(value) <= MIN_STRING_KEEP:
+        return False
+    head = max(80, min(int(len(value) * 0.4), 240))
+    tail = max(40, min(int(len(value) * 0.15), 100))
+    if head + tail + 32 >= len(value):
+        return False
     dropped = len(value) - head - tail
     parent[key] = f"{value[:head]}\n... [truncated {dropped} chars ...]\n{value[-tail:]}"
     if isinstance(parent, dict):
@@ -147,23 +161,38 @@ def _shrink(value: Any, target: int, hint: str) -> Any:
     return value
 
 
+def _compact_node(node: Any) -> Any:
+    if isinstance(node, list):
+        return [_compact_node(item) for item in node]
+    if isinstance(node, dict):
+        return {k: _compact_node(v) for k, v in node.items() if k not in COMPACT_STRIP_KEYS}
+    return node
+
+
 def render_result_text(
     data: Any,
     max_chars: int = DEFAULT_MAX_CHARS,
     hint: str | None = None,
+    detail_level: str = "full",
 ) -> str:
     """Return a valid-JSON text copy of ``data`` bounded to ``max_chars``.
 
-    The input is normalized through JSON first, so non-serializable values are
-    stringified by the same rule as the MCP envelope and the original object is
-    never mutated.
+    When ``detail_level == "compact"``, low-signal metadata fields are stripped
+    from the text copy and the budget tightens to ``COMPACT_MAX_CHARS`` unless
+    a smaller ``max_chars`` is supplied. ``structuredContent`` stays untouched.
     """
-    text = _dump(data)
-    if len(text) <= max_chars:
+    effective_data = data
+    effective_max = max_chars
+    if str(detail_level or "").strip().lower() == "compact":
+        effective_data = _compact_node(json.loads(_dump(data)))
+        effective_max = min(max_chars, COMPACT_MAX_CHARS)
+
+    text = _dump(effective_data)
+    if len(text) <= effective_max:
         return text
 
-    normalized = json.loads(_dump(data))
+    normalized = json.loads(_dump(effective_data))
     hint = hint or ("Narrow the arguments (name/namespace/selector/page_size/limit) and "
                     "retry; the result was truncated.")
-    shrunk = _shrink(normalized, max(1_000, max_chars - MARKER_RESERVE), hint)
+    shrunk = _shrink(normalized, max(1_000, effective_max - MARKER_RESERVE), hint)
     return _dump(shrunk)
