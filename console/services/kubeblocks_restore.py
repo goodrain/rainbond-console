@@ -92,7 +92,7 @@ def restore(service, tenant, user, region, source, backup):
             # was allocated. Never issue a Cluster delete for an ambiguous result.
             operation.phase = "rejected"
             operation.save()
-            target.delete()
+            service._delete_local_component_metadata(target)
             return response(operation)
     if target is None:
         return 409, {"msg_show": "恢复组件不存在；恢复记录已保留，请检查后处理", "bean": {"restore_state": operation.phase}}
@@ -147,18 +147,18 @@ def reconcile(service, tenant, user, operation, target):
             stage = "waiting_connection"
             target.create_status = "complete"
             target.save(update_fields=["create_status"])
-            service._add_database_env_vars(tenant,
-                                           user,
-                                           operation.region,
-                                           target,
-                                           connect_ctx=connection,
-                                           database_type=operation.engine)
             service._configure_service_ports(tenant,
                                              user,
                                              operation.region,
                                              target,
                                              connect_ctx=connection,
                                              database_type=operation.engine)
+            service._add_database_env_vars(tenant,
+                                           user,
+                                           operation.region,
+                                           target,
+                                           connect_ctx=connection,
+                                           database_type=operation.engine)
             stage = "waiting_deploy"
             if not operation.progress.get("deploy"):
                 result = service._deploy_component(tenant, target, user)

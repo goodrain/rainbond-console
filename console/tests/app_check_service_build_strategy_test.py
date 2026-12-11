@@ -441,13 +441,35 @@ class AppCheckServiceBuildStrategyTests(TestCase):
         domain_service.create_default_gateway_rule.assert_not_called()
         port_service.defalut_open_outer.assert_called_once_with(self.tenant, service, region, port, app)
 
+    @patch("console.services.region_lang_version.region_lang_version.show_long_version")
     @patch.object(app_check_service_module, "env_var_service")
-    def test_sync_cnb_build_envs_cleans_build_rows_without_runtime_env_delete_calls(self, env_var_service):
+    def test_sync_cnb_build_envs_cleans_build_rows_without_runtime_env_delete_calls(
+            self, env_var_service, show_long_version):
         service = DummyService(build_strategy="cnb")
         service.language = "Node.js"
         existing_cnb_env = Mock(attr_name="CNB_FRAMEWORK", attr_value="nextjs")
         existing_build_type = Mock(attr_name="BUILD_TYPE", attr_value="cnb")
         env_var_service.get_service_build_envs.return_value = [existing_cnb_env, existing_build_type]
+        show_long_version.return_value = {
+            "list": [{
+                "lang": "node",
+                "version": "24.13.0",
+                "build_strategy": "cnb",
+                "show": True,
+                "is_allowed": True,
+                "is_available": True,
+                "first_choice": True,
+                "supported_architectures": ["amd64", "arm64"],
+                "cnb_runtime": {
+                    "state": "verified",
+                    "identity": "a" * 64,
+                    "images": {
+                        "builder": "registry.example/ubuntu-noble-builder:0.0.238@sha256:" + "a" * 64,
+                        "run": "registry.example/ubuntu-noble-run:0.0.238@sha256:" + "b" * 64,
+                    },
+                },
+            }]
+        }
 
         self.service_helper.sync_cnb_build_envs(
             self.tenant, service, {
@@ -467,6 +489,8 @@ class AppCheckServiceBuildStrategyTests(TestCase):
                 }
             })
 
+        show_long_version.assert_called_once_with(
+            self.tenant.enterprise_id, service.service_region, "node", "cnb", architecture="")
         existing_cnb_env.delete.assert_called_once_with()
         existing_build_type.delete.assert_not_called()
         env_var_service.delete_env_by_attr_name.assert_not_called()

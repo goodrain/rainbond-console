@@ -190,10 +190,12 @@ class ErrClusterLackOfMemory(ErrInsufficientResource):
 
 class ErrTenantLackOfMemory(ErrInsufficientResource):
     def __init__(self):
-        super(ErrTenantLackOfMemory, self).__init__("tenant lack of memory")
-        self.msg_show = "团队使用内存已超过限额，请联系企业管理员增加限额"
-        self.status_code = 412
-        self.error_code = 10413
+        super(ErrTenantLackOfMemory, self).__init__(
+            "tenant lack of memory",
+            msg_show="团队在当前集群的内存总限额不足，无法完成本次操作。请减少组件的内存配置或副本数，"
+            "或联系企业管理员在「项目/团队管理 → 资源限额」中提高内存总限额后重试。",
+            status_code=412,
+            error_code=10413)
 
 
 class ErrClusterAuthLackOfMemory(ErrInsufficientResource):
@@ -230,23 +232,29 @@ class ErrClusterAuthLackOfLicenseExpire(ErrInsufficientResource):
 
 class ErrTenantLackOfCPU(ErrInsufficientResource):
     def __init__(self):
-        super(ErrTenantLackOfCPU, self).__init__("tenant lack of cpu")
-        self.msg_show = "团队使用CPU已超过限额，请联系企业管理员增加限额"
-        self.status_code = 412
-        self.error_code = 10418
+        super(ErrTenantLackOfCPU, self).__init__(
+            "tenant lack of cpu",
+            msg_show="团队在当前集群的 CPU 总限额不足，无法完成本次操作。请减少组件的 CPU 配置或副本数，"
+            "或联系企业管理员在「项目/团队管理 → 资源限额」中提高 CPU 总限额后重试。",
+            status_code=412,
+            error_code=10418)
 
 
 class ErrTenantQuotaCPULack(ErrInsufficientResource):
     def __init__(self):
-        super(ErrTenantQuotaCPULack, self).__init__("tenant quota lack of cpu")
-        self.msg_show = "组件启动所需的cpu已经超过团队配额，请联系团队管理员增加限额"
-        self.status_code = 412
-        self.error_code = 10419
+        super(ErrTenantQuotaCPULack, self).__init__(
+            "tenant quota lack of cpu",
+            msg_show="组件启动所需的 CPU（含容器默认限额）超过团队在当前集群的剩余配额，无法启动。请调整组件的 CPU 配置或副本数，"
+            "或联系企业管理员提高该集群的团队 CPU 资源限额后重试。",
+            status_code=412,
+            error_code=10419)
 
 
 class ErrTenantQuotaMemoryLack(ErrInsufficientResource):
     def __init__(self):
-        super(ErrTenantQuotaMemoryLack, self).__init__("tenant quota lack of memory")
-        self.msg_show = "组件启动所需的内存已经超过团队配额，请联系团队管理员增加限额"
-        self.status_code = 412
-        self.error_code = 10420
+        super(ErrTenantQuotaMemoryLack, self).__init__(
+            "tenant quota lack of memory",
+            msg_show="组件启动所需的内存（含容器默认限额）超过团队在当前集群的剩余配额，无法启动。请调整组件的内存配置或副本数，"
+            "或联系企业管理员提高该集群的团队内存资源限额后重试。",
+            status_code=412,
+            error_code=10420)

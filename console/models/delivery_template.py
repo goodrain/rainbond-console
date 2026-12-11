@@ -86,11 +86,21 @@ class DeliveryTaskItem(models.Model):
         constraints = [models.UniqueConstraint(fields=["task", "key"], name="delivery_task_item_unique")]
 
 
+class DeliveryReviewPolicy(models.Model):
+    enterprise_id = models.CharField(max_length=32, primary_key=True)
+    local_market_review_enabled = models.BooleanField(default=False)
+
+    class Meta:
+        app_label = "console"
+        db_table = "delivery_review_policy"
+
+
 class DeliveryListingRequest(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     version = models.ForeignKey(DeliveryTemplateVersion, on_delete=models.PROTECT, related_name="listings")
     destination = models.JSONField(default=dict)
     reason = models.CharField(max_length=500)
+    review_required = models.BooleanField(default=True)
     status = models.CharField(max_length=16, default="pending")
     publication_status = models.CharField(max_length=16, default="not_started")
     applicant_id = models.IntegerField()

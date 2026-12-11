@@ -99,6 +99,7 @@ class AppVersionsView(AppBaseView):
                 "image_domain": info.get("image_domain") if info.get("image_domain", "") else "docker.io",
                 "image_tag": info.get("image_tag") if info.get("image_tag", "") else "latest",
                 "vm_image": vm_image,
+                "vm_source_media": info.get("vm_source_media") if info.get("vm_source_media") in ("iso", "disk") else "",
             }
 
             if info["finish_time"] != "0001-01-01T00:00:00Z":

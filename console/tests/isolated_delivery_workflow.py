@@ -166,7 +166,7 @@ class DeliveryWorkflowTest(unittest.TestCase):
     def setUpClass(cls):
         cls.tables = [
             models.DeliveryTemplate, models.DeliveryTemplateVersion, models.DeliveryTask, models.DeliveryTaskItem,
-            models.DeliveryListingRequest
+            models.DeliveryListingRequest, models.DeliveryReviewPolicy
         ]
         from django.db.migrations.state import ProjectState
         migration_path = Path(__file__).parents[1] / "migrations/0011_independent_delivery_templates.py"
@@ -195,7 +195,29 @@ class DeliveryWorkflowTest(unittest.TestCase):
                 Path(__file__).parents[1] / "migrations/0013_delivery_template_details.py")
             details_module = importlib.util.module_from_spec(details_spec)
             details_spec.loader.exec_module(details_module)
-            details_module.Migration("0013_delivery_template_details", "console").apply(state, editor)
+            state = details_module.Migration("0013_delivery_template_details", "console").apply(state, editor)
+            policy_spec = importlib.util.spec_from_file_location(
+                "delivery_policy_migration", Path(__file__).parents[1] / "migrations/0014_delivery_review_policy.py")
+            policy_module = importlib.util.module_from_spec(policy_spec)
+            policy_spec.loader.exec_module(policy_module)
+            legacy_template = state.apps.get_model("console", "DeliveryTemplate").objects.create(
+                enterprise_id="legacy", team_name="team", region_name="region", app_id="1", app_name="Legacy")
+            legacy_version = state.apps.get_model("console", "DeliveryTemplateVersion").objects.create(
+                template=legacy_template, version="1.0", creator_id=1, creator_name="Legacy", manifest={},
+                source_baseline={}, digest="legacy")
+            legacy_listing = state.apps.get_model("console", "DeliveryListingRequest").objects.create(
+                version_id=legacy_version.id, destination={}, reason="Legacy", applicant_id=1, applicant_name="Legacy")
+            approved_listing = state.apps.get_model("console", "DeliveryListingRequest").objects.create(
+                version_id=legacy_version.id, destination={"type": "local"}, reason="Approved", applicant_id=1,
+                applicant_name="Legacy", status="approved", publication_status="published", reviewer_name="Reviewer")
+            policy_module.Migration("0014_delivery_review_policy", "console").apply(state, editor)
+            approved = models.DeliveryListingRequest.objects.get(id=approved_listing.id)
+            assert approved.review_required is True and approved.status == "approved"
+            assert approved.publication_status == "published" and approved.reviewer_name == "Reviewer"
+            migrated = models.DeliveryListingRequest.objects.get(id=legacy_listing.id)
+            assert migrated.review_required is True and migrated.status == "pending"
+            assert migrated.publication_task_id is None
+            assert not models.DeliveryReviewPolicy.objects.exists()
 
     def setUp(self):
         with connection.cursor() as cursor:
@@ -203,6 +225,8 @@ class DeliveryWorkflowTest(unittest.TestCase):
                 cursor.execute('DELETE FROM "{}"'.format(table._meta.db_table))
         self.gateway = Gateway()
         self.service = DeliveryService(models=models, gateway=self.gateway)
+        # Existing scenarios explicitly exercise the opt-in review workflow.
+        self.service.update_review_policy(SCOPE["enterprise_id"], True)
 
     def create_version(self, data, request_key=None):
         if not self.service.repo.templates(SCOPE).exists():
@@ -214,6 +238,157 @@ class DeliveryWorkflowTest(unittest.TestCase):
         self.service.advance(job.id)
         self.service.advance(job.id)
         return self.service.publish(USER, SCOPE, job.id)
+
+    def test_policy_defaults_off_and_is_isolated_by_enterprise(self):
+        self.assertFalse(self.service.review_policy("new-enterprise")["local_market_review_enabled"])
+        self.service.update_review_policy("new-enterprise", True)
+        self.assertTrue(self.service.review_policy("new-enterprise")["local_market_review_enabled"])
+        self.assertFalse(self.service.review_policy("another-enterprise")["local_market_review_enabled"])
+        for invalid in (None, 0, 1, "false", "true", {}, []):
+            with self.subTest(invalid=invalid), self.assertRaises(DeliveryError):
+                self.service.update_review_policy("new-enterprise", invalid)
+        self.service.update_review_policy("new-enterprise", False)
+        self.assertFalse(self.service.review_policy("new-enterprise")["local_market_review_enabled"])
+
+    def test_review_disabled_publishes_without_reason_and_preserves_approved_history(self):
+        self.service.update_review_policy(SCOPE["enterprise_id"], False)
+        version = self.create_version(PAYLOAD)
+        listing = self.service.listing(USER, SCOPE, version.id, {})
+        self.assertEqual(listing.status, "approved")
+        self.assertFalse(listing.review_required)
+        self.assertEqual(listing.publication_status, "publishing")
+        self.assertEqual(listing.reviewer_name, "")
+        self.assertIsNotNone(listing.reviewed_at)
+        self.service.advance(listing.publication_task_id)
+        self.service.advance(listing.publication_task_id)
+        listing.refresh_from_db()
+        self.assertEqual(listing.publication_status, "published")
+        self.service.update_review_policy(SCOPE["enterprise_id"], True)
+        result = self.service.listing_data(listing)
+        self.assertEqual(result["status"], "approved")
+        self.assertTrue(result["auto_approved"])
+        self.assertFalse(result["review_required"])
+        with self.assertRaises(DeliveryError):
+            self.service.review(USER, listing.id, "approved", "", admin=True)
+        with self.assertRaises(DeliveryError):
+            self.service.listing(USER, SCOPE, version.id, {"reason": "Again"})
+
+    def test_disabling_review_keeps_pending_until_cancelled_and_resubmitted(self):
+        version = self.create_version(PAYLOAD)
+        old = self.service.listing(USER, SCOPE, version.id, {"reason": "Review"})
+        self.service.update_review_policy(SCOPE["enterprise_id"], False)
+        old.refresh_from_db()
+        self.assertEqual(old.status, "pending")
+        self.assertTrue(old.review_required)
+        self.assertIsNone(old.publication_task_id)
+        with self.assertRaises(DeliveryError):
+            self.service.listing(USER, SCOPE, version.id, {})
+        self.service.withdraw_listing(USER, SCOPE, version.id, old.id, "cancel")
+        new = self.service.listing(USER, SCOPE, version.id, {})
+        self.assertNotEqual(new.id, old.id)
+        self.assertEqual(new.status, "approved")
+        self.assertFalse(new.review_required)
+        self.assertEqual(new.publication_status, "publishing")
+        old.refresh_from_db()
+        self.assertEqual(old.status, "cancelled")
+        self.assertEqual(version.listings.count(), 2)
+
+    def test_pending_request_can_still_be_reviewed_after_policy_is_disabled(self):
+        version = self.create_version(PAYLOAD)
+        listing = self.service.listing(USER, SCOPE, version.id, {"reason": "Review"})
+        self.service.update_review_policy(SCOPE["enterprise_id"], False)
+        self.service.review(USER, listing.id, "approved", "Reviewed", admin=True)
+        listing.refresh_from_db()
+        self.assertTrue(self.service.listing_data(listing)["review_required"])
+        self.assertFalse(self.service.listing_data(listing)["auto_approved"])
+        self.assertEqual(listing.reviewer_name, "Publisher")
+
+    def test_enabled_review_cannot_be_bypassed_by_client_flags(self):
+        version = self.create_version(PAYLOAD)
+        with self.assertRaises(DeliveryError):
+            self.service.listing(USER, SCOPE, version.id, {"review_required": False})
+        listing = self.service.listing(USER, SCOPE, version.id, {"reason": "Review", "review_required": False})
+        self.assertEqual(listing.status, "pending")
+        self.assertTrue(listing.review_required)
+        self.assertIsNone(listing.publication_task_id)
+
+    def test_failed_automatic_publication_can_retry_without_becoming_pending(self):
+        from unittest import mock
+        self.service.update_review_policy(SCOPE["enterprise_id"], False)
+        listing = self.service.listing(USER, SCOPE, self.create_version(PAYLOAD).id, {})
+        with mock.patch.object(self.gateway, "prepare_catalog", side_effect=DeliveryError("Unavailable", 502)):
+            self.service.advance(listing.publication_task_id)
+        listing.refresh_from_db()
+        self.assertEqual(listing.publication_status, "failed")
+        self.assertEqual(listing.status, "approved")
+        import sys
+        from rest_framework.views import APIView
+        view_spec = importlib.util.spec_from_file_location(
+            "isolated_retry_views", Path(__file__).parents[1] / "views/delivery_templates.py")
+        module = importlib.util.module_from_spec(view_spec)
+        with mock.patch.dict(sys.modules, {"console.views.base": SimpleNamespace(JWTAuthApiView=APIView)}):
+            view_spec.loader.exec_module(module)
+        view = module.DeliveryTaskRetryView()
+        view.user, view.delivery, view.is_enterprise_admin = USER, self.service, False
+        with self.assertRaises(DeliveryError):
+            view.post(SimpleNamespace(), listing.publication_task_id)
+        view.is_enterprise_admin = True
+        view.post(SimpleNamespace(), listing.publication_task_id)
+        self.service.update_review_policy(SCOPE["enterprise_id"], True)
+        self.service.advance(listing.publication_task_id)
+        self.service.advance(listing.publication_task_id)
+        listing.refresh_from_db()
+        self.assertEqual(listing.publication_status, "published")
+        self.assertFalse(self.service.listing_data(listing)["review_required"])
+
+    def test_policy_endpoint_requires_current_enterprise_administrator(self):
+        import sys
+        from unittest import mock
+        from rest_framework.views import APIView
+        # Isolate platform login infrastructure; exercise the real delivery view and DB service.
+        view_spec = importlib.util.spec_from_file_location(
+            "isolated_policy_views", Path(__file__).parents[1] / "views/delivery_templates.py")
+        module = importlib.util.module_from_spec(view_spec)
+        with mock.patch.dict(sys.modules, {"console.views.base": SimpleNamespace(JWTAuthApiView=APIView)}):
+            view_spec.loader.exec_module(module)
+        view = module.DeliveryReviewPolicyView()
+        view.user, view.delivery = USER, self.service
+        request = SimpleNamespace(data={"local_market_review_enabled": False})
+        for admin, enterprise in ((False, USER.enterprise_id), (True, "another-enterprise")):
+            view.is_enterprise_admin = admin
+            for method in (view.get, view.put):
+                with self.assertRaises(DeliveryError) as error:
+                    method(request, enterprise)
+                self.assertEqual(error.exception.status, 403)
+            self.assertTrue(self.service.review_policy(USER.enterprise_id)["local_market_review_enabled"])
+        view.is_enterprise_admin = True
+        response = view.put(request, USER.enterprise_id)
+        self.assertFalse(response.data["data"]["bean"]["local_market_review_enabled"])
+        self.assertFalse(view.get(request, USER.enterprise_id).data["data"]["bean"]["local_market_review_enabled"])
+        with self.assertRaises(DeliveryError):
+            view.put(SimpleNamespace(data={}), USER.enterprise_id)
+
+    def test_legacy_pending_destination_requires_cancel_before_automatic_listing(self):
+        version = self.create_version(PAYLOAD)
+        old = models.DeliveryListingRequest.objects.create(
+            version=version, destination={}, reason="Legacy", applicant_id=1, applicant_name="Publisher")
+        self.service.update_review_policy(USER.enterprise_id, False)
+        for destination in ({"type": "local"}, {"type": "local", "review_required": False}):
+            with self.assertRaises(DeliveryError):
+                self.service.listing(USER, SCOPE, version.id, {"destination": destination})
+        self.service.withdraw_listing(USER, SCOPE, version.id, old.id, "cancel")
+        new = self.service.listing(USER, SCOPE, version.id, {})
+        self.assertEqual(new.status, "approved")
+        self.assertTrue(old.review_required)
+
+    def test_automatic_listing_is_atomic_when_publication_task_creation_fails(self):
+        from unittest import mock
+        version = self.create_version(PAYLOAD)
+        self.service.update_review_policy(USER.enterprise_id, False)
+        with mock.patch.object(models.DeliveryTask.objects, "create", side_effect=RuntimeError("Unavailable")):
+            with self.assertRaises(RuntimeError):
+                self.service.listing(USER, SCOPE, version.id, {})
+        self.assertFalse(version.listings.exists())
 
     def test_independent_publish_freezes_source_and_has_no_snapshot_fields(self):
         job = self.service.start(USER, SCOPE, PAYLOAD, "request-1")
@@ -1075,7 +1250,9 @@ class DeliveryWorkflowTest(unittest.TestCase):
         main.RainbondCenterApp = mock.Mock()
         main.RainbondCenterAppVersion = mock.Mock()
         app.app_market_service = mock.Mock()
-        with mock.patch.dict(sys.modules, {"console.models.main": main, "console.services.app": app}):
+        with mock.patch.dict(sys.modules, {"console.models.main": main, "console.services.app": app}), \
+                mock.patch.object(DeliveryGateway, "sync_market_metadata", return_value={
+                    "name": "App", "logo": "", "desc": "", "introduction": ""}):
             result = DeliveryGateway().publish_catalog(task)
         saved = main.RainbondCenterAppVersion.objects.update_or_create.call_args.kwargs["defaults"]
         self.assertEqual(saved["template_type"], "application_template")
@@ -1135,6 +1312,42 @@ class DeliveryWorkflowTest(unittest.TestCase):
         task.payload["target"]["team_name"] = "another-team"
         self.assertEqual(gateway.installation_manifest(task)[0]["apps"][0]["share_image"], "catalog.test/web:1.0.0")
 
+    def test_online_catalog_normalizes_ingress_headers_without_mutating_frozen_version(self):
+        import sys
+        import types
+        from unittest import mock
+        from console.services.delivery_gateway import DeliveryGateway
+        version = self.create_version(PAYLOAD)
+        task = models.DeliveryTask.objects.create(
+            template=version.template, version=version, kind="catalog_publish", actor_id=1,
+            actor_name="Publisher", request_key="online-ingress-headers",
+            payload={"destination": {"type": "market", "market_id": "store"}},
+            result={"market_app_id": "remote-app"})
+        models.DeliveryTaskItem.objects.create(
+            task=task, key="web", component=version.manifest["apps"][0], status="success",
+            result={"image_name": "catalog.test/web:1.0.0"})
+        main, app = types.ModuleType("console.models.main"), types.ModuleType("console.services.app")
+        main.RainbondCenterApp, main.RainbondCenterAppVersion = mock.Mock(), mock.Mock()
+        app.app_market_service = mock.Mock()
+        cases = [([], {}),
+                 ([{"item_key": "X-Trace", "item_value": "enabled"},
+                   {"item_key": "X-Empty", "item_value": ""},
+                   {"item_key": "", "item_value": "ignored"}], {"X-Trace": "enabled", "X-Empty": ""}),
+                 ({"X-Existing": "keep"}, {"X-Existing": "keep"})]
+        for headers, expected in cases:
+            with self.subTest(headers=headers):
+                version.manifest["ingress_http_routes"] = [{"component_key": "web", "proxy_header": copy.deepcopy(headers)}]
+                frozen = copy.deepcopy(version.manifest)
+                with mock.patch.dict(sys.modules, {"console.models.main": main, "console.services.app": app}), \
+                        mock.patch.object(DeliveryGateway, "sync_market_metadata", return_value={
+                            "name": "App", "logo": "", "desc": "", "introduction": ""}):
+                    result = DeliveryGateway().publish_catalog(task)
+                body = app.app_market_service.create_market_app_model_version.call_args.args[2]
+                self.assertEqual(body["template"]["ingress_http_routes"][0]["proxy_header"], expected)
+                self.assertEqual(result["published_manifest"]["ingress_http_routes"][0]["proxy_header"], expected)
+                self.assertEqual(version.manifest, frozen)
+                self.assertEqual(body["template"]["apps"][0]["share_image"], "catalog.test/web:1.0.0")
+
     def test_online_catalog_version_includes_required_sdk_release_version(self):
         import os
         import sys
@@ -1164,7 +1377,9 @@ class DeliveryWorkflowTest(unittest.TestCase):
             self.assertEqual(body["template"]["group_key"], "remote-app")
             self.assertEqual(body["template"]["apps"][0]["share_image"], "catalog.test/web:1.0.0")
         app.app_market_service.create_market_app_model_version.side_effect = validate_request
-        with mock.patch.dict(sys.modules, {"console.models.main": main, "console.services.app": app}):
+        with mock.patch.dict(sys.modules, {"console.models.main": main, "console.services.app": app}), \
+                mock.patch.object(DeliveryGateway, "sync_market_metadata", return_value={
+                    "name": "App", "logo": "", "desc": "", "introduction": ""}):
             with mock.patch.dict(os.environ, {"RELEASE_DESC": "v6.11.0-dev"}):
                 DeliveryGateway().publish_catalog(task)
                 self.assertEqual(app.app_market_service.create_market_app_model_version.call_args.args[2][
@@ -1176,6 +1391,132 @@ class DeliveryWorkflowTest(unittest.TestCase):
                     "rainbond_version"], "public-cloud")
         main.RainbondCenterApp.objects.update_or_create.assert_not_called()
         main.RainbondCenterAppVersion.objects.update_or_create.assert_not_called()
+
+    def test_market_candidate_metadata_accepts_empty_versions_and_excludes_private_fields(self):
+        import json
+        import sys
+        import types
+        from unittest import mock
+        module = types.ModuleType("console.utils.restful_client")
+        module.apiException = lambda function: function
+        response = mock.Mock(data=json.dumps({"apps": [
+            {"appKeyID": "empty", "name": "Empty", "versions": None, "publishUser": "private-user"},
+            {"appKeyID": "old", "name": "Existing", "status": "upShelves",
+             "versions": [{"appVersion": "3.1"}]}]}).encode())
+        module.get_market_client = mock.Mock()
+        module.get_market_client.return_value.get_app_temp_list.return_value = response
+        spec = importlib.util.spec_from_file_location(
+            "isolated_market_candidates", Path(__file__).parents[1] / "services/delivery_market_targets.py")
+        adapter = importlib.util.module_from_spec(spec)
+        with mock.patch.dict(sys.modules, {"console.utils.restful_client": module}):
+            spec.loader.exec_module(adapter)
+            rows = adapter.market_template_candidates(SimpleNamespace(access_key="test-placeholder", url="https://store.test",
+                                                                      domain="enterprise"))
+        self.assertEqual(rows[0], {"id": "empty", "name": "Empty", "status": "", "versions": []})
+        self.assertEqual(rows[1]["versions"], ["3.1"])
+        self.assertNotIn("publishUser", str(rows))
+        response.release_conn.assert_called_once()
+
+    def test_listing_validates_selected_template_before_creating_a_publication(self):
+        from unittest import mock
+        version = self.create_version(PAYLOAD)
+        self.gateway.validate_market_target = mock.Mock(side_effect=DeliveryError("没有权限", 403))
+        with self.assertRaises(DeliveryError):
+            self.service.listing(USER, SCOPE, version.id, {"destination": {
+                "type": "market", "market_id": "store", "mode": "existing", "app_id": "foreign"}})
+        self.assertEqual(models.DeliveryListingRequest.objects.count(), 0)
+        with self.assertRaises(DeliveryError):
+            self.service.listing(USER, SCOPE, version.id, {"destination": {
+                "type": "market", "market_id": "store", "mode": "existing"}})
+
+    def test_market_publication_reuses_explicit_target_without_creating_a_template(self):
+        import sys
+        import types
+        from unittest import mock
+        from console.services.delivery_gateway import DeliveryGateway
+        version = self.create_version(PAYLOAD)
+        task = models.DeliveryTask.objects.create(
+            template=version.template, version=version, kind="catalog_publish", actor_id=1,
+            actor_name="Publisher", request_key="explicit-market-target",
+            payload={"destination": {"type": "market", "market_id": "store", "mode": "existing", "app_id": "original"}})
+        app, store = types.ModuleType("console.services.app"), types.ModuleType("console.appstore.appstore")
+        app.app_market_service, store.app_store = mock.Mock(), mock.Mock()
+        gateway = DeliveryGateway()
+        with mock.patch.dict(sys.modules, {"console.services.app": app, "console.appstore.appstore": store,
+                                           "console.models.delivery_template": models}), \
+                mock.patch.object(gateway, "validate_market"), \
+                mock.patch.object(gateway, "validate_market_target", return_value={"id": "original", "name": "Existing"}):
+            gateway.prepare_catalog(task)
+        self.assertEqual(task.result["market_app_id"], "original")
+        self.assertEqual(task.result["market_app_name"], "Existing")
+        store.app_store.create_app.assert_not_called()
+
+    def test_market_target_validation_rejects_foreign_templates_and_existing_versions(self):
+        from unittest import mock
+        from console.services.delivery_gateway import DeliveryGateway
+        gateway = DeliveryGateway()
+        rows = [{"id": "owned", "name": "Existing", "versions": ["1.0"]}]
+        with mock.patch.object(gateway, "market_templates", return_value=rows):
+            self.assertEqual(gateway.validate_market_target("enterprise", "store", 1, "owned", "2.0")["id"], "owned")
+            with self.assertRaises(DeliveryError) as denied:
+                gateway.validate_market_target("enterprise", "store", 1, "foreign", "2.0")
+            self.assertEqual(denied.exception.status, 403)
+            with self.assertRaises(DeliveryError) as duplicate:
+                gateway.validate_market_target("enterprise", "store", 1, "owned", "1.0")
+            self.assertEqual(duplicate.exception.status, 409)
+
+    def test_explicit_new_market_template_does_not_reuse_an_earlier_target(self):
+        import sys
+        import types
+        from unittest import mock
+        from console.services.delivery_gateway import DeliveryGateway
+        version = self.create_version(PAYLOAD)
+        for key, result in [("old-target", {"market_app_id": "previous"}), ("new-target", {})]:
+            task = models.DeliveryTask.objects.create(
+                template=version.template, version=version, kind="catalog_publish", actor_id=1,
+                actor_name="Publisher", request_key=key,
+                payload={"destination": {"type": "market", "market_id": "store", "mode": "new"}}, result=result)
+        app, store = types.ModuleType("console.services.app"), types.ModuleType("console.appstore.appstore")
+        app.app_market_service, store.app_store = mock.Mock(), mock.Mock()
+        store.app_store.create_app.return_value = {"app_key_id": "created"}
+        gateway = DeliveryGateway()
+        with mock.patch.dict(sys.modules, {"console.services.app": app, "console.appstore.appstore": store,
+                                           "console.models.delivery_template": models}), \
+                mock.patch.object(gateway, "validate_market"):
+            gateway.prepare_catalog(task)
+        self.assertEqual(task.result["market_app_id"], "created")
+        store.app_store.create_app.assert_called_once()
+
+    def test_market_metadata_sync_uses_renamed_profile_and_preserves_market_settings(self):
+        import sys
+        import types
+        from unittest import mock
+        from console.services.delivery_gateway import DeliveryGateway
+        version = self.create_version({**PAYLOAD, "template_name": "Original"})
+        self.service.update_metadata(USER, SCOPE, {"template_name": "Renamed", "template_description": "Current summary",
+                                                   "logo": "/uploads/current.png", "template_details": "Current introduction"})
+        version.template.refresh_from_db()
+        task = SimpleNamespace(template=version.template, version=version, payload={})
+        store = types.ModuleType("console.appstore.appstore")
+        store.app_store = mock.Mock()
+        store.app_store.get_app.return_value = {"name": "Original", "publish_type": "private", "status": "upShelves",
+                                                "desc": "Keep summary", "features": "Keep features", "use_doc": "Keep docs"}
+        gateway = DeliveryGateway()
+        with mock.patch.dict(sys.modules, {"console.appstore.appstore": store}):
+            gateway.sync_market_metadata(task, "market", "original")
+        body = store.app_store.update_app.call_args.args[2]
+        self.assertEqual(body["name"], "Renamed")
+        self.assertEqual(body["desc"], "Keep summary")
+        self.assertEqual(body["publishType"], "private")
+        self.assertEqual(body["features"], "Keep features")
+        self.assertEqual(body["useDoc"], "Keep docs")
+        self.assertNotIn("status", body)
+        self.assertEqual(version.manifest["group_name"], "Original")
+        store.app_store.update_app.reset_mock()
+        store.app_store.get_app.return_value = {"name": "Renamed", "publish_type": ""}
+        with mock.patch.dict(sys.modules, {"console.appstore.appstore": store}):
+            gateway.sync_market_metadata(task, "market", "original")
+        store.app_store.update_app.assert_not_called()
 
     def test_market_application_metadata_is_separate_from_long_release_notes(self):
         import sys

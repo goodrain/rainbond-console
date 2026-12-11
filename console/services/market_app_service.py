@@ -493,6 +493,8 @@ class MarketAppService(object):
                     app_manage_service.truncate_service(tenant, service)
                 except Exception as le:
                     logger.exception(le)
+            if isinstance(e, ServiceHandleException):
+                raise
             raise ServiceHandleException(msg="install app failure", msg_show="安装应用发生异常{}".format(e))
 
     def install_service_when_upgrade_app(self,
@@ -1587,7 +1589,7 @@ class MarketAppService(object):
                     tenant.enterprise_id, market_name, raise_exception=True)  # type: ignore[arg-type]
             return self.__get_upgradeable_versions(
                 tenant.enterprise_id, component_source.group_key, component_source.version,  # type: ignore[arg-type]
-                component_source.get_template_update_time(), install_from_cloud, market)
+                component_source.get_template_update_time(), install_from_cloud, market, getattr(tenant, "tenant_name", None))
         return []
 
     def get_enterprise_access_token(self, enterprise_id: str,

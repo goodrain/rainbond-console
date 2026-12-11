@@ -5,6 +5,9 @@ import re
 from console.utils.source_build_state import pick_preferred_language
 
 CNB_BUILD_ENV_NAMES = (
+    "CNB_RUNTIME_VERSION_SOURCE",
+    "BUILD_NODE_VERSION_SOURCE",
+    "BUILD_RUNTIMES_SOURCE",
     "CNB_FRAMEWORK",
     "CNB_BUILD_SCRIPT",
     "CNB_OUTPUT_DIR",
@@ -71,9 +74,6 @@ CNB_POLICY_DEFINITIONS = (
         "lang_key": "dotnet",
     },
 )
-
-DEFAULT_CNB_BUILDER_IMAGE = "registry.cn-hangzhou.aliyuncs.com/goodrain/ubuntu-noble-builder:0.0.72"
-DEFAULT_PHP_CNB_BUILDER_IMAGE = "docker.io/paketobuildpacks/builder-jammy-full:latest"
 
 JAVA_CNB_LEGACY_TO_BP_ALIASES = (
     ("BUILD_RUNTIMES", "BP_JVM_VERSION"),
@@ -228,6 +228,8 @@ def sanitize_build_env_dict_for_language(build_env_dict, language):
         return sanitized
 
     for key in CNB_BUILD_ENV_NAMES:
+        if key in ("CNB_RUNTIME_VERSION_SOURCE", "BUILD_RUNTIMES_SOURCE") and supports_cnb_build_strategy(language):
+            continue
         sanitized.pop(key, None)
     for key in CNB_BUILD_ENV_ALIASES:
         sanitized.pop(key, None)
@@ -481,6 +483,14 @@ def extract_cnb_envs_from_runtime_info(runtime_info):
         return {}
 
     cnb_envs = {}
+    source = runtime_info.get("version_source", "")
+    if source:
+        cnb_envs["CNB_RUNTIME_VERSION_SOURCE"] = source
+        if definition["policy_key"] == "nodejs":
+            cnb_envs["BUILD_NODE_VERSION_SOURCE"] = source
+    version = runtime_info.get("language_version", "")
+    if version and (source or definition["policy_key"] == "nodejs"):
+        cnb_envs[CNB_RUNTIME_ENV_KEYS[definition["policy_key"]][0]] = version
 
     build_config = runtime_info.get("build_config") or {}
     if definition["policy_key"] == "python":
@@ -532,14 +542,23 @@ def extract_cnb_envs_from_runtime_info(runtime_info):
     return cnb_envs
 
 
-def build_cnb_version_policy(language, records, fallback_versions):
+def _normalize_cnb_architecture(value):
+    value = str(value or "").strip().lower()
+    return {"x86_64": "amd64", "x64": "amd64", "aarch64": "arm64"}.get(value, value)
+
+
+def build_cnb_version_policy(language, records, fallback_versions, target_architecture=""):
     definition = get_cnb_policy_definition(language)
     if not definition:
         return {}
 
     visible_versions = []
+    available_versions = []
+    availability_known = any(isinstance(record, dict) and record.get("build_strategy") == "cnb" and "is_available" in record
+                             for record in records or [])
     allowed_versions = []
-    default_version = ""
+    default_versions = []
+    architecture_sets = []
 
     for record in records or []:
         if not isinstance(record, dict):
@@ -547,29 +566,60 @@ def build_cnb_version_policy(language, records, fallback_versions):
         if str(record.get("build_strategy") or "").lower() != "cnb":
             continue
 
+        if record.get("is_available") is False:
+            continue
+
         normalized_version = _normalize_cnb_policy_version(definition, record.get("version", ""))
         if not normalized_version:
             continue
 
+        if "supported_architectures" in record:
+            declared = record["supported_architectures"]
+            architectures = {_normalize_cnb_architecture(value) for value in declared} if isinstance(declared, list) else set()
+            architectures = architectures.intersection({"amd64", "arm64"})
+            architecture_sets.append(architectures)
+            if target_architecture and _normalize_cnb_architecture(target_architecture) not in architectures:
+                continue
+
+        _append_unique(available_versions, normalized_version)
         if _is_truthy(record.get("show", record.get("is_show", True))):
             _append_unique(visible_versions, normalized_version)
         if _is_truthy(record.get("is_allowed", True)):
             _append_unique(allowed_versions, normalized_version)
         if _is_truthy(record.get("first_choice")):
-            default_version = normalized_version
+            _append_unique(default_versions, normalized_version)
 
     visible_versions = _sort_cnb_policy_versions(visible_versions)
     allowed_versions = _sort_cnb_policy_versions(allowed_versions)
 
-    return {
-        definition["policy_key"]: {
-            definition["runtime_key"]: {
-                "visible_versions": visible_versions,
-                "allowed_versions": allowed_versions,
-                "default_version": default_version,
-            }
-        }
+    runtime_policy = {
+        "visible_versions": visible_versions,
+        "allowed_versions": allowed_versions,
+        "default_version": default_versions[0] if len(default_versions) == 1 else "",
     }
+    evidence = [record.get("cnb_runtime") for record in records or []
+                if isinstance(record, dict) and record.get("build_strategy") == "cnb"]
+    if any(isinstance(item, dict) for item in evidence):
+        identities = {item.get("identity", "") for item in evidence if isinstance(item, dict)}
+        states = {item.get("state", "unknown") if isinstance(item, dict) else "unknown" for item in evidence}
+        runtime_policy["runtime_state"] = next(iter(states)) if len(states) == 1 else "updating"
+        if len(identities) == 1 and next(iter(identities)):
+            runtime_policy["runtime_identity"] = next(iter(identities))
+        elif runtime_policy["runtime_state"] == "verified":
+            runtime_policy["runtime_state"] = "updating"
+        images = [item.get("images") for item in evidence if isinstance(item, dict)]
+        if (runtime_policy["runtime_state"] == "verified" and images and isinstance(images[0], dict)
+                and all(image == images[0] for image in images)):
+            runtime_policy["images"] = dict(images[0])
+    if availability_known:
+        runtime_policy["available_versions"] = _sort_cnb_policy_versions(available_versions)
+    if architecture_sets:
+        # Language support is the union of real version capabilities. Choices
+        # above are filtered independently for the component's target.
+        runtime_policy["supported_architectures"] = sorted(set.union(*architecture_sets))
+        if target_architecture:
+            runtime_policy["target_architecture"] = _normalize_cnb_architecture(target_architecture)
+    return {definition["policy_key"]: {definition["runtime_key"]: runtime_policy}}
 
 
 def policy_summary_to_snapshot(language, summary):
@@ -581,7 +631,7 @@ def policy_summary_to_snapshot(language, summary):
     if not runtime_block:
         return {}
 
-    return {
+    snapshot = {
         "version": 1,
         "languages": {
             definition["policy_key"]: {
@@ -592,6 +642,86 @@ def policy_summary_to_snapshot(language, summary):
             }
         }
     }
+
+    policy_snapshot = snapshot["languages"][definition["policy_key"]]
+    if "supported_architectures" in runtime_block:
+        policy_snapshot["supported_architectures"] = list(runtime_block["supported_architectures"])
+    if "target_architecture" in runtime_block:
+        policy_snapshot["target_architecture"] = runtime_block["target_architecture"]
+    if runtime_block.get("runtime_identity"):
+        policy_snapshot["runtime_identity"] = runtime_block["runtime_identity"]
+    return snapshot
+
+
+CNB_RUNTIME_ENV_KEYS = {
+    "nodejs": ("CNB_NODE_VERSION", "BP_NODE_VERSION", "BUILD_RUNTIMES", "RUNTIMES"),
+    "java": ("BP_JVM_VERSION", "BUILD_RUNTIMES", "RUNTIMES"),
+    "python": ("BP_CPYTHON_VERSION", "BUILD_RUNTIMES", "RUNTIMES"),
+    "golang": ("BP_GO_VERSION", "BUILD_GOVERSION", "GOVERSION"),
+    "dotnet": ("BP_DOTNET_FRAMEWORK_VERSION",),
+    "php": ("BP_PHP_VERSION", "BUILD_RUNTIMES", "RUNTIMES"),
+}
+
+
+def reconcile_cnb_runtime_envs(language, envs, summary, current_envs=None, validate=True):
+    """Validate saved versions against the API's prepared environment inventory."""
+    result = dict(envs or {})
+    definition = get_cnb_policy_definition(language)
+    if not definition:
+        return result
+    runtime = (summary or {}).get(definition["policy_key"], {}).get(definition["runtime_key"], {})
+    if runtime.get("runtime_state") != "verified":
+        if validate:
+            raise ValueError("构建环境尚未就绪，请稍后重试或联系管理员检查镜像准备状态")
+        return result
+    target = runtime.get("target_architecture")
+    arch_ok = (not target or "supported_architectures" not in runtime
+               or target in runtime["supported_architectures"])
+    # Pure static builds share the builder's architecture policy with Node.js,
+    # but only use nginx and have no Node runtime version to reconcile.
+    if normalize_language(effective_language(language)) == "static" and "nodejs" not in normalize_language(language):
+        if validate and not arch_ok:
+            raise ValueError("当前构建环境不支持目标架构")
+        return result
+    keys = CNB_RUNTIME_ENV_KEYS[definition["policy_key"]]
+    source_keys = ("CNB_RUNTIME_VERSION_SOURCE", "BUILD_NODE_VERSION_SOURCE", "BUILD_RUNTIMES_SOURCE")
+    source = _first_non_empty(result, *source_keys)
+    current = dict(current_envs or {})
+    current_source = _first_non_empty(current, *source_keys)
+    requested = _first_non_empty(result, *keys)
+    if not source and current_source == "default":
+        if requested != _first_non_empty(current, *keys):
+            raise ValueError("构建配置已变化，旧页面无法确认版本选择意图，请刷新后保存")
+        source = "default"
+    if not requested:
+        source = "default"
+    allowed = runtime.get("allowed_versions", [])
+    available = runtime.get("available_versions", runtime.get("visible_versions", []))
+    normalized = _normalize_cnb_policy_version(definition, requested)
+    if normalized and normalized in available:
+        if validate and normalized not in allowed:
+            raise ValueError("所选版本已被管理员禁止，请刷新构建配置")
+        if validate and not arch_ok:
+            raise ValueError("当前构建环境不支持目标架构")
+        if source == "default":
+            result["CNB_RUNTIME_VERSION_SOURCE"] = "default"
+        return result
+    if source == "default":
+        candidate = runtime.get("default_version", "")
+        if not candidate or candidate not in allowed or candidate not in available or candidate not in runtime.get(
+                "visible_versions", []) or not arch_ok:
+            if validate:
+                raise ValueError("当前构建环境没有允许且适用于目标架构的默认版本")
+            return result
+        for key in keys:
+            if key == keys[0] or key in result:
+                result[key] = candidate
+        result["CNB_RUNTIME_VERSION_SOURCE"] = "default"
+        if definition["policy_key"] == "nodejs":
+            result["BUILD_NODE_VERSION_SOURCE"] = "default"
+    elif validate:
+        raise ValueError("当前构建环境不支持所选版本，请刷新构建配置")
+    return result
 
 
 def normalize_source_build_config(language,
@@ -657,16 +787,7 @@ def compose_source_code_info(service, envs, build_strategy, cnb_policy_snapshot,
     return code_info
 
 
-def get_cnb_builder_image(language):
-    definition = get_cnb_policy_definition(language)
-    if not definition:
-        return ""
-    if definition["policy_key"] == "php":
-        return DEFAULT_PHP_CNB_BUILDER_IMAGE
-    return DEFAULT_CNB_BUILDER_IMAGE
-
-
-def summarize_build_env(language, build_strategy, build_env_dict):
+def summarize_build_env(language, build_strategy, build_env_dict, cnb_version_policy=None):
     build_strategy = (build_strategy or "").strip().lower()
     build_env_dict = dict(build_env_dict or {})
     summary = {
@@ -681,7 +802,9 @@ def summarize_build_env(language, build_strategy, build_env_dict):
     if not definition:
         return summary
 
-    summary["builder_image"] = get_cnb_builder_image(language)
+    runtime = (cnb_version_policy or {}).get(definition["policy_key"], {}).get(definition["runtime_key"], {})
+    if runtime.get("runtime_state") == "verified":
+        summary["builder_image"] = (runtime.get("images") or {}).get("builder", "")
     summary["start_command_source"] = _first_non_empty(build_env_dict, "start_command_source", "START_COMMAND_SOURCE")
     if not summary["start_command_source"]:
         summary["start_command_source"] = "procfile" if build_env_dict.get("BUILD_PROCFILE") else "buildpack-default"

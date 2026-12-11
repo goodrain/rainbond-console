@@ -496,6 +496,11 @@ class AppBuildEnvView(AppBaseView):
         build_env_dict = normalize_golang_cnb_env_dict_for_response(build_env_dict, self.service.language, build_strategy)
         build_env_dict = normalize_dotnet_cnb_env_dict_for_response(build_env_dict, self.service.language, build_strategy)
         cnb_version_policy = base_service._get_cnb_version_policy(self.tenant, self.service) if build_strategy == "cnb" else {}
+        if build_strategy == "cnb":
+            # Reading the page must not pin the current default; saving and
+            # building persist the reconciled values.
+            build_env_dict = base_service.reconcile_cnb_build_envs(
+                self.tenant, self.service, build_env_dict, cnb_version_policy, validate=False)
         result = general_message(200, "success", "查询成功", bean=compose_build_env_response(
             build_env_dict, build_strategy, cnb_version_policy))
         return Response(result, status=result["code"])
@@ -531,6 +536,9 @@ class AppBuildEnvView(AppBaseView):
             build_env_dict, self.service.language, current_build_strategy)
         build_env_dict = normalize_dotnet_cnb_env_dict_for_save(
             build_env_dict, self.service.language, current_build_strategy)
+        if current_build_strategy == "cnb" and build_env_dict:
+            build_env_dict = base_service.reconcile_cnb_build_envs(
+                self.tenant, self.service, build_env_dict, current_envs=current_build_env_dict)
         # 传入为空，清除
         if not build_env_dict:
             if isinstance(raw_request_env_dict, dict) and raw_request_env_dict and current_build_strategy != "cnb":

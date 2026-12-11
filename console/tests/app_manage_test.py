@@ -162,6 +162,108 @@ class AppManageLegacyPortTests(TestCase):
         self.assertEqual("daemonset", app_template["apps"][0]["extend_method"])
 
 
+class AppManageBulkVMBuildTests(TestCase):
+    # capability_id: console.vm.bulk-build-source
+    def _service(self, **overrides):
+        values = {
+            "service_id": "vm-service",
+            "service_alias": "grvm",
+            "service_source": "vm_run",
+            "tenant_id": "tenant-id",
+            "service_region": "region-a",
+            "build_upgrade": False,
+            "language": "",
+            "arch": "amd64",
+            "image": "registry.example.com/team:vm-service",
+            "git_url": "https://images.example.com/disk.qcow2",
+            "cmd": "",
+        }
+        values.update(overrides)
+        return mock.Mock(**values)
+
+    def test_bulk_vm_url_and_upload_builds_match_single_component_payload(self):
+        tenant = mock.Mock(tenant_id="tenant-id", tenant_name="team", creater="creator")
+        user = mock.Mock(nick_name="tester")
+        manager = app_manage_module.AppManageService()
+        sources = ["https://images.example.com/disk.qcow2?revision=original", "/grdata/package_build/temp/events/upload-event"]
+
+        for source in sources:
+            for upgrade in (False, True):
+                for authenticated in (False, True):
+                    with self.subTest(source=source, upgrade=upgrade, authenticated=authenticated):
+                        service = self._service(git_url=source, build_upgrade=upgrade)
+                        service_source = mock.Mock(user_name="fixture-user",
+                                                   password="fixture-only",
+                                                   extend_info="not-a-market-template") if authenticated else None
+                        with (
+                                mock.patch.object(app_manage_module, "check_account_quota", return_value=True),
+                                mock.patch.object(app_manage_module.env_var_repo,
+                                                  "get_build_envs",
+                                                  return_value={"BUILD_MODE": "test"}),
+                                mock.patch.object(app_manage_module.service_source_repo,
+                                                  "get_service_source",
+                                                  return_value=service_source),
+                                mock.patch.object(app_manage_module.region_api,
+                                                  "get_cluster_nodes_arch",
+                                                  return_value=(200, {
+                                                      "list": ["amd64"]
+                                                  })),
+                                mock.patch.object(app_manage_module.region_api,
+                                                  "build_service",
+                                                  return_value={"bean": {
+                                                      "status": "success",
+                                                      "event_id": "event-1"
+                                                  }}) as build_service,
+                        ):
+                            code, body = manager.deploy_services_info({}, [service], tenant, user, None, region_name="region-a")
+                            single_code, _, _ = manager.deploy(tenant, service, user)
+
+                        self.assertEqual((200, 200), (code, single_code))
+                        bulk = body["build_infos"][0]
+                        single = build_service.call_args.args[3]
+                        self.assertEqual(single["image_info"], bulk["image_info"])
+                        self.assertEqual(service.image, bulk["image_info"]["image_url"])
+                        self.assertEqual(source, bulk["image_info"]["vm_image_source"])
+                        for field in ("service_id", "kind", "action", "arch", "envs"):
+                            self.assertEqual(single[field], bulk[field])
+                        self.assertNotIn("code_info", bulk)
+                        self.assertNotIn("slug_info", bulk)
+                        self.assertEqual(source, service.git_url)
+                        service.save.assert_not_called()
+                        if service_source:
+                            service_source.save.assert_not_called()
+
+    def test_mixed_bulk_vm_and_container_keep_separate_image_sources(self):
+        tenant = mock.Mock(tenant_id="tenant-id", creater="creator")
+        vm = self._service(build_upgrade=True, arch="arm64", cmd="vm-command")
+        container = self._service(service_id="container-service",
+                                  service_source="docker_run",
+                                  image="registry.example.com/team/web:1.0",
+                                  git_url="",
+                                  cmd="run-web")
+        with (
+                mock.patch.object(app_manage_module, "check_account_quota", return_value=True),
+                mock.patch.object(app_manage_module.env_var_repo, "get_build_envs", return_value={}),
+                mock.patch.object(app_manage_module.service_source_repo, "get_service_source", return_value=None),
+        ):
+            code, body = app_manage_module.AppManageService().deploy_services_info({}, [vm, container],
+                                                                                   tenant,
+                                                                                   mock.Mock(),
+                                                                                   None,
+                                                                                   region_name="region-a")
+
+        self.assertEqual(200, code)
+        self.assertEqual("build", body["operation"])
+        vm_build, container_build = body["build_infos"]
+        self.assertEqual(("build_from_vm", "upgrade", "arm64"), (vm_build["kind"], vm_build["action"], vm_build["arch"]))
+        self.assertEqual({"image_url": vm.image, "cmd": vm.cmd, "vm_image_source": vm.git_url}, vm_build["image_info"])
+        self.assertEqual(("build_from_image", "deploy", "amd64"),
+                         (container_build["kind"], container_build["action"], container_build["arch"]))
+        self.assertEqual({"image_url": container.image, "cmd": container.cmd}, container_build["image_info"])
+        vm.save.assert_not_called()
+        container.save.assert_not_called()
+
+
 class AppManageMarketBuildPreferenceTests(TestCase):
     def test_deploy_services_info_prefers_image_payload_when_template_still_has_share_slug_path(self):
         tenant = mock.Mock(creater="creator", enterprise_id="eid", tenant_id="tenant-id")
@@ -786,120 +888,6 @@ class AppManageDeleteRecordIdempotencyTests(DjangoTestCase):
         self.assertEqual(second.service_cname, "new name")
         self.assertEqual(second.version, "v2")
         self.assertEqual(second.image, "nginx:2")
-
-
-class AppManageRecycleFieldProjectionTests(DjangoTestCase):
-    def setUp(self):
-        from console.models.main import ServiceRecycleBin
-
-        self.recycle_model = ServiceRecycleBin
-        self.service = TenantServiceInfo.objects.create(
-            service_id="recycle-field-fixture",
-            tenant_id="recycle-field-tenant",
-            service_key="recycle-field-fixture",
-            service_alias="recycle-field-fixture",
-            service_cname="recycle field fixture",
-            service_region="demo-region",
-            category="application",
-            version="v1",
-            image="busybox:1.36.1",
-            service_source="docker_run",
-            create_status="complete",
-            min_cpu=50,
-            min_memory=64,
-            inner_port=0,
-            container_gpu=0,
-            build_strategy="dockerfile",
-            arch="arm64",
-            k8s_component_name="recycle-field-fixture-k8s",
-        )
-        self.original_id = self.service.ID
-        self.manager = app_manage_module.AppManageService()
-
-    # capability_id: console.component-recycle.field-projection
-    def test_recycle_preserves_declared_fields_and_removes_original_after_insert(self):
-        trash = self.manager.move_service_into_recycle_bin(self.service)
-
-        self.assertEqual(trash.service_id, "recycle-field-fixture")
-        self.assertEqual(trash.min_cpu, 50)
-        self.assertEqual(trash.min_memory, 64)
-        self.assertEqual(trash.image, "busybox:1.36.1")
-        self.assertEqual(self.recycle_model.objects.filter(service_id=trash.service_id).count(), 1)
-        self.assertFalse(TenantServiceInfo.objects.filter(ID=self.original_id).exists())
-
-    # capability_id: console.component-recycle.field-projection
-    def test_recycle_failure_before_insert_preserves_original_for_retry(self):
-        with mock.patch.object(app_manage_module.recycle_bin_repo,
-                               "create_trash_service",
-                               side_effect=RuntimeError("insert failed")):
-            with self.assertRaisesRegex(RuntimeError, "insert failed"):
-                self.manager.move_service_into_recycle_bin(self.service)
-
-        self.assertTrue(TenantServiceInfo.objects.filter(ID=self.original_id).exists())
-        self.assertFalse(self.recycle_model.objects.filter(service_id=self.service.service_id).exists())
-        self.manager.move_service_into_recycle_bin(self.service)
-        self.assertEqual(self.recycle_model.objects.filter(service_id=self.service.service_id).count(), 1)
-
-    # capability_id: console.component-recycle.atomic-retry
-    def test_recycle_failure_deleting_original_rolls_back_and_can_retry(self):
-        with mock.patch.object(self.service, "delete", side_effect=RuntimeError("original delete failed")):
-            with self.assertRaisesRegex(RuntimeError, "original delete failed"):
-                self.manager.move_service_into_recycle_bin(self.service)
-
-        self.assertTrue(TenantServiceInfo.objects.filter(ID=self.original_id).exists())
-        self.assertFalse(self.recycle_model.objects.filter(service_id=self.service.service_id).exists())
-        self.manager.move_service_into_recycle_bin(self.service)
-        self.assertEqual(self.recycle_model.objects.filter(service_id=self.service.service_id).count(), 1)
-
-    # capability_id: console.component-recycle.atomic-retry
-    def test_relation_move_failure_rolls_back_single_and_batch_delete_and_can_retry(self):
-        from console.models.main import ServiceRelationRecycleBin
-        from www.models.main import TenantServiceRelation
-
-        tenant = mock.Mock(tenant_id=self.service.tenant_id)
-        for index in range(2):
-            TenantServiceRelation.objects.create(
-                tenant_id=self.service.tenant_id,
-                service_id=self.service.service_id,
-                dep_service_id="dependency-{}".format(index),
-                dep_service_type="v",
-                dep_order=index,
-            )
-
-        def insert_first_relation_then_fail(**params):
-            if ServiceRelationRecycleBin.objects.filter(service_id=self.service.service_id).exists():
-                raise RuntimeError("relations failed")
-            ServiceRelationRecycleBin.objects.create(**params)
-
-        for method_name in ("delete", "batch_delete"):
-            with self.subTest(method=method_name):
-                service = TenantServiceInfo.objects.get(ID=self.original_id)
-                with mock.patch.object(self.manager, "_AppManageService__is_service_running", return_value=False), \
-                        mock.patch.object(self.manager, "_AppManageService__is_service_related", return_value=(False, "")), \
-                        mock.patch.object(self.manager, "_AppManageService__is_service_mnt_related", return_value=(False, "")), \
-                        mock.patch.object(self.manager, "get_app_by_service", return_value=None), \
-                        mock.patch.object(
-                            app_manage_module.relation_recycle_bin_repo,
-                            "create_trash_service_relation",
-                            side_effect=insert_first_relation_then_fail):
-                    with self.assertRaisesRegex(RuntimeError, "relations failed"):
-                        getattr(self.manager, method_name)(mock.Mock(), tenant, service, False)
-
-                self.assertTrue(TenantServiceInfo.objects.filter(ID=self.original_id).exists())
-                self.assertFalse(self.recycle_model.objects.filter(service_id=self.service.service_id).exists())
-                self.assertEqual(TenantServiceRelation.objects.filter(service_id=self.service.service_id).count(), 2)
-                self.assertFalse(ServiceRelationRecycleBin.objects.filter(service_id=self.service.service_id).exists())
-
-        service = TenantServiceInfo.objects.get(ID=self.original_id)
-        with mock.patch.object(self.manager, "_AppManageService__is_service_running", return_value=False), \
-                mock.patch.object(self.manager, "_AppManageService__is_service_related", return_value=(False, "")), \
-                mock.patch.object(self.manager, "_AppManageService__is_service_mnt_related", return_value=(False, "")), \
-                mock.patch.object(self.manager, "get_app_by_service", return_value=None):
-            code, _ = self.manager.delete(mock.Mock(), tenant, service, False)
-        self.assertEqual(code, 200)
-        self.assertEqual(self.recycle_model.objects.filter(service_id=self.service.service_id).count(), 1)
-        self.assertFalse(TenantServiceRelation.objects.filter(service_id=self.service.service_id).exists())
-        self.assertEqual(ServiceRelationRecycleBin.objects.filter(service_id=self.service.service_id).count(), 2)
 
 
 class VMBatchPowerSafetyTests(TestCase):

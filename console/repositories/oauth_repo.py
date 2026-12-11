@@ -8,8 +8,11 @@ from console.exception.bcode import ErrOauthServiceExists, ErrOauthUserNotFound,
 from console.exception.main import ServiceHandleException
 from console.models.main import OAuthServices, UserOAuthServices
 from console.utils.oauth.oauth_types import (get_oauth_instance, support_oauth_type)
+from console.services.oauth_identity_config import (
+    is_identity_type, normalize_identity_config, require_identity_admin, serialize_identity_service,
+)
 from django.db import IntegrityError, transaction
-from django.db.models import QuerySet
+from django.db.models import Q, QuerySet
 
 logger = logging.getLogger('default')
 
@@ -116,7 +119,13 @@ class OAuthRepo(object):
     def create_or_update_oauth_services(self, values: Any, eid: Optional[str] = None,
                                         user_id: str = "") -> "QuerySet[OAuthServices]":
         querysetlist = []
+        identity_changed = False
         for value in values:
+            existing = OAuthServices.objects.filter(pk=value.get("service_id")).first() if value.get("service_id") else None
+            if is_identity_type(value.get("oauth_type")) or (existing and is_identity_type(existing.oauth_type)):
+                self._save_identity_service(value, eid, user_id)
+                identity_changed = True
+                continue
             instance = get_oauth_instance(value["oauth_type"])
             value["home_url"] = value["home_url"].strip().strip("/")
             auth_url = instance.get_auth_url(home_url=value["home_url"])
@@ -187,8 +196,32 @@ class OAuthRepo(object):
             if eid is None:
                 eid = value["eid"]
         OAuthServices.objects.bulk_create(querysetlist)
-        rst = OAuthServices.objects.filter(eid=eid, user_id=user_id)
-        return rst
+        owned = Q(user_id=user_id)
+        if identity_changed:
+            owned |= Q(oauth_type__in=("auth0", "feishu"), system=True)
+        return OAuthServices.objects.filter(owned, eid=eid)
+
+    def _save_identity_service(self, value: dict[str, Any], eid: Optional[str], user_id: str) -> None:
+        service_id = value.get("service_id")
+        service = OAuthServices.objects.select_for_update().filter(pk=service_id).first() if service_id else None
+        if service_id and service is None:
+            raise ErrOauthServiceNotFound
+        fields = normalize_identity_config(value, eid, user_id, service)
+        try:
+            self.get_by_name(fields["name"], user_id, eid, True, exclude_id=service_id, oauth_type=fields["oauth_type"])
+            raise ErrOauthServiceExists
+        except OAuthServices.DoesNotExist:
+            pass
+        if value.get("is_deleted"):
+            if service is None:
+                raise ErrOauthServiceNotFound
+            self.delete_oauth_service(str(service.pk), eid, user_id)
+        elif service is None:
+            OAuthServices.objects.create(**fields)
+        else:
+            for key, item in fields.items():
+                setattr(service, key, item)
+            service.save()
 
     @oauth_name_transaction
     def create_or_update_console_oauth_services(self, values: Any, eid: str, user_id: str,
@@ -196,6 +229,12 @@ class OAuthRepo(object):
         old_oauth_service = OAuthServices.objects.filter(
             eid=eid, is_console=True, user_id=user_id, system=system, is_deleted=False).first()
         for value in values[:1]:
+            existing = OAuthServices.objects.filter(pk=value.get("service_id")).first() if value.get("service_id") else None
+            if is_identity_type(value.get("oauth_type")) or (existing and is_identity_type(existing.oauth_type)):
+                if system is not True:
+                    raise ServiceHandleException("identity platform scope required", "身份认证只支持平台级登录服务")
+                self._save_identity_service(dict(value, system=system), eid, user_id)
+                return OAuthServices.objects.filter(eid=eid, is_console=True, system=True)
             if value["oauth_type"] in list(support_oauth_type.keys()):
                 instance = get_oauth_instance(value["oauth_type"])
                 auth_url = instance.get_auth_url(home_url=value["home_url"])
@@ -256,7 +295,11 @@ class OAuthRepo(object):
 
     def delete_oauth_service(self, service_id: str, eid: Optional[str] = None, user_id: Optional[str] = None) -> None:
         service = OAuthServices.objects.filter(ID=service_id).first()
-        if service is not None and service.auto_create_user:
+        if service is not None and is_identity_type(service.oauth_type):
+            require_identity_admin(eid, user_id)
+            if service.eid != eid or not service.system:
+                raise ServiceHandleException("identity service ownership mismatch", "无权删除该认证服务", status_code=403)
+        elif service is not None and service.auto_create_user:
             self._auto_create_user_value(
                 {"auto_create_user": False, "eid": service.eid, "is_console": service.is_console},
                 eid, user_id, service=service)
@@ -406,6 +449,13 @@ class UserOAuthRepo(object):
         for service in services:
             user_service = self.get_user_oauth_by_user_id(
                 service_id=service.ID, user_id=user_id)  # type: ignore[arg-type]  # service.ID is int PK
+            if is_identity_type(service.oauth_type):
+                entry = serialize_identity_service(service)
+                entry.update(service_name=service.name, is_authenticated=bool(user_service and user_service.is_authenticated),
+                             is_expired=bool(user_service and user_service.is_expired),
+                             oauth_user_name=user_service.oauth_user_name if user_service else "")
+                oauth_services.append(entry)
+                continue
             api = get_oauth_instance(service.oauth_type, service, None)
             authorize_url = api.get_authorize_url()
             if user_service:

@@ -1,16 +1,20 @@
+import json
 import os
 import re
-from typing import Any, Tuple
+from typing import Any, Tuple, Optional, List
 
 import requests
 from django.http import JsonResponse
 from console.utils.cache_decorators import never_cache
 
+from console.services.online_upgrade_plan import (PLANNING_COMPONENTS, UpgradePlanningError, collect_region_upgrade_plans,
+                                                  validate_planning_metadata)
 from console.utils.offline import is_cloud_market_disabled
 from console.views.base import JWTAuthApiView
 from www.apiclient.regionapi import RegionInvokeApi
 from console.repositories.region_repo import region_repo
 from www.utils.return_message import general_message
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.request import Request
 from rest_framework.response import Response
 
@@ -23,29 +27,200 @@ def upgrade_version_sort_key(version: str) -> Tuple[Tuple[int, ...], str]:
     return tuple(int(part) for part in VERSION_NUMBER_PATTERN.findall(version)), version
 
 
-class UpgradeView(JWTAuthApiView):
+def valid_upgrade_targets(value: Any) -> bool:
+    return (isinstance(value, dict) and 0 < len(value) <= 32 and all(
+        isinstance(name, str) and re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", name) and isinstance(image, str)
+        and 0 < len(image) <= 2048 and not re.search(r"\s|://|[?#]", image) for name, image in value.items()))
+
+
+def valid_online_upgrade_targets(value: Any) -> bool:
+    return valid_upgrade_targets(value) and set(value).issubset(PLANNING_COMPONENTS)
+
+
+def upgrade_region_result(response: Any, targets: dict) -> Tuple[bool, list, str]:
+    """Read both structured receipts and the legacy list of component errors."""
+    if not isinstance(response, dict):
+        return False, [], "集群未返回有效升级结果"
+    bean = response.get("bean")
+    components = bean.get("components", []) if isinstance(bean, dict) else []
+    if not isinstance(components, list) or any(not isinstance(item, dict) for item in components):
+        return False, [], "集群未返回有效组件结果"
+    errors = response.get("list")
+    if isinstance(errors, list) and errors:
+        return False, components, "; ".join(item for item in errors if isinstance(item, str)) or "组件升级请求失败"
+    if response.get("http_status") == 400:
+        return False, components, "目标组件镜像无效"
+    if response.get("http_status", 200) != 200:
+        return False, components, "集群升级请求失败"
+    if "bean" in response:
+        accepted = (isinstance(bean, dict) and bean.get("success") is True and len(components) == len(targets)
+                    and {item.get("name")
+                         for item in components if isinstance(item.get("name"), str)} == set(targets) and all(
+                             item.get("status") == "Accepted" and item.get("target_image") == targets.get(item.get("name"))
+                             for item in components))
+        return accepted, components, "" if accepted else "组件升级请求失败或结果不完整"
+    if errors == []:
+        return True, [], ""
+    return False, [], "集群未返回有效升级结果"
+
+
+def upgrade_plan_response(region_names: List[str], plans: List[dict]) -> Response:
+    success = bool(plans) and all(plan["success"] for plan in plans)
+    status = 200 if success else 400 if plans and all(plan["http_status"] == 400 for plan in plans) else 409
+    body = {
+        plan["region_name"]: {
+            "bean": {
+                "success": False,
+                "components": [],
+                "preflight_code": plan["preflight_code"]
+            },
+            "msg": plan["error"]
+        }
+        for plan in plans
+    } if not success else {}
+    result = general_message(status,
+                             "success" if success else "upgrade planning failed",
+                             "升级目标规划完成，尚未提交升级" if success else "升级预检失败，未提交任何集群升级",
+                             bean=body,
+                             success=success,
+                             plan_version=1,
+                             expected_regions=region_names,
+                             regions=plans)
+    return Response(result, status=status)
+
+
+class UpgradeAdminView(JWTAuthApiView):
+    def initial(self, request: Request, *args: Any, **kwargs: Any) -> None:
+        super().initial(request, *args, **kwargs)
+        if not self.is_enterprise_admin:
+            raise PermissionDenied("enterprise administrator access required")
+
+
+class UpgradeView(UpgradeAdminView):
     @never_cache
     def post(self, request: Request, *args: Any, **kwargs: Any) -> Response:
-        regions = region_repo.get_all_regions()
-        body: dict = {}
-        for region in regions:
-            resp = region_api.upgrade_region(region.region_name, request.data)
-            body[region.region_name] = resp
-        result = general_message(200, "success", "请求成功", bean=body)
-        return Response(result, status=200)
+        enterprise_id = self.user.enterprise_id
+        if not enterprise_id:
+            raise PermissionDenied("enterprise context required")
+        if not valid_online_upgrade_targets(request.data):
+            return Response(general_message(400, "invalid upgrade targets", "请提供支持的非空平台组件镜像集合", success=False), status=400)
+        original_targets = dict(request.data)
+        region_names = [region.region_name for region in region_repo.get_regions_by_enterprise_id(enterprise_id)]
+        plans = collect_region_upgrade_plans(region_names, original_targets, region_api)
+        if not plans or any(not plan["success"] for plan in plans):
+            return upgrade_plan_response(region_names, plans)
+        body = {}
+        results = []
+        for plan in plans:
+            region_name = plan["region_name"]
+            http_status = None
+            preflight_code = ""
+            try:
+                response = region_api.upgrade_region(region_name, plan["targets"])
+                success, components, error = upgrade_region_result(response, plan["targets"])
+                if isinstance(response, dict):
+                    http_status = response.get("http_status", 200)
+                    bean = response.get("bean")
+                    if isinstance(bean, dict) and isinstance(bean.get("preflight_code"), str):
+                        preflight_code = bean["preflight_code"]
+                body[region_name] = response
+            except Exception:
+                # Transport exceptions may contain server URLs or authentication headers.
+                success, components, error = False, [], "无法获取集群升级结果，请检查集群连接"
+                body[region_name] = {"msg": error}
+            results.append({
+                "region_name": region_name,
+                "targets": plan["targets"],
+                "namespace": plan["namespace"],
+                "omitted_components": plan["omitted_components"],
+                "phase": "submit",
+                "success": success,
+                "components": components,
+                "error": error,
+                "http_status": http_status,
+                "preflight_code": preflight_code
+            })
+        success = bool(results) and all(item["success"] for item in results)
+        invalid_input = (bool(results) and all(item["http_status"] == 400 for item in results) and
+                         not any(component.get("status") == "Accepted" for item in results for component in item["components"]))
+        status = 200 if success else 400 if invalid_input else 502
+        message = "升级请求已接受，请查看滚动状态" if success else "目标组件镜像无效" if invalid_input else "部分或全部集群升级请求失败"
+        result = general_message(
+            status,
+            "success" if success else "invalid upgrade targets" if invalid_input else "upgrade request failed",
+            message,
+            bean=body,
+            success=success,
+            plan_version=1,
+            expected_regions=region_names,
+            regions=results)
+        return Response(result, status=status)
 
-    def get(self, request: Request, region_name: str, *args: Any, **kwargs: Any) -> Response:
-        resp = region_api.list_upgrade_status(region_name)
-        # NOTE: region API result may be None; .get access is a latent risk (backlog).
-        result = general_message(200, "success", "请求成功", list=resp.get("list", []))  # type: ignore[union-attr]
+    def get(self, request: Request, region_name: Optional[str] = None, *args: Any, **kwargs: Any) -> Response:
+        enterprise_id = self.user.enterprise_id
+        if not enterprise_id:
+            raise PermissionDenied("enterprise context required")
+        if region_name is not None and not region_repo.get_enterprise_region_by_region_name(enterprise_id, region_name):
+            return Response(general_message(404, "region not found", "集群不存在", success=False), status=404)
+        targets = None
+        if "targets" in request.query_params:
+            try:
+                raw_targets = request.query_params["targets"]
+                if len(raw_targets) > 64 * 1024:
+                    raise ValueError("targets too large")
+                targets = json.loads(raw_targets)
+                if not valid_upgrade_targets(targets):
+                    raise ValueError("invalid targets")
+            except (ValueError, TypeError):
+                return Response(general_message(400, "invalid upgrade targets", "目标组件镜像格式无效", success=False), status=400)
+        if region_name is None:
+            if request.query_params.get("planning") != "true" or targets is None or not valid_online_upgrade_targets(targets):
+                return Response(general_message(400, "invalid upgrade targets", "请提供升级规划模式及支持的平台组件镜像", success=False),
+                                status=400)
+            region_names = [region.region_name for region in region_repo.get_regions_by_enterprise_id(enterprise_id)]
+            plans = collect_region_upgrade_plans(region_names, dict(targets), region_api)
+            return upgrade_plan_response(region_names, plans)
+        try:
+            response = (region_api.list_upgrade_status(region_name, targets=targets, planning=True)
+                        if targets is not None else region_api.list_upgrade_status(region_name))
+            statuses = response.get("list") if isinstance(response, dict) else None
+            if (not isinstance(statuses, list) or not statuses
+                    or any(not isinstance(item, dict) or not isinstance(item.get("name"), str) or item.get("status") not in
+                           ("Completed", "Upgrading", "Failed") for item in statuses)):
+                raise ValueError("invalid status response")
+            if len({item["name"] for item in statuses}) != len(statuses):
+                raise ValueError("duplicate component status")
+            if targets is not None:
+                by_name = {item["name"]: item for item in statuses}
+                if any(by_name.get(name, {}).get("target_image") != image for name, image in targets.items()):
+                    raise ValueError("target image evidence missing")
+        except Exception:
+            return Response(general_message(502, "upgrade status unavailable", "无法验证目标镜像升级状态，请检查集群连接及版本", success=False),
+                            status=502)
+        metadata = {}
+        bean = response.get("bean") if isinstance(response, dict) else None
+        if isinstance(bean, dict) and "target_planning" in bean:
+            try:
+                validate_planning_metadata(response, targets)
+            except UpgradePlanningError:
+                return Response(general_message(502, "invalid upgrade planning metadata", "集群升级管理信息无效", success=False),
+                                status=502)
+            metadata["target_planning"] = bean["target_planning"]
+        result = general_message(200,
+                                 "success",
+                                 "请求成功",
+                                 list=statuses,
+                                 success=all(item["status"] != "Failed" for item in statuses),
+                                 **metadata)
         return Response(result, status=200)
 
 
 def fetch_json_data() -> Any:
-    if is_cloud_market_disabled():
+    configured_url = os.getenv("VERSION_INFO_URL", "").strip()
+    if is_cloud_market_disabled() and not configured_url:
         return None
 
-    JSON_URL = os.getenv("VERSION_INFO_URL", "https://get.rainbond.com/upgrade-versions.json")
+    JSON_URL = configured_url or "https://get.rainbond.com/upgrade-versions.json"
     try:
         response = requests.get(JSON_URL, timeout=VERSION_INFO_TIMEOUT)
         response.raise_for_status()
@@ -54,7 +229,7 @@ def fetch_json_data() -> Any:
         return None
 
 
-class UpgradeVersionLView(JWTAuthApiView):
+class UpgradeVersionLView(UpgradeAdminView):
     def get(self, request: Request, *args: Any, **kwargs: Any) -> JsonResponse:
         data = fetch_json_data()
         if data is None:
@@ -63,7 +238,7 @@ class UpgradeVersionLView(JWTAuthApiView):
         return JsonResponse(versions, safe=False)
 
 
-class UpgradeVersionRView(JWTAuthApiView):
+class UpgradeVersionRView(UpgradeAdminView):
     def get(self, request: Request, version: str, *args: Any, **kwargs: Any) -> JsonResponse:
         data = fetch_json_data()
         if data is None:
@@ -72,7 +247,7 @@ class UpgradeVersionRView(JWTAuthApiView):
         return JsonResponse(version_detail or {}, status=200, safe=False)
 
 
-class UpgradeVersionImagesView(JWTAuthApiView):
+class UpgradeVersionImagesView(UpgradeAdminView):
     def get(self, request: Request, version: str, *args: Any, **kwargs: Any) -> JsonResponse:
         data = fetch_json_data()
         if data is None:

@@ -27,6 +27,17 @@ class DeliveryService:
             gateway = DeliveryGateway()
         self.gateway = gateway
 
+    def review_policy(self, enterprise_id):
+        policy = self.m.DeliveryReviewPolicy.objects.filter(enterprise_id=enterprise_id).first()
+        return {"local_market_review_enabled": policy.local_market_review_enabled if policy else False}
+
+    def update_review_policy(self, enterprise_id, enabled):
+        if type(enabled) is not bool:
+            raise DeliveryError("审核开关必须为布尔值")
+        self.m.DeliveryReviewPolicy.objects.update_or_create(
+            enterprise_id=enterprise_id, defaults={"local_market_review_enabled": enabled})
+        return self.review_policy(enterprise_id)
+
     def _identity(self, user, scope):
         if str(user.enterprise_id) != scope["enterprise_id"]:
             raise DeliveryError("无权访问此模板", 403)
@@ -474,8 +485,22 @@ class DeliveryService:
         if (destination.get("type") not in ("local", "market") or
                 destination.get("type") == "market" and not destination.get("market_id")):
             raise DeliveryError("请选择上架位置")
+        if destination["type"] == "local":
+            destination = {"type": "local"}
         if destination["type"] == "market":
             self.gateway.validate_market(scope["enterprise_id"], destination["market_id"], user.user_id)
+            mode = destination.get("mode")
+            if mode not in (None, "existing", "new"):
+                raise DeliveryError("请选择发布方式")
+            if mode == "existing" and not destination.get("app_id"):
+                raise DeliveryError("请选择已有商店模板")
+            if mode == "new" and destination.get("app_id"):
+                raise DeliveryError("新建模板不能指定已有模板")
+            if destination.get("app_id"):
+                version = self.repo.version(scope, version_id)
+                self.gateway.validate_market_target(scope["enterprise_id"], destination["market_id"], user.user_id,
+                                                    destination["app_id"], version.version)
+            destination = {key: destination[key] for key in ("type", "market_id", "mode", "app_id") if key in destination}
         with transaction.atomic():
             version = self.repo.version(scope, version_id)
             version = self.m.DeliveryTemplateVersion.objects.select_for_update().get(id=version.id)
@@ -483,14 +508,16 @@ class DeliveryService:
                 raise DeliveryError("模板版本已删除，不能申请上架", 409)
             reason = str(data.get("reason", "")).strip()
             online = destination["type"] == "market"
+            review_required = not online and self.review_policy(scope["enterprise_id"])["local_market_review_enabled"]
             if not online and version.listings.filter(
                     Q(destination__type="local") | Q(destination={}), status="approved").exists():
                 raise DeliveryError("此版本已通过平台审核，不支持重新申请上架", 409)
-            if len(reason) > 500 or not online and not reason:
+            if len(reason) > 500 or review_required and not reason:
                 raise DeliveryError("请填写500字以内的上架说明")
-            existing = version.listings.filter(
-                status__in=["pending", "approved", "not_required"], destination=destination).exclude(
-                    publication_status__in=["cancelled", "unlisted"]).first()
+            active = version.listings.filter(status__in=["pending", "approved", "not_required"]).exclude(
+                publication_status__in=["cancelled", "unlisted"])
+            existing = (active.filter(destination=destination) if online else active.filter(
+                Q(destination__type="local") | Q(destination={}))).first()
             if existing:
                 if online and existing.status == "pending" and not existing.publication_task_id:
                     existing.status = "not_required"
@@ -501,10 +528,15 @@ class DeliveryService:
             row = self.m.DeliveryListingRequest.objects.create(version=version,
                                                                destination=destination,
                                                                reason=reason,
-                                                               status="not_required" if online else "pending",
+                                                               status=("not_required" if online else
+                                                                       "pending" if review_required else "approved"),
+                                                               review_required=review_required,
                                                                applicant_id=user.user_id,
                                                                applicant_name=actor(user))
-            if online:
+            if not review_required:
+                if not online:
+                    row.reviewed_at = timezone.now()
+                    row.comment = "免审自动通过"
                 self._start_publication(row, user)
                 row.save()
             return row
@@ -516,7 +548,8 @@ class DeliveryService:
                                                                   actor_id=user.user_id,
                                                                   actor_name=actor(user),
                                                                   request_key="listing:" + str(row.id),
-                                                                  payload={"destination": row.destination})
+                                                                  payload={"destination": row.destination,
+                                                                           "metadata": self.metadata_data(row.version.template)})
         row.publication_status = "publishing"
 
     def withdraw_listing(self, user, scope, version_id, request_id, action):
@@ -574,7 +607,10 @@ class DeliveryService:
 
     def listing_data(self, row):
         template = row.version.template
+        publication = row.publication_task.result if row.publication_task_id else {}
         return {
+            "market_app_id": row.destination.get("app_id") or publication.get("market_app_id", ""),
+            "market_app_name": publication.get("market_app_name", ""),
             "id":
             str(row.id),
             "group_id":
@@ -598,7 +634,9 @@ class DeliveryService:
             "status":
             row.status,
             "review_required":
-            row.destination.get("type") != "market",
+            row.destination.get("type") != "market" and row.review_required,
+            "auto_approved":
+            row.destination.get("type", "local") == "local" and not row.review_required and row.status == "approved",
             "publication_status":
             row.publication_status,
             "publication_task_id":

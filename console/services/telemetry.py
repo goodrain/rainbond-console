@@ -26,6 +26,7 @@ REGISTERED_KEY = "RBD_TELEMETRY_REGISTERED"
 FIRST_APP_KEY = "RBD_TEL_FIRST_APP_CREATED"
 FIRST_APP_DEPLOY_SUCCESS_KEY = "RBD_TEL_FIRST_APP_RUNNING"
 COMPONENT_BUILD_RESULT_KEY_PREFIX = "RBD_TEL_BUILD_"
+FIRST_APP_DEPLOY_FAILED_KEY_PREFIX = "RBD_TEL_DEPLOY_FAIL_"
 HEARTBEAT_KEY_PREFIX = "RBD_TEL_HB_"
 REQUEST_TIMEOUT = 2
 TELEMETRY_QUEUE_MAX_SIZE = 100
@@ -46,6 +47,7 @@ TELEMETRY_ERROR_CODES = frozenset((
     "image_pull_failed", "image_push_failed", "version_info_failed", "runtime_timeout", "pod_crash_loop",
     "resource_insufficient", "pvc_unbound", "no_available_nodes", "build_timeout", "unknown",
 ))
+TELEMETRY_FAILURE_STAGES = frozenset(("preflight", "source_check", "build", "runtime", "unknown"))
 
 SENSITIVE_KEY_RE = re.compile(
     r"(token|password|secret|authorization|cookie|key|dsn|email|phone|git|repo|repository|url|domain|image|"
@@ -347,6 +349,15 @@ class RainbondTelemetryService(object):
         digest = hashlib.sha256(str(service_id).encode("utf-8")).hexdigest()[:18]
         return "{}{}".format(COMPONENT_BUILD_RESULT_KEY_PREFIX, digest)
 
+    @staticmethod
+    def _normalize_failure_stage(failure_stage):
+        return failure_stage if failure_stage in TELEMETRY_FAILURE_STAGES else "unknown"
+
+    @staticmethod
+    def _first_app_deploy_failed_key(attempt_id):
+        digest = hashlib.sha256(str(attempt_id).encode("utf-8")).hexdigest()[:18]
+        return "{}{}".format(FIRST_APP_DEPLOY_FAILED_KEY_PREFIX, digest)
+
     def _build_deploy_result_properties(self, attempt_id, deploy_type, language):
         properties = {
             "attempt_id": attempt_id,
@@ -404,6 +415,36 @@ class RainbondTelemetryService(object):
             return deployed and meaningful
         except Exception as exc:
             logger.debug("posthog telemetry first app deploy failed: %s", exc)
+            return False
+
+    def track_first_app_deploy_failed(self,
+                                      attempt_id,
+                                      deploy_type,
+                                      failure_stage="",
+                                      failure_category="",
+                                      language="",
+                                      attempt_id_source="backend"):
+        """Report a failed deploy attempt made before the instance's first successful deploy.
+
+        Each attempt is reported at most once. Nothing is sent once the first deploy has succeeded,
+        so the funnel only counts failures on the way to the first running application.
+        """
+        try:
+            if not self.is_enabled() or not attempt_id:
+                return False
+            if ConsoleSysConfig.objects.filter(key=FIRST_APP_DEPLOY_SUCCESS_KEY).exists():
+                return False
+            if not self._create_flag_if_absent(self._first_app_deploy_failed_key(attempt_id)):
+                return False
+            properties = self._build_deploy_result_properties(attempt_id, deploy_type, language)
+            properties.update({
+                "attempt_id_source": attempt_id_source if attempt_id_source in ("frontend", "backend") else "backend",
+                "failure_stage": self._normalize_failure_stage(failure_stage),
+                "failure_category": self._normalize_error_code(failure_category),
+            })
+            return self.capture("first_app_deploy_failed", properties)
+        except Exception as exc:
+            logger.debug("posthog telemetry first app deploy failure failed: %s", exc)
             return False
 
     def track_instance_registered(self):

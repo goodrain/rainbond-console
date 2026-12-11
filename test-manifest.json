@@ -2914,6 +2914,25 @@
       "status": "active"
     },
     {
+      "id": "console.app-version.snapshot-pagination",
+      "title": "Paginated application snapshot history",
+      "title_zh": "应用快照历史分页与跨页差异",
+      "interface_type": "view_endpoint",
+      "interface": "console.views.app_version.AppVersionSnapshotListView.get",
+      "code_paths": [
+        "console/views/app_version.py",
+        "console/services/app_version_service.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/app_version_test.py",
+          "selector": "AppVersionSnapshotPaginationTests"
+        }
+      ],
+      "test_type": "regression",
+      "status": "active"
+    },
+    {
       "id": "console.app-version.snapshot-resource-datetime",
       "title": "Serialize snapshot Kubernetes resource timestamps",
       "title_zh": "Serialize snapshot Kubernetes resource timestamps",
@@ -3610,6 +3629,24 @@
       "status": "active"
     },
     {
+      "id": "console.build-source.empty-architectures",
+      "title": "Keep build source queries available when cluster architectures are empty",
+      "title_zh": "集群架构为空时构建源查询正常返回",
+      "interface_type": "view_endpoint",
+      "interface": "console.views.app_overview.BuildSourceinfo.get",
+      "code_paths": [
+        "console/views/app_overview.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/buildsource_arch_test.py",
+          "selector": "BuildSourceArchTests"
+        }
+      ],
+      "test_type": "regression",
+      "status": "active"
+    },
+    {
       "id": "console.build-source.preserve-source-type",
       "title": "Preserve source types during OAuth and ordinary source updates",
       "title_zh": "OAuth构建源更新保持Git类型并兼容普通源码",
@@ -4097,6 +4134,40 @@
       "status": "active"
     },
     {
+      "id": "console.cleanup.system-coordination-upgrade-preflight",
+      "title": "Fail closed on missing system identity only for enabled coordinator upgrades",
+      "title_zh": "Fail closed on missing system identity only for enabled coordinator upgrades",
+      "interface_type": "workflow",
+      "interface": "console.services.cleanup_system_coordination.preflight_system_coordination",
+      "code_paths": [
+        "console/services/cleanup_system_coordination.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/cleanup_system_coordination_test.py",
+          "selector": "SystemCoordinationKeyTests.test_upgrade_preflight_skips_identity_only_when_not_enabled"
+        },
+        {
+          "path": "console/tests/cleanup_system_coordination_test.py",
+          "selector": "SystemCoordinationKeyTests.test_upgrade_preflight_checks_scoped_projected_identity_without_returning_key"
+        },
+        {
+          "path": "console/tests/cleanup_system_coordination_test.py",
+          "selector": "SystemCoordinationKeyTests.test_upgrade_preflight_rejects_missing_and_invalid_identity_with_safe_steps"
+        },
+        {
+          "path": "console/tests/cleanup_system_coordination_test.py",
+          "selector": "SystemCoordinationKeyTests.test_upgrade_preflight_redacts_repository_failure"
+        },
+        {
+          "path": "console/tests/cleanup_system_coordination_test.py",
+          "selector": "SystemCoordinationKeyTests.test_upgrade_preflight_requires_explicit_trusted_enablement"
+        }
+      ],
+      "test_type": "regression",
+      "status": "active"
+    },
+    {
       "id": "console.cleanup.upload-chunk-retirement-bridge",
       "title": "Validate enterprise ownership and exact Core receipt for upload chunk retirement",
       "title_zh": "Validate enterprise ownership and exact Core receipt for upload chunk retirement",
@@ -4212,6 +4283,53 @@
       "tests": [
         {
           "path": "console/tests/cleanup_writer_registration_test.py"
+        }
+      ],
+      "test_type": "regression",
+      "status": "active"
+    },
+    {
+      "id": "console.cnb-build.api-authority",
+      "title": "Console uses prepared API CNB inventory and selected image evidence",
+      "title_zh": "Console uses prepared API CNB inventory and selected image evidence",
+      "interface_type": "workflow",
+      "interface": "console.services.service_services.BaseService._get_cnb_version_policy",
+      "code_paths": [
+        "console/services/service_services.py",
+        "console/utils/cnb_build.py",
+        "console/views/app_overview.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/cnb_authoritative_runtime_test.py",
+          "selector": "CNBAPIAuthorityTests"
+        },
+        {
+          "path": "console/tests/buildsource_info_test.py",
+          "selector": "BuildSourceInfoServiceTests.test_slug_build_info_does_not_depend_on_cnb_readiness"
+        }
+      ],
+      "test_type": "regression",
+      "status": "active"
+    },
+    {
+      "id": "console.cnb-build.architecture-transport",
+      "title": "Pass CNB component architecture through the existing language endpoint",
+      "title_zh": "Pass CNB component architecture through the existing language endpoint",
+      "interface_type": "workflow",
+      "interface": "www.apiclient.regionapi.RegionInvokeApi.get_lang_version",
+      "code_paths": [
+        "console/services/region_lang_version.py",
+        "www/apiclient/regionapi.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/cnb_authoritative_runtime_test.py",
+          "selector": "CNBAPIAuthorityTests.test_region_language_helper_passes_target_architecture_to_existing_endpoint"
+        },
+        {
+          "path": "console/tests/cnb_authoritative_runtime_test.py",
+          "selector": "CNBAPIAuthorityTests.test_region_http_client_encodes_optional_architecture"
         }
       ],
       "test_type": "regression",
@@ -4446,6 +4564,52 @@
       "status": "active"
     },
     {
+      "id": "console.cnb-build.static-runtime-independent",
+      "title": "Save and build pure static projects without a Node runtime requirement",
+      "title_zh": "纯静态项目保存及构建不依赖 Node 运行时版本",
+      "interface_type": "workflow",
+      "interface": "console.utils.cnb_build.reconcile_cnb_runtime_envs",
+      "code_paths": [
+        "console/utils/cnb_build.py",
+        "console/services/service_services.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/cnb_default_consistency_test.py",
+          "selector": "CNBStaticRuntimeTests"
+        },
+        {
+          "path": "console/tests/cnb_default_entrypoints_test.py",
+          "selector": "CNBDefaultEntrypointTests.test_static_build_submission_does_not_persist_a_node_runtime"
+        }
+      ],
+      "test_type": "regression",
+      "status": "active"
+    },
+    {
+      "id": "console.cnb.architecture-policy",
+      "title": "Preserve verified CNB architecture capabilities and component target",
+      "title_zh": "Preserve verified CNB architecture capabilities and component target",
+      "interface_type": "workflow",
+      "interface": "console.utils.cnb_build.build_cnb_version_policy",
+      "code_paths": [
+        "console/utils/cnb_build.py",
+        "console/services/service_services.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/cnb_architecture_policy_test.py",
+          "selector": "CNBArchitecturePolicyTests"
+        },
+        {
+          "path": "console/tests/buildsource_info_test.py",
+          "selector": "BuildSourceInfoServiceTests.test_service_architecture_is_attached_to_region_cnb_capability"
+        }
+      ],
+      "test_type": "regression",
+      "status": "active"
+    },
+    {
       "id": "console.code-webhook.null-commit-message",
       "title": "Handle null code webhook commit messages",
       "title_zh": "处理代码仓库 Webhook 空提交消息",
@@ -4554,6 +4718,24 @@
       "status": "active"
     },
     {
+      "id": "console.component-delete.normal-without-recycle",
+      "title": "Delete the selected component normally while retaining legacy recycle history",
+      "title_zh": "正常删除目标组件且保留旧回收历史",
+      "interface_type": "service_method",
+      "interface": "console.services.app_actions.app_manage.AppManageService.delete",
+      "code_paths": [
+        "console/services/app_actions/app_manage.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/component_delete_semantics_test.py",
+          "selector": "NormalComponentDeletionTests"
+        }
+      ],
+      "test_type": "regression",
+      "status": "active"
+    },
+    {
       "id": "console.component-delete.region-payload-isolation",
       "title": "Keep region-only deletion fields out of database records",
       "title_zh": "区域删除参数不写入数据库记录",
@@ -4566,6 +4748,24 @@
         {
           "path": "console/tests/app_manage_test.py",
           "selector": "AppManageDeleteRecordIdempotencyTests.test_delete_record_payload_excludes_region_only_fields_for_incomplete_service"
+        }
+      ],
+      "test_type": "regression",
+      "status": "active"
+    },
+    {
+      "id": "console.component-delete.removed-recycle-http",
+      "title": "Remove recycle mutations without removing VM snapshot restore routes",
+      "title_zh": "移除回收入口并保留虚拟机快照恢复路由",
+      "interface_type": "view_endpoint",
+      "interface": "/console/teams/{team}/recycle-bin",
+      "code_paths": [
+        "console/urls/__init__.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/component_delete_semantics_test.py",
+          "selector": "RemovedRecycleEndpointTests"
         }
       ],
       "test_type": "regression",
@@ -4636,50 +4836,6 @@
       "status": "active"
     },
     {
-      "id": "console.component-recycle.atomic-retry",
-      "title": "Roll back partial recycle changes and allow retries",
-      "title_zh": "回滚部分回收变更并允许重试",
-      "interface_type": "service_method",
-      "interface": "console.services.app_actions.app_manage.AppManageService.delete",
-      "code_paths": [
-        "console/services/app_actions/app_manage.py"
-      ],
-      "tests": [
-        {
-          "path": "console/tests/app_manage_test.py",
-          "selector": "AppManageRecycleFieldProjectionTests.test_recycle_failure_deleting_original_rolls_back_and_can_retry"
-        },
-        {
-          "path": "console/tests/app_manage_test.py",
-          "selector": "AppManageRecycleFieldProjectionTests.test_relation_move_failure_rolls_back_single_and_batch_delete_and_can_retry"
-        }
-      ],
-      "test_type": "regression",
-      "status": "active"
-    },
-    {
-      "id": "console.component-recycle.field-projection",
-      "title": "Project current component fields onto the recycle model",
-      "title_zh": "将当前组件字段投影到回收模型",
-      "interface_type": "dao_method",
-      "interface": "console.repositories.app.ServiceRecycleBinRepository.create_trash_service",
-      "code_paths": [
-        "console/repositories/app.py"
-      ],
-      "tests": [
-        {
-          "path": "console/tests/app_manage_test.py",
-          "selector": "AppManageRecycleFieldProjectionTests.test_recycle_preserves_declared_fields_and_removes_original_after_insert"
-        },
-        {
-          "path": "console/tests/app_manage_test.py",
-          "selector": "AppManageRecycleFieldProjectionTests.test_recycle_failure_before_insert_preserves_original_for_retry"
-        }
-      ],
-      "test_type": "regression",
-      "status": "active"
-    },
-    {
       "id": "console.component-recycle.original-vm-recovery",
       "title": "Recover original recycled VM",
       "title_zh": "回收站原虚拟机恢复与安全删除",
@@ -4698,7 +4854,7 @@
         }
       ],
       "test_type": "integration",
-      "status": "active"
+      "status": "retired"
     },
     {
       "id": "console.component-type.daemonset",
@@ -5507,6 +5663,25 @@
       "status": "active"
     },
     {
+      "id": "console.component.legacy-recycle-records",
+      "title": "Read existing legacy recycle records without exposing recovery mutations",
+      "title_zh": "只读兼容已有回收历史记录",
+      "interface_type": "dao_method",
+      "interface": "console.repositories.app.ServiceRecycleBinRepository.get_team_trash_services",
+      "code_paths": [
+        "console/models/main.py",
+        "console/repositories/app.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/service_recycle_fields_test.py",
+          "selector": "LegacyRecycleRecordReadTests"
+        }
+      ],
+      "test_type": "regression",
+      "status": "active"
+    },
+    {
       "id": "console.component.list",
       "title": "List components in application",
       "title_zh": "查看应用组件列表",
@@ -6031,25 +6206,6 @@
         {
           "path": "console/tests/mcp_query_service_test.py",
           "selector": "MCPQueryServiceApplicationToolTests.test_manage_component_probe_summary_returns_probe_snapshot"
-        }
-      ],
-      "test_type": "regression",
-      "status": "active"
-    },
-    {
-      "id": "console.component.recycle-model-fields",
-      "title": "Map component fields into recycle records",
-      "title_zh": "Map component fields into recycle records",
-      "interface_type": "service_method",
-      "interface": "console.repositories.app.ServiceRecycleBinRepository.create_trash_service",
-      "code_paths": [
-        "console/repositories/app.py",
-        "console/models/main.py"
-      ],
-      "tests": [
-        {
-          "path": "console/tests/service_recycle_fields_test.py",
-          "selector": "RecycleModelFieldsTests"
         }
       ],
       "test_type": "regression",
@@ -6633,6 +6789,27 @@
         {
           "path": "console/tests/sentry_config_test.py",
           "selector": "test_before_send_groups_transient_database_outages_with_stable_fingerprint"
+        }
+      ],
+      "test_type": "regression",
+      "status": "active"
+    },
+    {
+      "id": "console.delivery.legacy-market-upgrade",
+      "title": "Upgrade legacy market installations from published delivery versions",
+      "title_zh": "旧市场安装兼容新交付版本升级",
+      "interface_type": "workflow",
+      "interface": "console.services.delivery_upgrade_source.DeliveryUpgradeSource",
+      "code_paths": [
+        "console/services/delivery_upgrade_source.py",
+        "console/services/market_app_service.py",
+        "console/services/upgrade_services.py",
+        "console/services/app_actions/properties_changes.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/delivery_legacy_upgrade_test.py",
+          "selector": "DeliveryLegacyUpgradeTest"
         }
       ],
       "test_type": "regression",
@@ -7380,6 +7557,166 @@
         {
           "path": "console/tests/file_manage_service_test.py",
           "selector": "test_get_file_and_dir_forwards_selected_container_name"
+        }
+      ],
+      "test_type": "regression",
+      "status": "active"
+    },
+    {
+      "id": "console.file-manager.scoped-batch-operations",
+      "title": "Proxy batch file operations within authenticated component scope",
+      "title_zh": "Proxy batch file operations within authenticated component scope",
+      "interface_type": "workflow",
+      "interface": "console.views.file_operate.FileOperateProxyView",
+      "code_paths": [
+        "console/views/file_operate.py",
+        "console/urls/__init__.py",
+        "console/views/app_overview.py",
+        "console/utils/realtime_proxy.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/file_operate_access_test.py",
+          "selector": "FileOperateAccessTests.test_batch_operations_use_authenticated_component_proxy_and_routes"
+        },
+        {
+          "path": "console/tests/file_operate_access_test.py",
+          "selector": "FileOperateAccessTests.test_metadata_only_file_context_does_not_list_the_container"
+        },
+        {
+          "path": "console/tests/file_operate_access_test.py",
+          "selector": "FileOperateAccessTests.test_automatic_file_upstream_uses_configured_region_host"
+        }
+      ],
+      "test_type": "regression",
+      "status": "active"
+    },
+    {
+      "id": "console.file-operate.authenticated-component-proxy",
+      "title": "Authenticate and authorize component file management",
+      "title_zh": "Authenticate and authorize component file management",
+      "interface_type": "view_endpoint",
+      "interface": "FileOperateProxyView",
+      "code_paths": [
+        "console/views/file_operate.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/file_operate_access_test.py",
+          "selector": "FileOperateAccessTests"
+        }
+      ],
+      "test_type": "regression",
+      "status": "active"
+    },
+    {
+      "id": "console.file-operate.generic-proxy-denial",
+      "title": "Prevent anonymous generic proxy access to container files",
+      "title_zh": "Prevent anonymous generic proxy access to container files",
+      "interface_type": "view_endpoint",
+      "interface": "RegionRealtimeProxyView.dispatch",
+      "code_paths": [
+        "console/views/realtime_proxy.py",
+        "console/utils/realtime_proxy.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/file_operate_access_test.py",
+          "selector": "FileOperateAccessTests"
+        }
+      ],
+      "test_type": "regression",
+      "status": "active"
+    },
+    {
+      "id": "console.file-operate.mutual-tls-upstream",
+      "title": "File operations authenticate through the configured HTTPS Region API with mutual TLS",
+      "title_zh": "文件操作支持已配置 HTTPS Region API 的双向证书认证",
+      "interface_type": "workflow",
+      "interface": "console.utils.realtime_proxy.proxy_http_request",
+      "code_paths": [
+        "console/utils/realtime_proxy.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/file_operate_mtls_test.py",
+          "selector": "FileOperateMTLSTests"
+        }
+      ],
+      "test_type": "regression",
+      "status": "active"
+    },
+    {
+      "id": "console.file-operate.raw-authorized-transfer",
+      "title": "Preserve raw multipart and streaming transfers with trusted component credentials",
+      "title_zh": "Preserve raw multipart and streaming transfers with trusted component credentials",
+      "interface_type": "workflow",
+      "interface": "proxy_http_request(file_scope)",
+      "code_paths": [
+        "console/utils/realtime_proxy.py",
+        "console/views/file_operate.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/file_operate_access_test.py",
+          "selector": "FileOperateAccessTests"
+        }
+      ],
+      "test_type": "regression",
+      "status": "active"
+    },
+    {
+      "id": "console.file-operate.scoped-file-url",
+      "title": "Return a component file proxy address compatible with the existing UI",
+      "title_zh": "Return a component file proxy address compatible with the existing UI",
+      "interface_type": "view_endpoint",
+      "interface": "ManageFile.get",
+      "code_paths": [
+        "console/views/app_overview.py",
+        "console/urls/__init__.py",
+        "console/utils/realtime_proxy.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/file_operate_access_test.py",
+          "selector": "FileOperateAccessTests"
+        }
+      ],
+      "test_type": "regression",
+      "status": "active"
+    },
+    {
+      "id": "console.file-transfer.native-download",
+      "title": "Authenticated native download preserves range responses",
+      "title_zh": "Authenticated native download preserves range responses",
+      "interface_type": "view_endpoint",
+      "interface": "console.views.file_operate.FileOperateProxyView",
+      "code_paths": [
+        "console/views/file_operate.py",
+        "console/utils/realtime_proxy.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/file_operate_access_test.py",
+          "selector": "FileOperateAccessTests.test_native_download_uses_login_cookie_and_preserves_range_headers"
+        }
+      ],
+      "test_type": "regression",
+      "status": "active"
+    },
+    {
+      "id": "console.file-transfer.scoped-proxy",
+      "title": "Transfer operations retain component scope and permissions",
+      "title_zh": "Transfer operations retain component scope and permissions",
+      "interface_type": "view_endpoint",
+      "interface": "console.views.file_operate.FileOperateProxyView",
+      "code_paths": [
+        "console/views/file_operate.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/file_operate_access_test.py",
+          "selector": "FileOperateAccessTests.test_transfer_operations_are_allowlisted_and_component_scoped"
         }
       ],
       "test_type": "regression",
@@ -9971,6 +10308,82 @@
       "status": "active"
     },
     {
+      "id": "console.oauth.auth0-console-integration",
+      "title": "Run Auth0 through console login flow",
+      "title_zh": "Auth0 控制台登录集成",
+      "interface_type": "workflow",
+      "interface": "console.views.oauth_identity.OAuthIdentityLogin",
+      "code_paths": [
+        "console/utils/oauth/auth0_api.py",
+        "console/views/oauth_identity.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/utils/auth0_api_test.py",
+          "selector": "Auth0ConsoleIntegrationTests"
+        }
+      ],
+      "test_type": "integration",
+      "status": "active"
+    },
+    {
+      "id": "console.oauth.auth0-oidc",
+      "title": "Verify Auth0 OIDC identity",
+      "title_zh": "验证 Auth0 OIDC 身份与令牌",
+      "interface_type": "service_method",
+      "interface": "console.utils.oauth.auth0_api.Auth0Api.exchange_identity",
+      "code_paths": [
+        "console/utils/oauth/auth0_api.py",
+        "console/utils/oauth/oauth_types.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/utils/auth0_api_test.py",
+          "selector": "Auth0ApiTests"
+        }
+      ],
+      "test_type": "unit",
+      "status": "active"
+    },
+    {
+      "id": "console.oauth.feishu-console-integration",
+      "title": "Feishu console login binding and trusted mailbox provisioning",
+      "title_zh": "飞书控制台登录绑定及可信企业邮箱建号",
+      "interface_type": "workflow",
+      "interface": "console.views.oauth_identity.OAuthIdentityComplete.post",
+      "code_paths": [
+        "console/utils/oauth/feishu_api.py",
+        "console/views/oauth_identity.py",
+        "console/services/oauth_identity_accounts.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/utils/feishu_api_test.py",
+          "selector": "FeishuConsoleIntegrationTests"
+        }
+      ],
+      "test_type": "integration",
+      "status": "active"
+    },
+    {
+      "id": "console.oauth.feishu-oauth",
+      "title": "Feishu fixed OAuth endpoint and tenant-checked identity mapping",
+      "title_zh": "飞书固定端点认证和企业身份校验",
+      "interface_type": "package_function",
+      "interface": "console.utils.oauth.feishu_api.FeishuApi.exchange_identity",
+      "code_paths": [
+        "console/utils/oauth/feishu_api.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/utils/feishu_api_test.py",
+          "selector": "FeishuApiTests"
+        }
+      ],
+      "test_type": "integration",
+      "status": "active"
+    },
+    {
       "id": "console.oauth.gitlab-auto-provisioning",
       "title": "Provision ordinary users on trusted GitLab OAuth first login",
       "title_zh": "可信 GitLab OAuth 首次登录自动创建普通用户",
@@ -10020,6 +10433,117 @@
         }
       ],
       "test_type": "regression",
+      "status": "active"
+    },
+    {
+      "id": "console.oauth.identity-accounts",
+      "title": "Explicit provider identity binding and ordinary-user provisioning",
+      "title_zh": "外部身份显式绑定及普通用户自动建号",
+      "interface_type": "service_method",
+      "interface": "console.services.oauth_identity_accounts.resolve_identity_account",
+      "code_paths": [
+        "console/services/oauth_identity_accounts.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/oauth_identity_accounts_test.py"
+        }
+      ],
+      "test_type": "integration",
+      "status": "active"
+    },
+    {
+      "id": "console.oauth.identity-config",
+      "title": "Configure platform identity providers securely",
+      "title_zh": "Configure platform identity providers securely",
+      "interface_type": "workflow",
+      "interface": "console.services.oauth_identity_config.normalize_identity_config",
+      "code_paths": [
+        "console/services/oauth_identity_config.py",
+        "console/repositories/oauth_repo.py",
+        "console/views/oauth.py",
+        "console/services/config_service.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/oauth_identity_config_test.py"
+        }
+      ],
+      "test_type": "integration",
+      "status": "active"
+    },
+    {
+      "id": "console.oauth.identity-flow",
+      "title": "Browser-bound one-time identity login flow",
+      "title_zh": "浏览器绑定的一次性身份登录流程",
+      "interface_type": "workflow",
+      "interface": "console.services.oauth_identity_flow.complete_identity",
+      "code_paths": [
+        "console/services/oauth_identity_flow.py",
+        "console/views/oauth_identity.py",
+        "console/urls/__init__.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/oauth_identity_flow_test.py"
+        }
+      ],
+      "test_type": "integration",
+      "status": "active"
+    },
+    {
+      "id": "console.oauth.identity-http",
+      "title": "Pin public TLS addresses for identity requests",
+      "title_zh": "身份认证出站请求固定公共 TLS 地址",
+      "interface_type": "package_function",
+      "interface": "console.utils.oauth.identity_http.request_json",
+      "code_paths": [
+        "console/utils/oauth/identity_http.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/utils/identity_http_test.py",
+          "selector": "IdentityHTTPTests"
+        }
+      ],
+      "test_type": "unit",
+      "status": "active"
+    },
+    {
+      "id": "console.oauth.identity-legacy-guard",
+      "title": "Prevent new identity providers entering legacy binding paths",
+      "title_zh": "新身份源禁止进入旧认证绑定流程",
+      "interface_type": "workflow",
+      "interface": "console.views.oauth.UserOAuthLink.post",
+      "code_paths": [
+        "console/views/oauth.py",
+        "console/services/oauth_service.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/oauth_identity_flow_test.py"
+        }
+      ],
+      "test_type": "regression",
+      "status": "active"
+    },
+    {
+      "id": "console.oauth.identity-schema",
+      "title": "Upgrade identity storage without losing legacy data",
+      "title_zh": "Upgrade identity storage without losing legacy data",
+      "interface_type": "workflow",
+      "interface": "console.management.commands.migrate_oauth_identity_schema.migrate_oauth_identity_schema",
+      "code_paths": [
+        "console/models/main.py",
+        "console/management/commands/migrate_oauth_identity_schema.py",
+        "entrypoint.sh"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/oauth_identity_schema_test.py"
+        }
+      ],
+      "test_type": "integration",
       "status": "active"
     },
     {
@@ -10223,6 +10747,61 @@
         {
           "path": "console/tests/utils/oauth_base_test.py",
           "selector": "OAuthBaseTests.test_set_oauth_user_and_service"
+        }
+      ],
+      "test_type": "regression",
+      "status": "active"
+    },
+    {
+      "id": "console.offline-upgrade.admin-proxy",
+      "title": "Authorize enterprise offline upgrade operations",
+      "title_zh": "Authorize enterprise offline upgrade operations",
+      "interface_type": "workflow",
+      "interface": "console.views.offline_upgrade.OfflineUpgradeView",
+      "code_paths": [
+        "console/views/offline_upgrade.py",
+        "console/services/offline_upgrade.py",
+        "www/apiclient/regionapi.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/offline_upgrade_test.py"
+        }
+      ],
+      "test_type": "regression",
+      "status": "active"
+    },
+    {
+      "id": "console.offline-upgrade.runtime-usage",
+      "title": "Derive trusted runtime usage from enterprise region inventory",
+      "title_zh": "Derive trusted runtime usage from enterprise region inventory",
+      "interface_type": "workflow",
+      "interface": "console.services.offline_upgrade.collect_runtime_usage",
+      "code_paths": [
+        "console/services/offline_upgrade.py",
+        "console/views/offline_upgrade.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/offline_upgrade_test.py"
+        }
+      ],
+      "test_type": "regression",
+      "status": "active"
+    },
+    {
+      "id": "console.offline-upgrade.streaming-upload",
+      "title": "Stream bounded offline archive chunks to the selected region",
+      "title_zh": "Stream bounded offline archive chunks to the selected region",
+      "interface_type": "workflow",
+      "interface": "console.services.offline_upgrade.proxy_region_request",
+      "code_paths": [
+        "console/services/offline_upgrade.py",
+        "console/views/offline_upgrade.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/offline_upgrade_test.py"
         }
       ],
       "test_type": "regression",
@@ -12737,6 +13316,26 @@
       "status": "active"
     },
     {
+      "id": "console.resource-quota.actionable-errors",
+      "title": "Actionable team CPU and memory quota failures survive installation and deployment",
+      "title_zh": "安装与启动时保留清晰的团队 CPU 和内存配额提示",
+      "interface_type": "workflow",
+      "interface": "console.services.market_app_service.MarketAppService.install_service",
+      "code_paths": [
+        "console/exception/main.py",
+        "console/services/market_app_service.py",
+        "console/services/market_app/app_upgrade.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/market_app_service_test.py",
+          "selector": "MarketAppQuotaErrorTests"
+        }
+      ],
+      "test_type": "regression",
+      "status": "active"
+    },
+    {
       "id": "console.rke2.cluster-install-structured-helm-error",
       "title": "Return structured Rainbond install errors without marking integration started",
       "title_zh": "Rainbond 安装失败时返回结构化错误且不进入集成中状态",
@@ -13817,6 +14416,121 @@
       "status": "active"
     },
     {
+      "id": "console.upgrade.enterprise-access",
+      "title": "Restrict platform upgrade and status to enterprise administrators and owned regions",
+      "title_zh": "Restrict platform upgrade and status to enterprise administrators and owned regions",
+      "interface_type": "view_endpoint",
+      "interface": "UpgradeAdminView.initial; UpgradeView.post/get",
+      "code_paths": [
+        "console/views/upgrade.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/upgrade_result_test.py",
+          "selector": "UpgradeEnterpriseAccessTests"
+        }
+      ],
+      "test_type": "regression",
+      "status": "active"
+    },
+    {
+      "id": "console.upgrade.internal-version-feed",
+      "title": "Allow explicit internal version feed when cloud marketplace is disabled",
+      "title_zh": "Allow explicit internal version feed when cloud marketplace is disabled",
+      "interface_type": "workflow",
+      "interface": "console.views.upgrade.fetch_json_data",
+      "code_paths": [
+        "console/views/upgrade.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/upgrade_result_test.py",
+          "selector": "UpgradeInternalFeedTests"
+        }
+      ],
+      "test_type": "regression",
+      "status": "active"
+    },
+    {
+      "id": "console.upgrade.region-protocol",
+      "title": "Preserve partial region upgrade receipts and forward explicit status targets",
+      "title_zh": "Preserve partial region upgrade receipts and forward explicit status targets",
+      "interface_type": "service_method",
+      "interface": "RegionInvokeApi.upgrade_region/list_upgrade_status",
+      "code_paths": [
+        "www/apiclient/regionapi.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/upgrade_result_test.py",
+          "selector": "UpgradeRegionProtocolTests"
+        }
+      ],
+      "test_type": "regression",
+      "status": "active"
+    },
+    {
+      "id": "console.upgrade.region-target-planning",
+      "title": "Observe every region before planning optional UI omission and submitting online upgrades",
+      "title_zh": "Observe every region before planning optional UI omission and submitting online upgrades",
+      "interface_type": "workflow",
+      "interface": "GET /console/update?planning=true; POST /console/update; regional upgrade status",
+      "code_paths": [
+        "console/services/online_upgrade_plan.py",
+        "console/views/upgrade.py",
+        "www/apiclient/regionapi.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/online_upgrade_plan_test.py",
+          "selector": "OnlineUpgradePlanningTests"
+        }
+      ],
+      "test_type": "integration",
+      "status": "active"
+    },
+    {
+      "id": "console.upgrade.result-propagation",
+      "title": "Aggregate online upgrade failures across regions without claiming rollout completion",
+      "title_zh": "跨区域聚合在线升级失败且不误报滚动完成",
+      "interface_type": "view_endpoint",
+      "interface": "POST /console/update; GET /console/update/regions/<region_name>/status",
+      "code_paths": [
+        "console/views/upgrade.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/upgrade_result_test.py",
+          "selector": "UpgradeResultTests"
+        }
+      ],
+      "test_type": "regression",
+      "status": "active"
+    },
+    {
+      "id": "console.upgrade.transport-outcomes",
+      "title": "Preserve upgrade preflight and input errors through real HTTP decoding and enterprise dispatch",
+      "title_zh": "真实HTTP解码与企业权限链保留升级预检及输入错误",
+      "interface_type": "workflow",
+      "interface": "RegionInvokeApi.upgrade_region -> UpgradeView.post/get/dispatch",
+      "code_paths": [
+        "www/apiclient/regionapi.py",
+        "console/views/upgrade.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/upgrade_transport_test.py",
+          "selector": "UpgradeTransportOutcomeTests"
+        },
+        {
+          "path": "console/tests/upgrade_transport_test.py",
+          "selector": "UpgradeDispatchAccessTests"
+        }
+      ],
+      "test_type": "integration",
+      "status": "active"
+    },
+    {
       "id": "console.url.path-legal",
       "title": "Validate whether paths satisfy the URL path legality rule",
       "title_zh": "校验路径是否满足 URL 路径合法性规则",
@@ -14022,6 +14736,28 @@
         }
       ],
       "test_type": "regression",
+      "status": "active"
+    },
+    {
+      "id": "console.users.delete-with-team-transfer",
+      "title": "Delete enterprise users with atomic team ownership transfer",
+      "title_zh": "删除用户时批量交接团队所有权",
+      "interface_type": "workflow",
+      "interface": "console.services.user_deletion.UserDeletionService.delete",
+      "code_paths": [
+        "console/services/user_deletion.py",
+        "console/services/user_services.py",
+        "console/views/user.py",
+        "console/views/user_deletion.py",
+        "console/urls/__init__.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/user_deletion_transfer_test.py",
+          "selector": "UserDeletionTransferTests"
+        }
+      ],
+      "test_type": "integration",
       "status": "active"
     },
     {
@@ -14519,13 +15255,15 @@
     },
     {
       "id": "console.vm-jobs.supervised-runtime",
-      "title": "Supervise web and durable VM jobs with bounded shutdown",
-      "title_zh": "Supervise web and durable VM jobs with bounded shutdown",
+      "title": "Run VM jobs only with the plugin installed and isolate worker failures from web",
+      "title_zh": "仅安装虚拟机插件后启动任务并隔离任务故障",
       "interface_type": "workflow",
       "interface": "console.vm_job_supervisor.supervise",
       "code_paths": [
         "console/vm_job_supervisor.py",
         "console/services/vm_job_health.py",
+        "console/services/vm_job_activation.py",
+        "console/services/vm_restore_worker.py",
         "entrypoint.sh"
       ],
       "tests": [
@@ -14534,6 +15272,9 @@
         },
         {
           "path": "console/tests/vm_job_health_test.py"
+        },
+        {
+          "path": "console/tests/vm_job_activation_test.py"
         }
       ],
       "test_type": "integration",
@@ -15228,6 +15969,24 @@
       "status": "active"
     },
     {
+      "id": "console.vm-source.raw-format-inference",
+      "title": "Infer native raw and compressed VM media consistently with creation hints",
+      "title_zh": "正确识别原始及压缩虚拟机镜像格式",
+      "interface_type": "service_method",
+      "interface": "VirtualMachineService._infer_asset_format",
+      "code_paths": [
+        "console/services/virtual_machine.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/virtual_machine_service_test.py",
+          "selector": "VMImageFormatInferenceTests"
+        }
+      ],
+      "test_type": "regression",
+      "status": "active"
+    },
+    {
       "id": "console.vm-storage-any-access-mode",
       "title": "Allow VM storage with any access mode",
       "title_zh": "允许虚拟机使用任意访问模式的存储",
@@ -15443,6 +16202,24 @@
         {
           "path": "console/tests/vm_detail_view_test.py",
           "selector": "ScopedVNCDetailContractTests"
+        }
+      ],
+      "test_type": "regression",
+      "status": "active"
+    },
+    {
+      "id": "console.vm.bulk-build-source",
+      "title": "Preserve VM source in bulk builds",
+      "title_zh": "批量虚拟机构建保留镜像源",
+      "interface_type": "service_method",
+      "interface": "console.services.app_actions.app_manage.AppManageService.deploy_services_info",
+      "code_paths": [
+        "console/services/app_actions/app_manage.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/app_manage_test.py",
+          "selector": "AppManageBulkVMBuildTests"
         }
       ],
       "test_type": "regression",
@@ -15727,6 +16504,56 @@
       "status": "active"
     },
     {
+      "id": "rainbond-console.cnb-runtime.default-consistency",
+      "title": "Preserve automatic runtime provenance across save and build",
+      "title_zh": "读取保存及构建提交保持自动版本来源",
+      "interface_type": "workflow",
+      "interface": "CNB check/create/build env and build submission",
+      "code_paths": [
+        "console/utils/cnb_build.py",
+        "console/services/service_services.py",
+        "console/services/app_check_service.py",
+        "console/services/app_actions/app_manage.py",
+        "console/services/source_component_service.py",
+        "console/views/app_config/app_env.py",
+        "console/views/app_create/app_check.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/cnb_default_consistency_test.py"
+        },
+        {
+          "path": "console/tests/cnb_default_entrypoints_test.py"
+        }
+      ],
+      "test_type": "regression",
+      "status": "active"
+    },
+    {
+      "id": "rainbond-console.delivery.vm-boot-hardware",
+      "title": "Preserve captured root controllers through template installation and disk edits",
+      "title_zh": "交付模板安装及磁盘编辑时保留捕获系统盘控制器",
+      "interface_type": "workflow",
+      "interface": "console.services.vm_delivery_preparation.captured_component",
+      "code_paths": [
+        "console/services/vm_delivery_preparation.py",
+        "console/services/virtual_machine.py",
+        "console/services/market_app/new_components.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/vm_delivery_boot_metadata_test.py",
+          "selector": "VMDeliveryBootMetadataTest"
+        },
+        {
+          "path": "console/tests/vm_delivery_preparation_test.py",
+          "selector": "VMDeliveryPreparationRegressionTest"
+        }
+      ],
+      "test_type": "regression",
+      "status": "active"
+    },
+    {
       "id": "rainbond-console.delivery.vm-current-disk-preparation",
       "title": "VM delivery preparation freezes capture artifacts and preserves container delivery",
       "title_zh": "VM delivery preparation freezes capture artifacts and preserves container delivery",
@@ -15801,6 +16628,24 @@
         {
           "path": "console/tests/vm_disk_installer_compat_test.py",
           "selector": "VMInstallerMediaCompatUnitTests.test_list_vm_disks_falls_back_to_asset_format_for_legacy_iso_vm_without_runtime_hint"
+        }
+      ],
+      "test_type": "regression",
+      "status": "active"
+    },
+    {
+      "id": "rainbond-console.vm-disks.native-selected-iso-layout",
+      "title": "Keep verified native ISO visible after normal root volume save",
+      "title_zh": "Keep verified native ISO visible after normal root volume save",
+      "interface_type": "workflow",
+      "interface": "VirtualMachineService.list_vm_disks",
+      "code_paths": [
+        "console/services/virtual_machine.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/vm_source_media_layout_test.py",
+          "selector": "VMSourceMediaLayoutTests::test_normal_root_volume_round_trip_keeps_native_selected_verified_iso_visible"
         }
       ],
       "test_type": "regression",
@@ -15898,6 +16743,47 @@
       "tests": [
         {
           "path": "console/tests/vm_asset_instantiation_test.py"
+        }
+      ],
+      "test_type": "regression",
+      "status": "active"
+    },
+    {
+      "id": "rainbond-console.vm-source.qualified-existing-artifact",
+      "title": "Reuse qualified desktop disk artifacts without original input",
+      "title_zh": "已验证桌面磁盘制品复用无需原始来源",
+      "interface_type": "view_endpoint",
+      "interface": "console.views.app_create.vm_run.VMRunCreateView.post",
+      "code_paths": [
+        "console/views/app_create/vm_run.py",
+        "console/services/virtual_machine.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/vm_qualified_existing_test.py"
+        }
+      ],
+      "test_type": "regression",
+      "status": "active"
+    },
+    {
+      "id": "rainbond-console.vm-source.trusted-media",
+      "title": "Project trusted Builder media without overwriting source provenance",
+      "title_zh": "按可信构建媒体投影启动类型并保留原始来源",
+      "interface_type": "service_method",
+      "interface": "console.services.virtual_machine.VirtualMachineService._resolve_vm_source_media",
+      "code_paths": [
+        "console/services/app.py",
+        "console/services/virtual_machine.py",
+        "console/views/service_version.py",
+        "www/apiclient/regionapi.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/vm_source_media_test.py"
+        },
+        {
+          "path": "console/tests/vm_source_media_layout_test.py"
         }
       ],
       "test_type": "regression",

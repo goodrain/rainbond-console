@@ -159,6 +159,7 @@
 | console.app-version.snapshot-delete-history | 删除历史应用版本快照 | active | regression | console.services.app_version_service.delete_snapshot | console/tests/app_version_test.py::AppVersionServiceDeleteSnapshotTestCase.test_delete_snapshot_removes_historical_version |
 | console.app-version.snapshot-detail | 查看应用版本快照详情 | active | regression | console.services.app_version_service.get_snapshot_detail | console/tests/app_version_test.py::AppVersionServiceSnapshotDetailTestCase.test_get_snapshot_detail_includes_previous_version_and_field_diff |
 | console.app-version.snapshot-no-change | 无变更时跳过创建快照 | active | regression | console.views.app_version.AppVersionSnapshotListView.post | console/tests/app_version_test.py::AppVersionSnapshotListViewPostTestCase.test_post_returns_no_change_message_when_snapshot_not_created |
+| console.app-version.snapshot-pagination | 应用快照历史分页与跨页差异 | active | regression | console.views.app_version.AppVersionSnapshotListView.get | console/tests/app_version_test.py::AppVersionSnapshotPaginationTests |
 | console.app-version.snapshot-resource-datetime | Serialize snapshot Kubernetes resource timestamps | active | regression | console.services.app_version_service.AppVersionService.create_snapshot | console/tests/app_snapshot_resource_datetime_test.py::SnapshotResourceDatetimeTests |
 | console.app-version.snapshot-share-image-fallback | App Version Snapshot Share Image Fallback | active | regression | console.services.app_version_service | console/tests/app_version_test.py::AppVersionServiceTemplateNormalizationTestCase.test_assemble_app_template_falls_back_to_image_when_share_image_missing |
 | console.app-version.snapshot-source-version-dedup | 快照去重保留组件库来源版本变化 | active | regression | console.services.app_version_service.AppVersionService.create_snapshot | console/tests/app_version_test.py::AppVersionSnapshotSourceVersionTests |
@@ -195,6 +196,7 @@
 | console.auth.get-user-no-legacy-middleware | 解析会话用户时不访问已废弃的 MIDDLEWARE_CLASSES | active | regression | console.services.auth.get_user | console/tests/auth_get_user_test.py::GetUserNoLegacyMiddlewareTests.test_returns_user_without_touching_middleware_classes<br>console/tests/auth_get_user_test.py::GetUserNoLegacyMiddlewareTests.test_returns_anonymous_user_when_no_session |
 | console.build-env.duplicate-update | 重复构建环境变量统一更新 | active | regression | console.repositories.app_config.TenantServiceEnvVarRepository.update_or_create_env_var | console/tests/app_config_test.py::TenantServiceEnvVarRepositoryTests.test_update_or_create_env_var_updates_all_duplicate_rows<br>console/tests/app_config_test.py::TenantServiceEnvVarRepositoryTests.test_update_or_create_env_var_creates_row_when_no_match_exists |
 | console.build-source.clear-oauth-on-explicit-git-switch | Clear stale OAuth binding when switching to Git authentication | active | regression | BuildSourceinfo.put and MCPQueryService.update_component_build_source | console/tests/source_auth_switch_test.py::SourceAuthSwitchTests |
+| console.build-source.empty-architectures | 集群架构为空时构建源查询正常返回 | active | regression | console.views.app_overview.BuildSourceinfo.get | console/tests/buildsource_arch_test.py::BuildSourceArchTests |
 | console.build-source.preserve-source-type | OAuth构建源更新保持Git类型并兼容普通源码 | active | regression | console.views.app_overview.BuildSourceinfo.put | console/tests/buildsource_update_test.py::BuildSourceUpdateTests |
 | console.build-source.single-transaction-boundary | 构建源更新使用单一事务边界 | active | regression | console.views.app_overview.BuildSourceinfo.put | console/tests/buildsource_transaction_test.py::BuildSourceTransactionTests.test_build_source_update_uses_atomic_rollback_without_manual_savepoints |
 | console.cache.atomic-increment | Atomic expiring cache increment | active | regression | console.utils.cache.Cache.increment | console/tests/utils/cache_test.py::CacheAtomicIncrementTests |
@@ -221,12 +223,15 @@
 | console.cleanup.coordination-upstream | 协调请求严格校验证书且不自动重放 | active | regression | www.apiclient.regionapi.RegionInvokeApi.cleanup_proxy_request | console/tests/cleanup_core_bridge_test.py::CleanupCoreForwardingTests.test_forwarder_uses_verified_tls_without_retries_or_caller_headers |
 | console.cleanup.coordination-view | 仅转发安装实例签名的协调请求 | active | regression | console.views.cleanup_core_bridge.CleanupCoreBridgeView.post | console/tests/cleanup_core_bridge_test.py::CleanupCoreForwardingTests.test_view_rejects_browser_credentials_and_forwards_only_signed_envelopes |
 | console.cleanup.system-coordination-key | Independent scoped system coordination identity | active | unit | resolve_system_coordination_key | console/tests/cleanup_system_coordination_test.py |
+| console.cleanup.system-coordination-upgrade-preflight | Fail closed on missing system identity only for enabled coordinator upgrades | active | regression | console.services.cleanup_system_coordination.preflight_system_coordination | console/tests/cleanup_system_coordination_test.py::SystemCoordinationKeyTests.test_upgrade_preflight_skips_identity_only_when_not_enabled<br>console/tests/cleanup_system_coordination_test.py::SystemCoordinationKeyTests.test_upgrade_preflight_checks_scoped_projected_identity_without_returning_key<br>console/tests/cleanup_system_coordination_test.py::SystemCoordinationKeyTests.test_upgrade_preflight_rejects_missing_and_invalid_identity_with_safe_steps<br>console/tests/cleanup_system_coordination_test.py::SystemCoordinationKeyTests.test_upgrade_preflight_redacts_repository_failure<br>console/tests/cleanup_system_coordination_test.py::SystemCoordinationKeyTests.test_upgrade_preflight_requires_explicit_trusted_enablement |
 | console.cleanup.upload-chunk-retirement-bridge | Validate enterprise ownership and exact Core receipt for upload chunk retirement | active | regression | retire_upload_chunks | console/tests/cleanup_retirement_test.py::RetirementGuardTests.test_upload_chunk_retirement_is_enterprise_scoped_and_checks_exact_core_receipt<br>console/tests/cleanup_retirement_test.py::RetirementGuardTests.test_region_client_uses_only_fixed_upload_delete_path |
 | console.cleanup.upload-current-source-references | Protect upload packages referenced by current regional component sources | active | regression | current_package_reference_events | console/tests/cleanup_upload_inventory_test.py::UploadInventoryTests.test_current_component_package_paths_add_positive_protection_only<br>console/tests/cleanup_upload_inventory_test.py::UploadInventoryTests.test_current_reference_query_is_region_scoped_and_bounded |
 | console.cleanup.upload-inventory-scope | Derive upload event inventory from enterprise and region ownership | active | regression | GET cleanup inventory kind=uploads | console/tests/cleanup_upload_inventory_test.py::UploadInventoryTests.test_console_derives_event_scope_from_enterprise_and_region |
 | console.cleanup.upload-package-size-projection | Keep package and chunk sizes separate without counting events twice | active | regression | upload_resources | console/tests/cleanup_upload_inventory_test.py::UploadInventoryTests.test_package_size_is_separate_from_chunks_and_event_is_unique |
 | console.cleanup.upload-size-projection | Preserve actual upload sizes without granting deletion | active | regression | upload_resources | console/tests/cleanup_upload_inventory_test.py::UploadInventoryTests.test_actual_size_and_unavailable_measurements_remain_distinct |
 | console.cleanup.writer-runtime-announcement | Announce only verified Console Pod identity through the private Region client | active | regression | console.services.cleanup_writer_registration.announce_console_writer | console/tests/cleanup_writer_registration_test.py |
+| console.cnb-build.api-authority | Console uses prepared API CNB inventory and selected image evidence | active | regression | console.services.service_services.BaseService._get_cnb_version_policy | console/tests/cnb_authoritative_runtime_test.py::CNBAPIAuthorityTests<br>console/tests/buildsource_info_test.py::BuildSourceInfoServiceTests.test_slug_build_info_does_not_depend_on_cnb_readiness |
+| console.cnb-build.architecture-transport | Pass CNB component architecture through the existing language endpoint | active | regression | www.apiclient.regionapi.RegionInvokeApi.get_lang_version | console/tests/cnb_authoritative_runtime_test.py::CNBAPIAuthorityTests.test_region_language_helper_passes_target_architecture_to_existing_endpoint<br>console/tests/cnb_authoritative_runtime_test.py::CNBAPIAuthorityTests.test_region_http_client_encodes_optional_architecture |
 | console.cnb-build.auto-set-build-type | 根据构建参数自动设置 CNB 构建类型 | active | regression | console.utils.cnb_build.has_cnb_build_params | console/tests/cnb_build_test.py::BuildTypeAutoSetTestCase.test_auto_set_build_type_cnb_for_node_language |
 | console.cnb-build.detect-build-params | 识别 CNB 构建参数 | active | regression | console.utils.cnb_build.has_cnb_build_params | console/tests/cnb_build_test.py::CNBParamsDetectionTestCase.test_node_language_detects_cnb_params<br>console/tests/cnb_build_test.py::CNBParamsDetectionTestCase.test_non_cnb_language_ignores_stale_cnb_params<br>console/tests/cnb_build_test.py::CNBParamsDetectionTestCase.test_empty_build_env_dict_has_no_cnb_params<br>console/tests/cnb_build_test.py::CNBParamsDetectionTestCase.test_each_supported_cnb_param_is_detected_for_node_language |
 | console.cnb-build.detect-supported-language | 识别支持 CNB 的构建语言 | active | regression | console.utils.cnb_build.is_cnb_language | console/tests/cnb_build_test.py::CNBLanguageDetectionTestCase.test_nodejs_language_is_cnb<br>console/tests/cnb_build_test.py::CNBLanguageDetectionTestCase.test_static_language_is_cnb |
@@ -237,19 +242,21 @@
 | console.cnb-build.preserve-supported-envs | 保留支持语言的 CNB 环境变量 | active | regression | console.utils.cnb_build.sanitize_build_env_dict_for_language | console/tests/cnb_build_test.py::BuildEnvSanitizeTestCase.test_node_build_envs_preserve_cnb_markers<br>console/tests/cnb_build_test.py::BuildEnvSanitizeTestCase.test_static_build_envs_preserve_cnb_markers<br>console/tests/cnb_build_test.py::BuildEnvSanitizeTestCase.test_node_build_envs_preserve_common_mirror_fields<br>console/tests/cnb_build_test.py::BuildEnvSanitizeTestCase.test_node_build_envs_preserve_known_node_versions |
 | console.cnb-build.reject-unsupported-language | 拒绝不支持 CNB 的构建语言 | active | regression | console.utils.cnb_build.is_cnb_language | console/tests/cnb_build_test.py::CNBLanguageDetectionTestCase.test_java_language_is_not_cnb<br>console/tests/cnb_build_test.py::CNBLanguageDetectionTestCase.test_dockerfile_node_language_is_not_cnb |
 | console.cnb-build.sanitize-unsupported-envs | 清理非支持语言中的陈旧 CNB 环境变量 | active | regression | console.utils.cnb_build.sanitize_build_env_dict_for_language | console/tests/cnb_build_test.py::BuildEnvSanitizeTestCase.test_java_build_envs_strip_stale_cnb_markers<br>console/tests/cnb_build_test.py::BuildEnvSanitizeTestCase.test_java_build_envs_strip_runtime_aliases_used_by_builder<br>console/tests/cnb_build_test.py::BuildEnvSanitizeTestCase.test_non_cnb_languages_strip_stale_cnb_markers |
+| console.cnb-build.static-runtime-independent | 纯静态项目保存及构建不依赖 Node 运行时版本 | active | regression | console.utils.cnb_build.reconcile_cnb_runtime_envs | console/tests/cnb_default_consistency_test.py::CNBStaticRuntimeTests<br>console/tests/cnb_default_entrypoints_test.py::CNBDefaultEntrypointTests.test_static_build_submission_does_not_persist_a_node_runtime |
+| console.cnb.architecture-policy | Preserve verified CNB architecture capabilities and component target | active | regression | console.utils.cnb_build.build_cnb_version_policy | console/tests/cnb_architecture_policy_test.py::CNBArchitecturePolicyTests<br>console/tests/buildsource_info_test.py::BuildSourceInfoServiceTests.test_service_architecture_is_attached_to_region_cnb_capability |
 | console.code-webhook.null-commit-message | 处理代码仓库 Webhook 空提交消息 | active | regression | console.views.webhook.commit_message_matches_deploy_keyword | console/tests/webhook_test.py::ImageWebhookPayloadTestCase.test_null_commit_message_does_not_match_deploy_keyword |
 | console.component-batch-action.missing-app | 未分组组件仍可执行批量操作 | active | regression | console.views.app_manage.BatchActionView.post | console/tests/batch_action_view_test.py::BatchActionViewTestCase.test_post_keeps_batch_action_successful_when_component_has_no_app |
 | console.component-build.serializable-failure-response | 组件构建失败响应可序列化 | active | regression | console.views.app_create.app_build.AppBuild.post | console/tests/app_build_first_deploy_test.py::AppBuildFirstDeployTrackingTests.test_app_build_serializes_unexpected_deploy_error_message |
 | console.component-check.duplicate-port-noise | 组件检测重复端口按预期处理 | active | regression | console.services.app_check_service.AppCheckService.update_service_check_info | console/tests/app_check_service_build_strategy_test.py::AppCheckServiceBuildStrategyTests.test_update_service_check_info_logs_duplicate_detected_port_as_info |
 | console.component-delete.idempotent-record | 幂等保存组件删除记录 | active | regression | console.repositories.app.TenantServiceDeleteRepository.create_delete_service | console/tests/app_manage_test.py::AppManageDeleteRecordIdempotencyTests.test_create_delete_service_updates_existing_record_for_repeated_delete |
 | console.component-delete.missing-app-relation | 删除缺少应用关系的组件 | active | regression | console.services.app_actions.app_manage.AppManageService.get_app_by_service | console/tests/app_manage_test.py::AppManageDeleteRecordIdempotencyTests.test_get_app_by_service_returns_none_when_group_relation_is_missing |
+| console.component-delete.normal-without-recycle | 正常删除目标组件且保留旧回收历史 | active | regression | console.services.app_actions.app_manage.AppManageService.delete | console/tests/component_delete_semantics_test.py::NormalComponentDeletionTests |
 | console.component-delete.region-payload-isolation | 区域删除参数不写入数据库记录 | active | regression | console.services.app_actions.app_manage.AppManageService._build_delete_record_data | console/tests/app_manage_test.py::AppManageDeleteRecordIdempotencyTests.test_delete_record_payload_excludes_region_only_fields_for_incomplete_service |
+| console.component-delete.removed-recycle-http | 移除回收入口并保留虚拟机快照恢复路由 | active | regression | /console/teams/{team}/recycle-bin | console/tests/component_delete_semantics_test.py::RemovedRecycleEndpointTests |
 | console.component-delete.skip-incomplete-backup | 未完成组件删除跳过回收记录并保留清理 | active | regression | console.services.app_actions.app_manage.AppManageService._truncate_service | console/tests/app_manage_test.py::AppManageIncompleteVMCleanupTests.test_incomplete_cleanup_skips_backup_and_removes_component_relations<br>console/tests/app_manage_test.py::AppManageIncompleteVMCleanupTests.test_complete_cleanup_preserves_backup_and_transient_lock_retry |
 | console.component-env.delete-missing-404 | 删除不存在的环境变量时返回受控 404 | active | regression | console.services.app_config.env_service.AppEnvVarService.delete_env_by_env_id | console/tests/app_env_service_test.py::TenantServiceEnvVarRepositoryUpdateTestCase.test_404_lookup_rejects_non_numeric_environment_id_before_querying<br>console/tests/app_env_service_test.py::AppEnvVarServiceUpdateTestCase.test_delete_env_by_env_id_uses_404_aware_lookup_and_returns_deleted_env |
 | console.component-env.field-length-validation | 持久化前校验环境变量字段长度 | active | regression | console.services.app_config.env_service.AppEnvVarService.add_service_env_var | console/tests/app_env_service_test.py::AppEnvVarServiceUpdateTestCase.test_add_env_rejects_overlong_description_before_region_or_database_write |
-| console.component-recycle.atomic-retry | 回滚部分回收变更并允许重试 | active | regression | console.services.app_actions.app_manage.AppManageService.delete | console/tests/app_manage_test.py::AppManageRecycleFieldProjectionTests.test_recycle_failure_deleting_original_rolls_back_and_can_retry<br>console/tests/app_manage_test.py::AppManageRecycleFieldProjectionTests.test_relation_move_failure_rolls_back_single_and_batch_delete_and_can_retry |
-| console.component-recycle.field-projection | 将当前组件字段投影到回收模型 | active | regression | console.repositories.app.ServiceRecycleBinRepository.create_trash_service | console/tests/app_manage_test.py::AppManageRecycleFieldProjectionTests.test_recycle_preserves_declared_fields_and_removes_original_after_insert<br>console/tests/app_manage_test.py::AppManageRecycleFieldProjectionTests.test_recycle_failure_before_insert_preserves_original_for_retry |
-| console.component-recycle.original-vm-recovery | 回收站原虚拟机恢复与安全删除 | active | integration | /console/teams/{team}/recycle-bin | console/tests/component_recycle_recovery_test.py::ComponentRecycleRecoveryTests |
+| console.component-recycle.original-vm-recovery | 回收站原虚拟机恢复与安全删除 | retired | integration | /console/teams/{team}/recycle-bin | console/tests/component_recycle_recovery_test.py::ComponentRecycleRecoveryTests |
 | console.component-type.daemonset | DaemonSet 组件类型支持 | active | regression | console.enum.component_enum.ComponentType | console/tests/app_manage_test.py::ComponentDaemonSetSupportTests.test_daemonset_component_type_is_supported<br>console/tests/app_manage_test.py::ComponentDaemonSetSupportTests.test_extend_method_name_supports_daemonset<br>console/tests/app_manage_test.py::ComponentDaemonSetSupportTests.test_change_service_type_blocks_daemonset_transition |
 | console.component.autoscaler-invalid-metrics | manage_component_autoscaler 在调用服务前拒绝不完整指标 | active | regression | console.services.mcp_query_service.call_tool[console.component.autoscaler-invalid-metrics] | console/tests/mcp_query_service_test.py::MCPQueryServiceApplicationToolTests.test_manage_component_autoscaler_create_rejects_incomplete_metric_before_service_call |
 | console.component.autoscaler-summary | 查看组件伸缩概览 | active | regression | console.services.mcp_query_service.call_tool[rainbond_manage_component_autoscaler] | console/tests/mcp_query_service_test.py::MCPQueryServiceApplicationToolTests.test_manage_component_autoscaler_summary_returns_rules_and_records |
@@ -292,6 +299,7 @@
 | console.component.events | 查询组件事件 | active | regression | console.services.mcp_query_service.call_tool[rainbond_get_component_events] | console/tests/mcp_query_service_test.py::MCPQueryServiceApplicationToolTests.test_get_component_events_returns_paginated_events |
 | console.component.extend-method-upsert | 按组件版本覆盖保存伸缩规则配置 | active | regression | console.repositories.app_config.ServiceExtendRepository | console/tests/app_config_test.py::ServiceExtendRepositoryTests.test_create_extend_method_replaces_existing_version_record<br>console/tests/app_config_test.py::ServiceExtendRepositoryTests.test_get_extend_method_by_service_uses_latest_record<br>console/tests/app_config_test.py::ServiceExtendRepositoryTests.test_bulk_create_or_update_replaces_existing_version_records_by_business_key |
 | console.component.horizontal-scale | 水平伸缩组件 | active | regression | console.services.mcp_query_service.call_tool[rainbond_horizontal_scale_component] | console/tests/mcp_query_service_test.py::MCPQueryServiceApplicationToolTests.test_horizontal_scale_component_calls_app_manage_service |
+| console.component.legacy-recycle-records | 只读兼容已有回收历史记录 | active | regression | console.repositories.app.ServiceRecycleBinRepository.get_team_trash_services | console/tests/service_recycle_fields_test.py::LegacyRecycleRecordReadTests |
 | console.component.list | 查看应用组件列表 | active | regression | console.services.mcp_query_service.call_tool[rainbond_query_components] | console/tests/mcp_query_service_test.py::MCPQueryServiceApplicationToolTests.test_query_components_uses_existing_service_repo_method |
 | console.component.logs | 查看组件日志 | active | regression | console.services.mcp_query_service.call_tool[rainbond_get_component_logs] | console/tests/mcp_query_service_test.py::MCPQueryServiceApplicationToolTests.test_get_component_logs_returns_component_logs |
 | console.component.logs-console-shape | 兼容控制台风格实例结构读取日志 | active | regression | console.services.mcp_query_service.get_component_logs console pod shape fallback | console/tests/mcp_query_service_test.py::MCPQueryServiceApplicationToolTests.test_get_component_logs_service_supports_console_style_pod_shape |
@@ -319,7 +327,6 @@
 | console.component.port-summary | 查看组件端口概览 | active | regression | console.services.mcp_query_service.call_tool[rainbond_manage_component_ports] | console/tests/mcp_query_service_test.py::MCPQueryServiceApplicationToolTests.test_manage_component_ports_summary_delegates_to_port_handler |
 | console.component.port-toggle-events | 记录组件端口开关事件 | active | regression | console.services.app_config.port_service.AppPortService.manage_port | console/tests/port_service_delete_test.py::PortServiceDeleteTests::test_open_outer_port_synchronizes_region_component_event<br>console/tests/port_service_delete_test.py::PortServiceDeleteTests::test_close_outer_port_synchronizes_region_component_event<br>console/tests/port_service_delete_test.py::PortServiceDeleteTests::test_inner_port_toggle_keeps_region_component_event_path |
 | console.component.probe-summary | 查看组件探针概览 | active | regression | console.services.mcp_query_service.call_tool[rainbond_manage_component_probe] | console/tests/mcp_query_service_test.py::MCPQueryServiceApplicationToolTests.test_manage_component_probe_summary_returns_probe_snapshot |
-| console.component.recycle-model-fields | Map component fields into recycle records | active | regression | console.repositories.app.ServiceRecycleBinRepository.create_trash_service | console/tests/service_recycle_fields_test.py::RecycleModelFieldsTests |
 | console.component.recycle-schema-upgrade | Safely widen legacy recycle string columns | active | regression | console.management.commands.migrate_service_recycle_fields.migrate_service_recycle_fields | console/tests/recycle_schema_upgrade_test.py::RecycleSchemaUpgradeTests<br>console/tests/recycle_schema_upgrade_test.py::RecycleMySQLUpgradePlanTests |
 | console.component.shared-config-mount-consistency | 保持共享配置文件挂载状态一致 | active | regression | console.views.app_config.app_mnt.AppMntView | console/tests/app_mnt_consistency_test.py::AppMntViewConsistencyTests::test_get_passes_mounted_pagination_to_service<br>console/tests/app_mnt_consistency_test.py::AppMntServiceConsistencyTests::test_batch_mount_stops_and_propagates_first_failure<br>console/tests/app_mnt_consistency_test.py::AppMntServiceConsistencyTests::test_batch_mount_rejects_missing_source_before_creating_any_relation<br>console/tests/app_mnt_consistency_test.py::AppMntServiceConsistencyTests::test_batch_mount_rolls_back_first_relation_when_second_mount_fails<br>console/tests/app_mnt_consistency_test.py::AppMntServiceConsistencyTests::test_batch_mount_logs_rollback_failure_and_preserves_original_error<br>console/tests/app_mnt_consistency_test.py::AppMntServiceConsistencyTests::test_batch_mount_logs_region_rollback_error_without_masking_mount_error<br>console/tests/app_mnt_consistency_test.py::AppMntServiceConsistencyTests::test_add_mount_compensates_region_when_console_persistence_fails<br>console/tests/app_mnt_consistency_test.py::AppMntServiceConsistencyTests::test_existing_config_mount_relation_remains_visible<br>console/tests/app_mnt_consistency_test.py::AppMntServiceConsistencyTests::test_existing_config_mount_relation_can_be_cancelled<br>console/tests/app_mnt_consistency_test.py::AppMntServiceConsistencyTests::test_cancel_mount_propagates_non_404_region_error<br>console/tests/app_mnt_consistency_test.py::AppMntServiceConsistencyTests::test_cancel_mount_cleans_console_relation_when_region_returns_404 |
 | console.component.storage-create-mount | 创建组件共享存储挂载 | active | regression | console.services.mcp_query_service.call_tool[rainbond_manage_component_storage#create_mnt] | console/tests/mcp_query_storage_ops_test.py::ManageComponentStorageTests.test_create_mnt_batches_mounts |
@@ -347,6 +354,7 @@
 | console.database.repair-missing-applied-required-tables | 按已应用迁移状态补齐缺失的关键业务表 | active | regression | repair_legacy_schema.repair_missing_required_tables | console/tests/applied_schema_repair_test.py::AppliedSchemaRepairTests |
 | console.database.required-schema-startup-gate | 启动前核验关键模型注册与表列完整性 | active | regression | entrypoint migrate then verify_required_schema | console/tests/entrypoint_test.py::EntrypointGunicornTest.test_database_startup_plans_repairs_before_applying_and_migrating<br>console/tests/schema_verification_test.py::RequiredSchemaVerificationTestCase |
 | console.database.transient-unavailable | 统一瞬时数据库不可用响应 | active | regression | console.utils.database_errors.is_transient_database_error | console/tests/regionapibaseclient_test.py::RegionApiBaseHttpClientTestCase.test_transient_database_error_returns_retryable_503<br>console/tests/sentry_config_test.py::test_before_send_groups_transient_database_outages_with_stable_fingerprint |
+| console.delivery.legacy-market-upgrade | 旧市场安装兼容新交付版本升级 | active | regression | console.services.delivery_upgrade_source.DeliveryUpgradeSource | console/tests/delivery_legacy_upgrade_test.py::DeliveryLegacyUpgradeTest |
 | console.dependency.concurrent-duplicate | 处理并发重复组件依赖 | active | regression | console.services.app_config.app_relation_service.AppServiceRelationService.add_service_dependency | console/tests/app_relation_service_test.py::AppRelationServiceTests.test_add_service_dependency_converts_insert_race_to_existing_relation |
 | console.dependency.invalid-container-port | Dependency Invalid Container Port | active | regression | console.services.app_config.app_relation_service.AppServiceRelationService | console/tests/app_relation_service_test.py::AppRelationServiceTests.test_add_service_dependency_rejects_unknown_dep_service_port |
 | console.deploy-diagnostics.offline-mode | 离线模式禁用部署诊断上报 | active | regression | console.services.enterprise_first_deploy_service.EnterpriseFirstDeployService | console/tests/enterprise_first_deploy_service_test.py::EnterpriseFirstDeployServiceTests.test_offline_mode_does_not_start_report_sweeper<br>console/tests/enterprise_first_deploy_service_test.py::EnterpriseFirstDeployServiceTests.test_online_mode_starts_report_sweeper<br>console/tests/enterprise_first_deploy_service_test.py::EnterpriseFirstDeployServiceTests.test_offline_mode_skips_report_request<br>console/tests/enterprise_first_deploy_service_test.py::EnterpriseFirstDeployServiceTests.test_offline_mode_does_not_create_deploy_tracking<br>console/tests/enterprise_first_deploy_service_test.py::EnterpriseFirstDeployServiceTests.test_offline_mode_does_not_persist_source_check_failure<br>console/tests/enterprise_first_deploy_service_test.py::EnterpriseFirstDeployServiceTests.test_offline_mode_marks_first_deploy_report_handled_without_thread<br>console/tests/enterprise_first_deploy_service_test.py::EnterpriseFirstDeployServiceTests.test_offline_mode_removes_unreported_deploy_attempt<br>console/tests/enterprise_first_deploy_service_test.py::EnterpriseFirstDeployServiceTests.test_offline_mode_forgets_unpersisted_report |
@@ -383,6 +391,14 @@
 | console.external-http.unavailable-response | 统一外部 HTTP 连接故障响应 | active | regression | console.utils.external_http_errors.is_retryable_external_http_error | console/tests/regionapibaseclient_test.py::RegionApiBaseHttpClientTestCase.test_external_http_failure_returns_retryable_502<br>console/tests/sentry_config_test.py::test_before_send_groups_external_http_failures_by_host_and_path |
 | console.file-manage.region-request-timeout | 文件管理区域请求使用选定容器与更长超时 | active | regression | www.apiclient.regionapi.RegionInvokeApi.get_files | console/tests/file_manage_service_test.py::test_region_api_get_files_uses_container_name_and_longer_timeout |
 | console.file-manage.selected-container-forwarding | 列出文件管理内容时透传用户选择的容器名 | active | regression | console.services.group_service.GroupService.get_file_and_dir | console/tests/file_manage_service_test.py::test_get_file_and_dir_forwards_selected_container_name |
+| console.file-manager.scoped-batch-operations | Proxy batch file operations within authenticated component scope | active | regression | console.views.file_operate.FileOperateProxyView | console/tests/file_operate_access_test.py::FileOperateAccessTests.test_batch_operations_use_authenticated_component_proxy_and_routes<br>console/tests/file_operate_access_test.py::FileOperateAccessTests.test_metadata_only_file_context_does_not_list_the_container<br>console/tests/file_operate_access_test.py::FileOperateAccessTests.test_automatic_file_upstream_uses_configured_region_host |
+| console.file-operate.authenticated-component-proxy | Authenticate and authorize component file management | active | regression | FileOperateProxyView | console/tests/file_operate_access_test.py::FileOperateAccessTests |
+| console.file-operate.generic-proxy-denial | Prevent anonymous generic proxy access to container files | active | regression | RegionRealtimeProxyView.dispatch | console/tests/file_operate_access_test.py::FileOperateAccessTests |
+| console.file-operate.mutual-tls-upstream | 文件操作支持已配置 HTTPS Region API 的双向证书认证 | active | regression | console.utils.realtime_proxy.proxy_http_request | console/tests/file_operate_mtls_test.py::FileOperateMTLSTests |
+| console.file-operate.raw-authorized-transfer | Preserve raw multipart and streaming transfers with trusted component credentials | active | regression | proxy_http_request(file_scope) | console/tests/file_operate_access_test.py::FileOperateAccessTests |
+| console.file-operate.scoped-file-url | Return a component file proxy address compatible with the existing UI | active | regression | ManageFile.get | console/tests/file_operate_access_test.py::FileOperateAccessTests |
+| console.file-transfer.native-download | Authenticated native download preserves range responses | active | regression | console.views.file_operate.FileOperateProxyView | console/tests/file_operate_access_test.py::FileOperateAccessTests.test_native_download_uses_login_cookie_and_preserves_range_headers |
+| console.file-transfer.scoped-proxy | Transfer operations retain component scope and permissions | active | regression | console.views.file_operate.FileOperateProxyView | console/tests/file_operate_access_test.py::FileOperateAccessTests.test_transfer_operations_are_allowlisted_and_component_scoped |
 | console.first-deploy.concurrent-record-cleanup | 兼容首次部署追踪记录并发清理 | active | regression | console.repositories.first_deploy_repo.EnterpriseFirstDeployRepository.update_payload | console/tests/first_deploy_repo_test.py::EnterpriseFirstDeployRepositoryConcurrencyTests |
 | console.first-deploy.vm-create-tracking | VM create tracking preserves the real database transaction | active | regression | console.views.app_create.vm_run.VMRunCreateView.post | console/tests/deploy_diagnostics_extended_entrypoints_test.py::ExtendedDeployDiagnosticsEntrypointTests.test_vm_create_tracks_and_marks_success_without_deploy_event |
 | console.gateway.certificate-delete-idempotent | Delete missing gateway certificate idempotently | active | regression | DELETE /console/teams/{tenant}/certificates/{certificate_id} | console/tests/app_domain_certificate_test.py::TenantCertificateDeleteTests::test_delete_missing_certificate_is_idempotent |
@@ -518,8 +534,18 @@
 | console.multi-app.incomplete-detection-guard | 拒绝不完整的多组件检测结果 | active | regression | console.services.multi_app_service.MultiAppService.create_services | console/tests/multi_app_service_test.py::MultiAppServiceTests |
 | console.ns-resource.batch-create | Ns Resource Batch Create | active | regression | console.views.team_resources | console/tests/team_resources_test.py::NsResourceDetailViewTestCase.test_post_preserves_partial_success_status_and_payload |
 | console.ns-resource.update | 通过 YAML 更新命名空间资源 | active | regression | console.views.team_resources.NsResourceDetailView.put | console/tests/team_resources_test.py::NsResourceDetailViewTestCase.test_put_accepts_yaml_media_type_and_forwards_raw_body<br>console/tests/team_resources_test.py::RegionInvokeApiNsResourceTestCase.test_put_tenant_ns_resource_preserves_custom_content_type |
+| console.oauth.auth0-console-integration | Auth0 控制台登录集成 | active | integration | console.views.oauth_identity.OAuthIdentityLogin | console/tests/utils/auth0_api_test.py::Auth0ConsoleIntegrationTests |
+| console.oauth.auth0-oidc | 验证 Auth0 OIDC 身份与令牌 | active | unit | console.utils.oauth.auth0_api.Auth0Api.exchange_identity | console/tests/utils/auth0_api_test.py::Auth0ApiTests |
+| console.oauth.feishu-console-integration | 飞书控制台登录绑定及可信企业邮箱建号 | active | integration | console.views.oauth_identity.OAuthIdentityComplete.post | console/tests/utils/feishu_api_test.py::FeishuConsoleIntegrationTests |
+| console.oauth.feishu-oauth | 飞书固定端点认证和企业身份校验 | active | integration | console.utils.oauth.feishu_api.FeishuApi.exchange_identity | console/tests/utils/feishu_api_test.py::FeishuApiTests |
 | console.oauth.gitlab-auto-provisioning | 可信 GitLab OAuth 首次登录自动创建普通用户 | active | regression | console.services.oauth_user_provisioning.provision_gitlab_user | console/tests/oauth_auto_provisioning_test.py<br>console/tests/oauth_compound_migration_test.py::OAuthCompoundMigrationTests |
 | console.oauth.gitlab-webhook-url | 规范化 GitLab OAuth Webhook 地址 | active | regression | console.utils.oauth.gitlab_api.GitlabApiV4.create_hook | console/tests/utils/gitlab_api_test.py::GitlabApiV4WebhookTests.test_create_hook_adds_https_scheme_to_bare_host<br>console/tests/utils/gitlab_api_test.py::GitlabApiV4WebhookTests.test_create_hook_supports_protocol_relative_host<br>console/tests/utils/gitlab_api_test.py::GitlabApiV4WebhookTests.test_create_hook_preserves_scheme_and_normalizes_slashes |
+| console.oauth.identity-accounts | 外部身份显式绑定及普通用户自动建号 | active | integration | console.services.oauth_identity_accounts.resolve_identity_account | console/tests/oauth_identity_accounts_test.py |
+| console.oauth.identity-config | Configure platform identity providers securely | active | integration | console.services.oauth_identity_config.normalize_identity_config | console/tests/oauth_identity_config_test.py |
+| console.oauth.identity-flow | 浏览器绑定的一次性身份登录流程 | active | integration | console.services.oauth_identity_flow.complete_identity | console/tests/oauth_identity_flow_test.py |
+| console.oauth.identity-http | 身份认证出站请求固定公共 TLS 地址 | active | unit | console.utils.oauth.identity_http.request_json | console/tests/utils/identity_http_test.py::IdentityHTTPTests |
+| console.oauth.identity-legacy-guard | 新身份源禁止进入旧认证绑定流程 | active | regression | console.views.oauth.UserOAuthLink.post | console/tests/oauth_identity_flow_test.py |
+| console.oauth.identity-schema | Upgrade identity storage without losing legacy data | active | integration | console.management.commands.migrate_oauth_identity_schema.migrate_oauth_identity_schema | console/tests/oauth_identity_schema_test.py |
 | console.oauth.instance-create | 创建 OAuth helper 实例并绑定服务与用户上下文 | active | regression | console.utils.oauth.oauth_types.get_oauth_instance | console/tests/utils/oauth_types_test.py::OAuthTypeTests.test_get_oauth_instance |
 | console.oauth.kind-flags | 返回基础与 git OAuth helper 的能力标记 | active | regression | console.utils.oauth.base.git_oauth.GitOAuth2Interface.is_git_oauth | console/tests/utils/oauth_base_test.py::OAuthBaseTests.test_oauth_kind_flags |
 | console.oauth.missing-access-key-fallback | OAuth Access Key 缺失时按预期回退仓库地址 | active | regression | console.services.app_actions.app_manage.AppManageService.deploy_services_info | console/tests/app_manage_test.py::AppManageBatchActionDeployEventTests.test_deploy_info_falls_back_without_error_log_when_oauth_access_key_is_missing |
@@ -531,6 +557,9 @@
 | console.oauth.token-update | 将刷新的 OAuth access/refresh token 持久化到绑定用户 | active | regression | console.utils.oauth.base.oauth.OAuth2Interface.update_access_token | console/tests/utils/oauth_base_test.py::OAuthBaseTests.test_update_access_token_updates_bound_user |
 | console.oauth.unsupported-type | 拒绝不支持的 OAuth 服务类型 | active | regression | console.utils.oauth.oauth_types.get_oauth_instance | console/tests/utils/oauth_types_test.py::OAuthTypeTests.test_get_oauth_instance_unsupported_type |
 | console.oauth.user-binding | 将 OAuth 服务和用户对象绑定到 helper 实例 | active | regression | console.utils.oauth.base.oauth.OAuth2Interface.set_oauth_user | console/tests/utils/oauth_base_test.py::OAuthBaseTests.test_set_oauth_user_and_service |
+| console.offline-upgrade.admin-proxy | Authorize enterprise offline upgrade operations | active | regression | console.views.offline_upgrade.OfflineUpgradeView | console/tests/offline_upgrade_test.py |
+| console.offline-upgrade.runtime-usage | Derive trusted runtime usage from enterprise region inventory | active | regression | console.services.offline_upgrade.collect_runtime_usage | console/tests/offline_upgrade_test.py |
+| console.offline-upgrade.streaming-upload | Stream bounded offline archive chunks to the selected region | active | regression | console.services.offline_upgrade.proxy_region_request | console/tests/offline_upgrade_test.py |
 | console.openapi.helm-chart-query-schema | Helm Chart GET 参数使用查询序列化器 | active | regression | openapi.views.apps.apps.HelmChart.get | console/tests/openapi_swagger_test.py::OpenAPISwaggerMetadataTests.test_helm_chart_get_declares_query_serializer_without_request_body |
 | console.openapi.image-component-authorized-app-context | 镜像组件创建使用已授权的路由应用上下文 | active | regression | openapi.views.apps.apps.ListAppServicesView.post | console/tests/openapi_image_app_context_test.py::OpenAPIImageAppContextTests |
 | console.openapi.region-service-inspection | Region services resolve enterprise team aliases | active | regression | openapi.views.apps.apps.GetServiceInfoView.get | console/tests/quality_gate_regression_test.py::RegionServiceInspectionTests |
@@ -664,6 +693,7 @@
 | console.request-data.parse-date-keep-falsy | 解析请求 data 映射时保留 falsy 值 | active | regression | console.utils.reqparse.parse_date | console/tests/utils/reqparse_test.py::ParseDateTestCase.test_parse_date_keep_falsy_values |
 | console.request-data.required-default-error | 缺失请求 data 时抛出默认必填字段错误 | active | regression | console.utils.reqparse.parse_item | console/tests/utils/reqparse_test.py::ParseDateTestCase.test_parse_item_required_uses_default_error_message |
 | console.resource-center.pod-logs | 查看资源中心 Pod 日志 | active | regression | console.views.team_resources.ResourceCenterPodLogsView.get | console/tests/team_resources_test.py::ResourceCenterPodLogsViewTestCase.test_get_sends_heartbeat_before_upstream_logs<br>console/tests/regionapi_sse_proxy_test.py::RegionApiSSEProxyTests.test_sse_proxy_passes_region_auth_headers<br>console/tests/regionapi_sse_proxy_test.py::RegionApiSSEProxyTests.test_sse_proxy_rewrites_console_tenant_name_to_region_tenant_name<br>console/tests/regionapi_sse_proxy_test.py::RegionApiSSEProxyTests.test_get_component_pod_log_uses_bounded_read_timeout |
+| console.resource-quota.actionable-errors | 安装与启动时保留清晰的团队 CPU 和内存配额提示 | active | regression | console.services.market_app_service.MarketAppService.install_service | console/tests/market_app_service_test.py::MarketAppQuotaErrorTests |
 | console.rke2.cluster-install-structured-helm-error | Rainbond 安装失败时返回结构化错误且不进入集成中状态 | active | regression | console.views.rke2.ClusterRKEInstallRB.post | console/tests/rke2_cluster_errors_test.py::ClusterRKEErrorTests.test_cluster_install_returns_structured_helm_error_without_saving_integrating |
 | console.rke2.cluster-missing-metadata-404 | 请求的 RKE 集群元数据缺失时返回 404 | active | regression | console.views.rke2.ClusterRKE.get | console/tests/rke2_cluster_errors_test.py::ClusterRKEErrorTests.test_cluster_get_returns_structured_404_when_cluster_metadata_missing |
 | console.rke2.helm-subprocess-error-sanitized | 清洗 Rainbond 安装中的 Helm 子进程失败信息 | active | regression | console.utils.k8s_cli.K8sClient.install_rainbond | console/tests/rke2_cluster_errors_test.py::ClusterRKEErrorTests.test_install_rainbond_returns_sanitized_subprocess_error |
@@ -722,6 +752,12 @@
 | console.tool-visibility.standard-user | 向普通用户隐藏企业管理工具 | active | regression | console.services.mcp_query_service.list_tools[standard_user] | console/tests/mcp_query_service_test.py::MCPQueryServiceToolVisibilityTests.test_list_tools_for_non_enterprise_admin_hides_region_and_enterprise_tools |
 | console.topology.batch-status-error-logging | 拓扑批量状态失败仅记录一次真实异常 | active | regression | console.services.topological_services.TopologicalService.get_group_topological_graph | console/tests/app_component_performance_test.py::TopologicalServicePerformanceTests.test_topology_logs_batch_status_failure_once_with_exception_context |
 | console.topology.polling-lifecycle | 拓扑单链轮询及源码一致的实际 iframe 产物 | active | regression | weavescope-topolog.web-api-utils.getNodesDelta | www/static/www/weavescope-topolog-src/app/scripts/utils/topology-polling.node.test.js<br>www/static/www/weavescope-topolog-src/scripts/polling-asset.node.test.cjs |
+| console.upgrade.enterprise-access | Restrict platform upgrade and status to enterprise administrators and owned regions | active | regression | UpgradeAdminView.initial; UpgradeView.post/get | console/tests/upgrade_result_test.py::UpgradeEnterpriseAccessTests |
+| console.upgrade.internal-version-feed | Allow explicit internal version feed when cloud marketplace is disabled | active | regression | console.views.upgrade.fetch_json_data | console/tests/upgrade_result_test.py::UpgradeInternalFeedTests |
+| console.upgrade.region-protocol | Preserve partial region upgrade receipts and forward explicit status targets | active | regression | RegionInvokeApi.upgrade_region/list_upgrade_status | console/tests/upgrade_result_test.py::UpgradeRegionProtocolTests |
+| console.upgrade.region-target-planning | Observe every region before planning optional UI omission and submitting online upgrades | active | integration | GET /console/update?planning=true; POST /console/update; regional upgrade status | console/tests/online_upgrade_plan_test.py::OnlineUpgradePlanningTests |
+| console.upgrade.result-propagation | 跨区域聚合在线升级失败且不误报滚动完成 | active | regression | POST /console/update; GET /console/update/regions/<region_name>/status | console/tests/upgrade_result_test.py::UpgradeResultTests |
+| console.upgrade.transport-outcomes | 真实HTTP解码与企业权限链保留升级预检及输入错误 | active | integration | RegionInvokeApi.upgrade_region -> UpgradeView.post/get/dispatch | console/tests/upgrade_transport_test.py::UpgradeTransportOutcomeTests<br>console/tests/upgrade_transport_test.py::UpgradeDispatchAccessTests |
 | console.url.path-legal | 校验路径是否满足 URL 路径合法性规则 | active | regression | console.utils.urlutil.is_path_legal | console/tests/utils/urlutil_test.py::UrlUtilTests.test_is_path_legal |
 | console.url.query-build | 根据基础路径和参数构建 GET URL | active | regression | console.utils.urlutil.set_get_url | console/tests/utils/urlutil_test.py::UrlUtilTests.test_set_get_url |
 | console.url.query-empty | 即使没有查询参数也能构建 GET URL | active | regression | console.utils.urlutil.set_get_url | console/tests/utils/urlutil_test.py::UrlUtilTests.test_set_get_url_with_empty_params |
@@ -733,6 +769,7 @@
 | console.user.favorite-delete-log | 删除收藏视图时记录收藏名称 | active | regression | console.views.user_operation.UserFavoriteUDView.delete | console/tests/user_favorite_delete_log_test.py::UserFavoriteDeleteLogTest |
 | console.user.get-users-by-ids | 通过用户仓储按用户 ID 列表批量查询用户 | active | regression | console.services.user_services.UserService.get_users_by_user_ids | console/tests/user_services_get_by_ids_test.py::GetUsersByUserIdsTest.test_delegates_to_repo_get_by_user_ids |
 | console.user.password-reset-invalid-link | Reject invalid password reset links without server errors | active | regression | POST /console/users/begin_password_reset | console/tests/password_reset_view_test.py::PasswordResetViewTestCase |
+| console.users.delete-with-team-transfer | 删除用户时批量交接团队所有权 | active | integration | console.services.user_deletion.UserDeletionService.delete | console/tests/user_deletion_transfer_test.py::UserDeletionTransferTests |
 | console.users.numeric-username | Numeric username creation and unambiguous login | active | regression | console.services.user_identity | console/tests/numeric_username_test.py::NumericUsernameTests |
 | console.validation.display-name | 校验用户展示名称的中英文数字与连接符规则 | active | regression | console.utils.validation.validate_name | console/tests/utils/validation_test.py::NamespaceNormalizationTests.test_validate_name |
 | console.validation.k8s-qualified-name | 校验 Kubernetes 合法资源名称格式 | active | regression | console.utils.validation.is_qualified_name | console/tests/utils/validation_test.py::NamespaceNormalizationTests.test_is_qualified_name |
@@ -755,7 +792,7 @@
 | console.vm-images.vmdk-source-format | Normalize VMDK source metadata across asset ingestion and URL paths | active | regression | VirtualMachineService.normalize_vm_source_format | console/tests/virtual_machine_service_test.py::VirtualMachineServiceTests.test_vmdk_source_inference_uses_url_path_and_preserves_compression<br>console/tests/virtual_machine_service_test.py::VirtualMachineServiceTests.test_vmdk_asset_metadata_is_normalized_and_unknown_format_rejected |
 | console.vm-jobs.durable-observation | Persist VM task request and reconcile Region evidence across restart | active | integration | console.services.vm_restore_worker.VMJobRunner | console/tests/vm_job_runtime_test.py<br>console/tests/vm_job_process_restart_test.py |
 | console.vm-jobs.scoped-status | Report scoped durable task status and unavailable write capabilities | active | integration | GET /console/teams/{team}/apps/{alias}/vm-jobs/{operation} | console/tests/vm_job_views_test.py |
-| console.vm-jobs.supervised-runtime | Supervise web and durable VM jobs with bounded shutdown | active | integration | console.vm_job_supervisor.supervise | console/tests/vm_job_supervisor_test.py<br>console/tests/vm_job_health_test.py |
+| console.vm-jobs.supervised-runtime | 仅安装虚拟机插件后启动任务并隔离任务故障 | active | integration | console.vm_job_supervisor.supervise | console/tests/vm_job_supervisor_test.py<br>console/tests/vm_job_health_test.py<br>console/tests/vm_job_activation_test.py |
 | console.vm-overview.vnc-url-plugin-fallback | 在缺少查询参数时从插件回填虚拟机概览 VNC 地址 | active | regression | console.views.app_overview.AppDetailView.get | console/tests/vm_detail_view_test.py::AppVMDetailViewTests.test_get_builds_vm_vnc_url_from_plugin_fallback_when_query_param_missing |
 | console.vm-profile.template-root-disk-fallback | VM profile falls back to template root disk metadata | active | regression | console.services.virtual_machine.VirtualMachineService.get_vm_profile | console/tests/virtual_machine_service_test.py::VirtualMachineServiceTests.test_get_vm_profile_falls_back_to_template_root_disk_metadata_when_asset_missing |
 | console.vm-restore.attribute-transfer | VM restore private attribute transfer boundary | active | regression | console.services.vm_login_security.filter_vm_login_transfer_attributes | console/tests/vm_restore_attribute_transfer_test.py::VMRestoreAttributeTransferTestCase<br>console/tests/vm_restore_attribute_transfer_test.py::VMRestoreStoredTemplateTransferTestCase<br>console/tests/vm_restore_attribute_transfer_test.py::VMRestorePublicVersionComparisonTestCase |
@@ -788,6 +825,7 @@
 | console.vm-snapshot.region-client | 虚拟机快照 Region 调用与受理状态契约 | active | regression | www.apiclient.regionapi.RegionInvokeApi.prepare_vm_snapshot | console/tests/vm_snapshot_region_client_test.py::VMSnapshotRegionClientTestCase |
 | console.vm-snapshot.region-client-path-validation | 传输前拒绝非法虚拟机快照路径 | active | regression | RegionInvokeApi snapshot request path validation | console/tests/vm_snapshot_region_client_path_test.py::VMSnapshotRegionClientPathTestCase |
 | console.vm-snapshot.sdk-hooks | Bounded snapshot SDK raw status and private transport | active | integration | RegionInvokeApi snapshot methods | console/tests/vm_snapshot_create_api_test.py |
+| console.vm-source.raw-format-inference | 正确识别原始及压缩虚拟机镜像格式 | active | regression | VirtualMachineService._infer_asset_format | console/tests/virtual_machine_service_test.py::VMImageFormatInferenceTests |
 | console.vm-storage-any-access-mode | 允许虚拟机使用任意访问模式的存储 | active | regression | console.services.app_config.volume_service.AppVolumeService.build_vm_live_migration_volume_settings | console/tests/vm_live_migration_storage_test.py::VMLiveMigrationStorageTests |
 | console.vm-storage.managed-snapshot-projection | Strict managed snapshot storage eligibility projection | active | regression | AppVolumeService.get_vm_persistent_storage_options -> project_creation_storage_option | console/tests/vm_managed_storage_projection_test.py |
 | console.vm-storage.snapshot-capability | 虚拟机存储快照能力透传 | active | regression | console.services.app_config.volume_service.AppVolumeService.get_vm_persistent_storage_options | console/tests/vm_storage_snapshot_capability_test.py::VMStorageSnapshotCapabilityTestCase |
@@ -798,6 +836,7 @@
 | console.vm-template.login-initialization-isolation | 公开模板剥离初始化凭据并保留私有恢复 | active | regression | Public template export/import versus private VM restore and Region sync | console/tests/vm_example_password_login_test.py::VMExamplePasswordLoginTests.test_public_share_and_legacy_template_import_remove_all_login_initialization<br>console/tests/vm_example_password_login_test.py::VMExamplePasswordLoginTests.test_internal_region_sync_preserves_owned_password_initialization<br>console/tests/vm_example_password_login_test.py::VMExamplePasswordLoginTests.test_template_upgrade_ignores_old_ssh_pair_without_replacing_owner_pair<br>console/tests/vm_example_password_login_test.py::VMExamplePasswordLoginTests.test_transfer_helper_drops_partial_pairs_and_empty_legacy_fields_without_mutation<br>console/tests/vm_example_password_login_test.py::VMExamplePasswordLoginTests.test_owner_generic_api_still_reads_ssh_username_and_public_key<br>console/tests/vm_example_password_login_test.py::VMExamplePasswordLoginTests.test_private_group_backup_keeps_hash_for_vm_restore |
 | console.vm-template.private-rollback-initialization | 同虚拟机私有快照回退保留 SSH 初始化 | active | regression | Private snapshot reconstruction and failed-upgrade Region rollback | console/tests/vm_example_password_login_test.py::VMExamplePasswordLoginTests.test_private_snapshot_and_failed_upgrade_rollback_keep_owner_ssh_pair |
 | console.vm-vnc.scoped-proxy | Authorize same-origin component-scoped VNC HTTP and binary WebSocket access | active | regression | ComponentVNCView and AppVMProfileView | console/tests/vm_vnc_proxy_test.py::VMVNCProxyTests<br>console/tests/vm_detail_view_test.py::ScopedVNCDetailContractTests |
+| console.vm.bulk-build-source | 批量虚拟机构建保留镜像源 | active | regression | console.services.app_actions.app_manage.AppManageService.deploy_services_info | console/tests/app_manage_test.py::AppManageBulkVMBuildTests |
 | console.vm.disk-expansion-runtime-projection | 在虚拟机磁盘布局中保留 PVC 扩容观察字段 | active | regression | console.services.virtual_machine.VirtualMachineService._build_vm_volume_disk_items | console/tests/vm_disk_expansion_projection_test.py::VMDiskExpansionProjectionTests |
 | console.volume.exact-integer-mode | Volume mode preserves exact integer policy | active | regression | console.views.app_config.app_volume.ensure_volume_mode | console/tests/quality_gate_regression_test.py::ExactVolumeModeTests |
 | console.webhook.custom-deploy-missing-component | 自定义部署回调在组件已删除时返回 404 | active | regression | console.views.webhook.CustomWebHooksDeploy.post | console/tests/custom_webhook_test.py::CustomWebhookDeployTests.test_post_returns_not_found_before_reading_key_for_deleted_component<br>console/tests/custom_webhook_test.py::CustomWebhookDeployTests.test_post_still_rejects_invalid_key_for_existing_component |
@@ -813,14 +852,19 @@
 | openapi.service-config.port-open-outer-app-context | OpenAPI 开启组件外部端口时解析应用上下文 | active | regression | console.services.app_config.port_service.AppPortService.manage_port | console/tests/openapi_service_config_validation_test.py::OpenAPIServiceConfigValidationTest.test_manage_port_resolves_app_when_opening_outer_port |
 | openapi.service-config.validation-error-shape | OpenAPI 参数校验错误不返回 traceback | active | regression | console.views.base.custom_exception_handler | console/tests/openapi_service_config_validation_test.py::OpenAPIServiceConfigValidationTest.test_validation_error_response_does_not_expose_traceback |
 | openapi.team.delete-error-propagation | OpenAPI 删除团队时正确透出业务异常 | active | regression | openapi.views.team_view.TeamInfo.delete | console/tests/openapi_team_delete_except_test.py::TeamDeleteExceptTest.test_service_error_propagates_instead_of_typeerror |
+| rainbond-console.cnb-runtime.default-consistency | 读取保存及构建提交保持自动版本来源 | active | regression | CNB check/create/build env and build submission | console/tests/cnb_default_consistency_test.py<br>console/tests/cnb_default_entrypoints_test.py |
+| rainbond-console.delivery.vm-boot-hardware | 交付模板安装及磁盘编辑时保留捕获系统盘控制器 | active | regression | console.services.vm_delivery_preparation.captured_component | console/tests/vm_delivery_boot_metadata_test.py::VMDeliveryBootMetadataTest<br>console/tests/vm_delivery_preparation_test.py::VMDeliveryPreparationRegressionTest |
 | rainbond-console.delivery.vm-current-disk-preparation | VM delivery preparation freezes capture artifacts and preserves container delivery | active | integration | console.services.vm_delivery_preparation.VMDeliveryPreparation | console/tests/vm_delivery_preparation_test.py::VMDeliveryPreparationRegressionTest.test_vm_delivery_lifecycle<br>console/tests/vm_delivery_preparation_test.py::VMDeliveryPreparationRegressionTest.test_preparation_view_requires_application_write_scope_and_returns_a_task<br>console/tests/vm_delivery_preparation_test.py::VMDeliveryPreparationRegressionTest.test_region_capture_client_matches_scoped_methods_and_bounded_timeouts<br>console/tests/vm_delivery_preparation_test.py::VMDeliveryPreparationRegressionTest.test_gateway_supports_default_region_and_configured_delivery_registries |
 | rainbond-console.vm-disks.container-disk-cdrom | VM disk layout accepts container disk CD-ROM media | active | regression | console.services.virtual_machine.VirtualMachineService.validate_vm_disk_layout | console/tests/vm_create_flow_regression_test.py::VMCreateFlowRegressionUnitTests.test_validate_vm_disk_layout_accepts_container_disk_cdrom<br>console/tests/vm_create_flow_regression_test.py::VMCreateFlowRegressionUnitTests.test_validate_vm_disk_layout_rejects_container_disk_without_image |
 | rainbond-console.vm-disks.iso-installer-compat | 当 VM 运行时提示不完整时仍为 ISO 虚拟机磁盘列表补出安装光盘 | active | regression | console.services.virtual_machine.VirtualMachineService.list_vm_disks | console/tests/vm_disk_installer_compat_test.py::VMInstallerMediaCompatUnitTests.test_get_vm_runtime_config_includes_boot_source_format<br>console/tests/vm_disk_installer_compat_test.py::VMInstallerMediaCompatUnitTests.test_list_vm_disks_falls_back_to_asset_format_for_legacy_iso_vm_without_runtime_hint |
+| rainbond-console.vm-disks.native-selected-iso-layout | Keep verified native ISO visible after normal root volume save | active | regression | VirtualMachineService.list_vm_disks | console/tests/vm_source_media_layout_test.py::VMSourceMediaLayoutTests::test_normal_root_volume_round_trip_keeps_native_selected_verified_iso_visible |
 | rainbond-console.vm-export.asset-ready-storage-status | 虚拟机资产就绪需要 ready 状态与镜像地址 | active | regression | console.services.virtual_machine.VirtualMachineService.is_vm_asset_ready | console/tests/vm_create_flow_regression_test.py |
 | rainbond-console.vm-live-migration-unique-disk-path | resolve_vm_volume_path 为虚拟机热迁移分配唯一磁盘路径 | active | regression | console.services.app_config.volume_service.AppVolumeService.resolve_vm_volume_path | console/tests/vm_live_migration_storage_test.py::VMLiveMigrationStorageTests.test_resolve_vm_volume_path_allocates_unique_disk_suffix_for_duplicate_vm_device_path<br>console/tests/vm_live_migration_storage_test.py::VMLiveMigrationStorageTests.test_resolve_vm_volume_path_keeps_existing_path_when_editing_same_vm_device_type |
 | rainbond-console.vm-run.disk-asset-create | 从现有磁盘资产创建虚拟机时复用已就绪运行时镜像 | active | regression | console.views.app_create.vm_run.VMRunCreateView.post | console/tests/vm_asset_instantiation_test.py::VMAssetInstantiationTests::test_vm_run_create_from_existing_disk_asset_reuses_ready_runtime_image<br>console/tests/vm_asset_instantiation_test.py::VMAssetInstantiationTests::test_vm_run_create_uses_requested_format_for_suffixless_existing_disk_asset_import |
 | rainbond-console.vm-run.vm-export-ignore-stale-boot-mode | resolve_vm_boot_mode 对 Windows ISO 忽略过期资产启动模式 | active | regression | console.services.virtual_machine.VirtualMachineService.resolve_vm_boot_mode | console/tests/vm_create_flow_regression_test.py |
 | rainbond-console.vm-run.vm-export-multi-disk-create | 虚拟机运行创建支持多磁盘资产实例化 | active | regression | console.views.app_create.vm_run.VMRunCreateView.post | console/tests/vm_asset_instantiation_test.py |
+| rainbond-console.vm-source.qualified-existing-artifact | 已验证桌面磁盘制品复用无需原始来源 | active | regression | console.views.app_create.vm_run.VMRunCreateView.post | console/tests/vm_qualified_existing_test.py |
+| rainbond-console.vm-source.trusted-media | 按可信构建媒体投影启动类型并保留原始来源 | active | regression | console.services.virtual_machine.VirtualMachineService._resolve_vm_source_media | console/tests/vm_source_media_test.py<br>console/tests/vm_source_media_layout_test.py |
 
 ## 详情
 
@@ -2374,6 +2418,16 @@
 - 代码路径: `console/views/app_version.py`
 - 测试路径: `console/tests/app_version_test.py::AppVersionSnapshotListViewPostTestCase.test_post_returns_no_change_message_when_snapshot_not_created`
 
+### 应用快照历史分页与跨页差异
+
+- Capability ID: `console.app-version.snapshot-pagination`
+- 状态: `active`
+- 测试类型: `regression`
+- 接口类型: `view_endpoint`
+- 业务入口: `console.views.app_version.AppVersionSnapshotListView.get`
+- 代码路径: `console/views/app_version.py`, `console/services/app_version_service.py`
+- 测试路径: `console/tests/app_version_test.py::AppVersionSnapshotPaginationTests`
+
 ### Serialize snapshot Kubernetes resource timestamps
 
 - Capability ID: `console.app-version.snapshot-resource-datetime`
@@ -2734,6 +2788,16 @@
 - 代码路径: `console/services/mcp_query_service.py`, `console/views/app_overview.py`
 - 测试路径: `console/tests/source_auth_switch_test.py::SourceAuthSwitchTests`
 
+### 集群架构为空时构建源查询正常返回
+
+- Capability ID: `console.build-source.empty-architectures`
+- 状态: `active`
+- 测试类型: `regression`
+- 接口类型: `view_endpoint`
+- 业务入口: `console.views.app_overview.BuildSourceinfo.get`
+- 代码路径: `console/views/app_overview.py`
+- 测试路径: `console/tests/buildsource_arch_test.py::BuildSourceArchTests`
+
 ### OAuth构建源更新保持Git类型并兼容普通源码
 
 - Capability ID: `console.build-source.preserve-source-type`
@@ -2994,6 +3058,16 @@
 - 代码路径: `console/services/cleanup_system_coordination.py`
 - 测试路径: `console/tests/cleanup_system_coordination_test.py`
 
+### Fail closed on missing system identity only for enabled coordinator upgrades
+
+- Capability ID: `console.cleanup.system-coordination-upgrade-preflight`
+- 状态: `active`
+- 测试类型: `regression`
+- 接口类型: `workflow`
+- 业务入口: `console.services.cleanup_system_coordination.preflight_system_coordination`
+- 代码路径: `console/services/cleanup_system_coordination.py`
+- 测试路径: `console/tests/cleanup_system_coordination_test.py::SystemCoordinationKeyTests.test_upgrade_preflight_skips_identity_only_when_not_enabled`, `console/tests/cleanup_system_coordination_test.py::SystemCoordinationKeyTests.test_upgrade_preflight_checks_scoped_projected_identity_without_returning_key`, `console/tests/cleanup_system_coordination_test.py::SystemCoordinationKeyTests.test_upgrade_preflight_rejects_missing_and_invalid_identity_with_safe_steps`, `console/tests/cleanup_system_coordination_test.py::SystemCoordinationKeyTests.test_upgrade_preflight_redacts_repository_failure`, `console/tests/cleanup_system_coordination_test.py::SystemCoordinationKeyTests.test_upgrade_preflight_requires_explicit_trusted_enablement`
+
 ### Validate enterprise ownership and exact Core receipt for upload chunk retirement
 
 - Capability ID: `console.cleanup.upload-chunk-retirement-bridge`
@@ -3053,6 +3127,26 @@
 - 业务入口: `console.services.cleanup_writer_registration.announce_console_writer`
 - 代码路径: `console/services/cleanup_writer_registration.py`, `console/views/cleanup_inventory.py`, `www/apiclient/regionapi.py`
 - 测试路径: `console/tests/cleanup_writer_registration_test.py`
+
+### Console uses prepared API CNB inventory and selected image evidence
+
+- Capability ID: `console.cnb-build.api-authority`
+- 状态: `active`
+- 测试类型: `regression`
+- 接口类型: `workflow`
+- 业务入口: `console.services.service_services.BaseService._get_cnb_version_policy`
+- 代码路径: `console/services/service_services.py`, `console/utils/cnb_build.py`, `console/views/app_overview.py`
+- 测试路径: `console/tests/cnb_authoritative_runtime_test.py::CNBAPIAuthorityTests`, `console/tests/buildsource_info_test.py::BuildSourceInfoServiceTests.test_slug_build_info_does_not_depend_on_cnb_readiness`
+
+### Pass CNB component architecture through the existing language endpoint
+
+- Capability ID: `console.cnb-build.architecture-transport`
+- 状态: `active`
+- 测试类型: `regression`
+- 接口类型: `workflow`
+- 业务入口: `www.apiclient.regionapi.RegionInvokeApi.get_lang_version`
+- 代码路径: `console/services/region_lang_version.py`, `www/apiclient/regionapi.py`
+- 测试路径: `console/tests/cnb_authoritative_runtime_test.py::CNBAPIAuthorityTests.test_region_language_helper_passes_target_architecture_to_existing_endpoint`, `console/tests/cnb_authoritative_runtime_test.py::CNBAPIAuthorityTests.test_region_http_client_encodes_optional_architecture`
 
 ### 根据构建参数自动设置 CNB 构建类型
 
@@ -3154,6 +3248,26 @@
 - 代码路径: `console/utils/cnb_build.py`
 - 测试路径: `console/tests/cnb_build_test.py::BuildEnvSanitizeTestCase.test_java_build_envs_strip_stale_cnb_markers`, `console/tests/cnb_build_test.py::BuildEnvSanitizeTestCase.test_java_build_envs_strip_runtime_aliases_used_by_builder`, `console/tests/cnb_build_test.py::BuildEnvSanitizeTestCase.test_non_cnb_languages_strip_stale_cnb_markers`
 
+### 纯静态项目保存及构建不依赖 Node 运行时版本
+
+- Capability ID: `console.cnb-build.static-runtime-independent`
+- 状态: `active`
+- 测试类型: `regression`
+- 接口类型: `workflow`
+- 业务入口: `console.utils.cnb_build.reconcile_cnb_runtime_envs`
+- 代码路径: `console/utils/cnb_build.py`, `console/services/service_services.py`
+- 测试路径: `console/tests/cnb_default_consistency_test.py::CNBStaticRuntimeTests`, `console/tests/cnb_default_entrypoints_test.py::CNBDefaultEntrypointTests.test_static_build_submission_does_not_persist_a_node_runtime`
+
+### Preserve verified CNB architecture capabilities and component target
+
+- Capability ID: `console.cnb.architecture-policy`
+- 状态: `active`
+- 测试类型: `regression`
+- 接口类型: `workflow`
+- 业务入口: `console.utils.cnb_build.build_cnb_version_policy`
+- 代码路径: `console/utils/cnb_build.py`, `console/services/service_services.py`
+- 测试路径: `console/tests/cnb_architecture_policy_test.py::CNBArchitecturePolicyTests`, `console/tests/buildsource_info_test.py::BuildSourceInfoServiceTests.test_service_architecture_is_attached_to_region_cnb_capability`
+
 ### 处理代码仓库 Webhook 空提交消息
 
 - Capability ID: `console.code-webhook.null-commit-message`
@@ -3214,6 +3328,16 @@
 - 代码路径: `console/services/app_actions/app_manage.py`
 - 测试路径: `console/tests/app_manage_test.py::AppManageDeleteRecordIdempotencyTests.test_get_app_by_service_returns_none_when_group_relation_is_missing`
 
+### 正常删除目标组件且保留旧回收历史
+
+- Capability ID: `console.component-delete.normal-without-recycle`
+- 状态: `active`
+- 测试类型: `regression`
+- 接口类型: `service_method`
+- 业务入口: `console.services.app_actions.app_manage.AppManageService.delete`
+- 代码路径: `console/services/app_actions/app_manage.py`
+- 测试路径: `console/tests/component_delete_semantics_test.py::NormalComponentDeletionTests`
+
 ### 区域删除参数不写入数据库记录
 
 - Capability ID: `console.component-delete.region-payload-isolation`
@@ -3223,6 +3347,16 @@
 - 业务入口: `console.services.app_actions.app_manage.AppManageService._build_delete_record_data`
 - 代码路径: `console/services/app_actions/app_manage.py`
 - 测试路径: `console/tests/app_manage_test.py::AppManageDeleteRecordIdempotencyTests.test_delete_record_payload_excludes_region_only_fields_for_incomplete_service`
+
+### 移除回收入口并保留虚拟机快照恢复路由
+
+- Capability ID: `console.component-delete.removed-recycle-http`
+- 状态: `active`
+- 测试类型: `regression`
+- 接口类型: `view_endpoint`
+- 业务入口: `/console/teams/{team}/recycle-bin`
+- 代码路径: `console/urls/__init__.py`
+- 测试路径: `console/tests/component_delete_semantics_test.py::RemovedRecycleEndpointTests`
 
 ### 未完成组件删除跳过回收记录并保留清理
 
@@ -3254,30 +3388,10 @@
 - 代码路径: `console/services/app_config/env_service.py`
 - 测试路径: `console/tests/app_env_service_test.py::AppEnvVarServiceUpdateTestCase.test_add_env_rejects_overlong_description_before_region_or_database_write`
 
-### 回滚部分回收变更并允许重试
-
-- Capability ID: `console.component-recycle.atomic-retry`
-- 状态: `active`
-- 测试类型: `regression`
-- 接口类型: `service_method`
-- 业务入口: `console.services.app_actions.app_manage.AppManageService.delete`
-- 代码路径: `console/services/app_actions/app_manage.py`
-- 测试路径: `console/tests/app_manage_test.py::AppManageRecycleFieldProjectionTests.test_recycle_failure_deleting_original_rolls_back_and_can_retry`, `console/tests/app_manage_test.py::AppManageRecycleFieldProjectionTests.test_relation_move_failure_rolls_back_single_and_batch_delete_and_can_retry`
-
-### 将当前组件字段投影到回收模型
-
-- Capability ID: `console.component-recycle.field-projection`
-- 状态: `active`
-- 测试类型: `regression`
-- 接口类型: `dao_method`
-- 业务入口: `console.repositories.app.ServiceRecycleBinRepository.create_trash_service`
-- 代码路径: `console/repositories/app.py`
-- 测试路径: `console/tests/app_manage_test.py::AppManageRecycleFieldProjectionTests.test_recycle_preserves_declared_fields_and_removes_original_after_insert`, `console/tests/app_manage_test.py::AppManageRecycleFieldProjectionTests.test_recycle_failure_before_insert_preserves_original_for_retry`
-
 ### 回收站原虚拟机恢复与安全删除
 
 - Capability ID: `console.component-recycle.original-vm-recovery`
-- 状态: `active`
+- 状态: `retired`
 - 测试类型: `integration`
 - 接口类型: `view_endpoint`
 - 业务入口: `/console/teams/{team}/recycle-bin`
@@ -3704,6 +3818,16 @@
 - 代码路径: `console/services/mcp_query_service.py`, `console/services/app_actions/app_manage.py`
 - 测试路径: `console/tests/mcp_query_service_test.py::MCPQueryServiceApplicationToolTests.test_horizontal_scale_component_calls_app_manage_service`
 
+### 只读兼容已有回收历史记录
+
+- Capability ID: `console.component.legacy-recycle-records`
+- 状态: `active`
+- 测试类型: `regression`
+- 接口类型: `dao_method`
+- 业务入口: `console.repositories.app.ServiceRecycleBinRepository.get_team_trash_services`
+- 代码路径: `console/models/main.py`, `console/repositories/app.py`
+- 测试路径: `console/tests/service_recycle_fields_test.py::LegacyRecycleRecordReadTests`
+
 ### 查看应用组件列表
 
 - Capability ID: `console.component.list`
@@ -3974,16 +4098,6 @@
 - 代码路径: `console/services/mcp_query_service.py`, `console/services/app_config/probe_service.py`
 - 测试路径: `console/tests/mcp_query_service_test.py::MCPQueryServiceApplicationToolTests.test_manage_component_probe_summary_returns_probe_snapshot`
 
-### Map component fields into recycle records
-
-- Capability ID: `console.component.recycle-model-fields`
-- 状态: `active`
-- 测试类型: `regression`
-- 接口类型: `service_method`
-- 业务入口: `console.repositories.app.ServiceRecycleBinRepository.create_trash_service`
-- 代码路径: `console/repositories/app.py`, `console/models/main.py`
-- 测试路径: `console/tests/service_recycle_fields_test.py::RecycleModelFieldsTests`
-
 ### Safely widen legacy recycle string columns
 
 - Capability ID: `console.component.recycle-schema-upgrade`
@@ -4253,6 +4367,16 @@
 - 业务入口: `console.utils.database_errors.is_transient_database_error`
 - 代码路径: `console/utils/database_errors.py`, `console/views/base.py`, `goodrain_web/sentry_config.py`
 - 测试路径: `console/tests/regionapibaseclient_test.py::RegionApiBaseHttpClientTestCase.test_transient_database_error_returns_retryable_503`, `console/tests/sentry_config_test.py::test_before_send_groups_transient_database_outages_with_stable_fingerprint`
+
+### 旧市场安装兼容新交付版本升级
+
+- Capability ID: `console.delivery.legacy-market-upgrade`
+- 状态: `active`
+- 测试类型: `regression`
+- 接口类型: `workflow`
+- 业务入口: `console.services.delivery_upgrade_source.DeliveryUpgradeSource`
+- 代码路径: `console/services/delivery_upgrade_source.py`, `console/services/market_app_service.py`, `console/services/upgrade_services.py`, `console/services/app_actions/properties_changes.py`
+- 测试路径: `console/tests/delivery_legacy_upgrade_test.py::DeliveryLegacyUpgradeTest`
 
 ### 处理并发重复组件依赖
 
@@ -4613,6 +4737,86 @@
 - 业务入口: `console.services.group_service.GroupService.get_file_and_dir`
 - 代码路径: `console/services/group_service.py`, `console/views/app_overview.py`
 - 测试路径: `console/tests/file_manage_service_test.py::test_get_file_and_dir_forwards_selected_container_name`
+
+### Proxy batch file operations within authenticated component scope
+
+- Capability ID: `console.file-manager.scoped-batch-operations`
+- 状态: `active`
+- 测试类型: `regression`
+- 接口类型: `workflow`
+- 业务入口: `console.views.file_operate.FileOperateProxyView`
+- 代码路径: `console/views/file_operate.py`, `console/urls/__init__.py`, `console/views/app_overview.py`, `console/utils/realtime_proxy.py`
+- 测试路径: `console/tests/file_operate_access_test.py::FileOperateAccessTests.test_batch_operations_use_authenticated_component_proxy_and_routes`, `console/tests/file_operate_access_test.py::FileOperateAccessTests.test_metadata_only_file_context_does_not_list_the_container`, `console/tests/file_operate_access_test.py::FileOperateAccessTests.test_automatic_file_upstream_uses_configured_region_host`
+
+### Authenticate and authorize component file management
+
+- Capability ID: `console.file-operate.authenticated-component-proxy`
+- 状态: `active`
+- 测试类型: `regression`
+- 接口类型: `view_endpoint`
+- 业务入口: `FileOperateProxyView`
+- 代码路径: `console/views/file_operate.py`
+- 测试路径: `console/tests/file_operate_access_test.py::FileOperateAccessTests`
+
+### Prevent anonymous generic proxy access to container files
+
+- Capability ID: `console.file-operate.generic-proxy-denial`
+- 状态: `active`
+- 测试类型: `regression`
+- 接口类型: `view_endpoint`
+- 业务入口: `RegionRealtimeProxyView.dispatch`
+- 代码路径: `console/views/realtime_proxy.py`, `console/utils/realtime_proxy.py`
+- 测试路径: `console/tests/file_operate_access_test.py::FileOperateAccessTests`
+
+### 文件操作支持已配置 HTTPS Region API 的双向证书认证
+
+- Capability ID: `console.file-operate.mutual-tls-upstream`
+- 状态: `active`
+- 测试类型: `regression`
+- 接口类型: `workflow`
+- 业务入口: `console.utils.realtime_proxy.proxy_http_request`
+- 代码路径: `console/utils/realtime_proxy.py`
+- 测试路径: `console/tests/file_operate_mtls_test.py::FileOperateMTLSTests`
+
+### Preserve raw multipart and streaming transfers with trusted component credentials
+
+- Capability ID: `console.file-operate.raw-authorized-transfer`
+- 状态: `active`
+- 测试类型: `regression`
+- 接口类型: `workflow`
+- 业务入口: `proxy_http_request(file_scope)`
+- 代码路径: `console/utils/realtime_proxy.py`, `console/views/file_operate.py`
+- 测试路径: `console/tests/file_operate_access_test.py::FileOperateAccessTests`
+
+### Return a component file proxy address compatible with the existing UI
+
+- Capability ID: `console.file-operate.scoped-file-url`
+- 状态: `active`
+- 测试类型: `regression`
+- 接口类型: `view_endpoint`
+- 业务入口: `ManageFile.get`
+- 代码路径: `console/views/app_overview.py`, `console/urls/__init__.py`, `console/utils/realtime_proxy.py`
+- 测试路径: `console/tests/file_operate_access_test.py::FileOperateAccessTests`
+
+### Authenticated native download preserves range responses
+
+- Capability ID: `console.file-transfer.native-download`
+- 状态: `active`
+- 测试类型: `regression`
+- 接口类型: `view_endpoint`
+- 业务入口: `console.views.file_operate.FileOperateProxyView`
+- 代码路径: `console/views/file_operate.py`, `console/utils/realtime_proxy.py`
+- 测试路径: `console/tests/file_operate_access_test.py::FileOperateAccessTests.test_native_download_uses_login_cookie_and_preserves_range_headers`
+
+### Transfer operations retain component scope and permissions
+
+- Capability ID: `console.file-transfer.scoped-proxy`
+- 状态: `active`
+- 测试类型: `regression`
+- 接口类型: `view_endpoint`
+- 业务入口: `console.views.file_operate.FileOperateProxyView`
+- 代码路径: `console/views/file_operate.py`
+- 测试路径: `console/tests/file_operate_access_test.py::FileOperateAccessTests.test_transfer_operations_are_allowlisted_and_component_scoped`
 
 ### 兼容首次部署追踪记录并发清理
 
@@ -5964,6 +6168,46 @@
 - 代码路径: `console/views/team_resources.py`, `www/apiclient/regionapi.py`
 - 测试路径: `console/tests/team_resources_test.py::NsResourceDetailViewTestCase.test_put_accepts_yaml_media_type_and_forwards_raw_body`, `console/tests/team_resources_test.py::RegionInvokeApiNsResourceTestCase.test_put_tenant_ns_resource_preserves_custom_content_type`
 
+### Auth0 控制台登录集成
+
+- Capability ID: `console.oauth.auth0-console-integration`
+- 状态: `active`
+- 测试类型: `integration`
+- 接口类型: `workflow`
+- 业务入口: `console.views.oauth_identity.OAuthIdentityLogin`
+- 代码路径: `console/utils/oauth/auth0_api.py`, `console/views/oauth_identity.py`
+- 测试路径: `console/tests/utils/auth0_api_test.py::Auth0ConsoleIntegrationTests`
+
+### 验证 Auth0 OIDC 身份与令牌
+
+- Capability ID: `console.oauth.auth0-oidc`
+- 状态: `active`
+- 测试类型: `unit`
+- 接口类型: `service_method`
+- 业务入口: `console.utils.oauth.auth0_api.Auth0Api.exchange_identity`
+- 代码路径: `console/utils/oauth/auth0_api.py`, `console/utils/oauth/oauth_types.py`
+- 测试路径: `console/tests/utils/auth0_api_test.py::Auth0ApiTests`
+
+### 飞书控制台登录绑定及可信企业邮箱建号
+
+- Capability ID: `console.oauth.feishu-console-integration`
+- 状态: `active`
+- 测试类型: `integration`
+- 接口类型: `workflow`
+- 业务入口: `console.views.oauth_identity.OAuthIdentityComplete.post`
+- 代码路径: `console/utils/oauth/feishu_api.py`, `console/views/oauth_identity.py`, `console/services/oauth_identity_accounts.py`
+- 测试路径: `console/tests/utils/feishu_api_test.py::FeishuConsoleIntegrationTests`
+
+### 飞书固定端点认证和企业身份校验
+
+- Capability ID: `console.oauth.feishu-oauth`
+- 状态: `active`
+- 测试类型: `integration`
+- 接口类型: `package_function`
+- 业务入口: `console.utils.oauth.feishu_api.FeishuApi.exchange_identity`
+- 代码路径: `console/utils/oauth/feishu_api.py`
+- 测试路径: `console/tests/utils/feishu_api_test.py::FeishuApiTests`
+
 ### 可信 GitLab OAuth 首次登录自动创建普通用户
 
 - Capability ID: `console.oauth.gitlab-auto-provisioning`
@@ -5983,6 +6227,66 @@
 - 业务入口: `console.utils.oauth.gitlab_api.GitlabApiV4.create_hook`
 - 代码路径: `console/utils/oauth/gitlab_api.py`
 - 测试路径: `console/tests/utils/gitlab_api_test.py::GitlabApiV4WebhookTests.test_create_hook_adds_https_scheme_to_bare_host`, `console/tests/utils/gitlab_api_test.py::GitlabApiV4WebhookTests.test_create_hook_supports_protocol_relative_host`, `console/tests/utils/gitlab_api_test.py::GitlabApiV4WebhookTests.test_create_hook_preserves_scheme_and_normalizes_slashes`
+
+### 外部身份显式绑定及普通用户自动建号
+
+- Capability ID: `console.oauth.identity-accounts`
+- 状态: `active`
+- 测试类型: `integration`
+- 接口类型: `service_method`
+- 业务入口: `console.services.oauth_identity_accounts.resolve_identity_account`
+- 代码路径: `console/services/oauth_identity_accounts.py`
+- 测试路径: `console/tests/oauth_identity_accounts_test.py`
+
+### Configure platform identity providers securely
+
+- Capability ID: `console.oauth.identity-config`
+- 状态: `active`
+- 测试类型: `integration`
+- 接口类型: `workflow`
+- 业务入口: `console.services.oauth_identity_config.normalize_identity_config`
+- 代码路径: `console/services/oauth_identity_config.py`, `console/repositories/oauth_repo.py`, `console/views/oauth.py`, `console/services/config_service.py`
+- 测试路径: `console/tests/oauth_identity_config_test.py`
+
+### 浏览器绑定的一次性身份登录流程
+
+- Capability ID: `console.oauth.identity-flow`
+- 状态: `active`
+- 测试类型: `integration`
+- 接口类型: `workflow`
+- 业务入口: `console.services.oauth_identity_flow.complete_identity`
+- 代码路径: `console/services/oauth_identity_flow.py`, `console/views/oauth_identity.py`, `console/urls/__init__.py`
+- 测试路径: `console/tests/oauth_identity_flow_test.py`
+
+### 身份认证出站请求固定公共 TLS 地址
+
+- Capability ID: `console.oauth.identity-http`
+- 状态: `active`
+- 测试类型: `unit`
+- 接口类型: `package_function`
+- 业务入口: `console.utils.oauth.identity_http.request_json`
+- 代码路径: `console/utils/oauth/identity_http.py`
+- 测试路径: `console/tests/utils/identity_http_test.py::IdentityHTTPTests`
+
+### 新身份源禁止进入旧认证绑定流程
+
+- Capability ID: `console.oauth.identity-legacy-guard`
+- 状态: `active`
+- 测试类型: `regression`
+- 接口类型: `workflow`
+- 业务入口: `console.views.oauth.UserOAuthLink.post`
+- 代码路径: `console/views/oauth.py`, `console/services/oauth_service.py`
+- 测试路径: `console/tests/oauth_identity_flow_test.py`
+
+### Upgrade identity storage without losing legacy data
+
+- Capability ID: `console.oauth.identity-schema`
+- 状态: `active`
+- 测试类型: `integration`
+- 接口类型: `workflow`
+- 业务入口: `console.management.commands.migrate_oauth_identity_schema.migrate_oauth_identity_schema`
+- 代码路径: `console/models/main.py`, `console/management/commands/migrate_oauth_identity_schema.py`, `entrypoint.sh`
+- 测试路径: `console/tests/oauth_identity_schema_test.py`
 
 ### 创建 OAuth helper 实例并绑定服务与用户上下文
 
@@ -6093,6 +6397,36 @@
 - 业务入口: `console.utils.oauth.base.oauth.OAuth2Interface.set_oauth_user`
 - 代码路径: `console/utils/oauth/base/oauth.py`
 - 测试路径: `console/tests/utils/oauth_base_test.py::OAuthBaseTests.test_set_oauth_user_and_service`
+
+### Authorize enterprise offline upgrade operations
+
+- Capability ID: `console.offline-upgrade.admin-proxy`
+- 状态: `active`
+- 测试类型: `regression`
+- 接口类型: `workflow`
+- 业务入口: `console.views.offline_upgrade.OfflineUpgradeView`
+- 代码路径: `console/views/offline_upgrade.py`, `console/services/offline_upgrade.py`, `www/apiclient/regionapi.py`
+- 测试路径: `console/tests/offline_upgrade_test.py`
+
+### Derive trusted runtime usage from enterprise region inventory
+
+- Capability ID: `console.offline-upgrade.runtime-usage`
+- 状态: `active`
+- 测试类型: `regression`
+- 接口类型: `workflow`
+- 业务入口: `console.services.offline_upgrade.collect_runtime_usage`
+- 代码路径: `console/services/offline_upgrade.py`, `console/views/offline_upgrade.py`
+- 测试路径: `console/tests/offline_upgrade_test.py`
+
+### Stream bounded offline archive chunks to the selected region
+
+- Capability ID: `console.offline-upgrade.streaming-upload`
+- 状态: `active`
+- 测试类型: `regression`
+- 接口类型: `workflow`
+- 业务入口: `console.services.offline_upgrade.proxy_region_request`
+- 代码路径: `console/services/offline_upgrade.py`, `console/views/offline_upgrade.py`
+- 测试路径: `console/tests/offline_upgrade_test.py`
 
 ### Helm Chart GET 参数使用查询序列化器
 
@@ -7424,6 +7758,16 @@
 - 代码路径: `console/views/team_resources.py`, `www/apiclient/regionapi.py`
 - 测试路径: `console/tests/team_resources_test.py::ResourceCenterPodLogsViewTestCase.test_get_sends_heartbeat_before_upstream_logs`, `console/tests/regionapi_sse_proxy_test.py::RegionApiSSEProxyTests.test_sse_proxy_passes_region_auth_headers`, `console/tests/regionapi_sse_proxy_test.py::RegionApiSSEProxyTests.test_sse_proxy_rewrites_console_tenant_name_to_region_tenant_name`, `console/tests/regionapi_sse_proxy_test.py::RegionApiSSEProxyTests.test_get_component_pod_log_uses_bounded_read_timeout`
 
+### 安装与启动时保留清晰的团队 CPU 和内存配额提示
+
+- Capability ID: `console.resource-quota.actionable-errors`
+- 状态: `active`
+- 测试类型: `regression`
+- 接口类型: `workflow`
+- 业务入口: `console.services.market_app_service.MarketAppService.install_service`
+- 代码路径: `console/exception/main.py`, `console/services/market_app_service.py`, `console/services/market_app/app_upgrade.py`
+- 测试路径: `console/tests/market_app_service_test.py::MarketAppQuotaErrorTests`
+
 ### Rainbond 安装失败时返回结构化错误且不进入集成中状态
 
 - Capability ID: `console.rke2.cluster-install-structured-helm-error`
@@ -8004,6 +8348,66 @@
 - 代码路径: `www/static/www/weavescope-topolog-src/app/scripts/utils/topology-polling.js`, `www/static/www/weavescope-topolog-src/app/scripts/utils/web-api-utils.js`, `www/static/www/weavescope-topolog-src/scripts/build-polling-asset.cjs`, `www/static/www/weavescope-topolog/index.html`
 - 测试路径: `www/static/www/weavescope-topolog-src/app/scripts/utils/topology-polling.node.test.js`, `www/static/www/weavescope-topolog-src/scripts/polling-asset.node.test.cjs`
 
+### Restrict platform upgrade and status to enterprise administrators and owned regions
+
+- Capability ID: `console.upgrade.enterprise-access`
+- 状态: `active`
+- 测试类型: `regression`
+- 接口类型: `view_endpoint`
+- 业务入口: `UpgradeAdminView.initial; UpgradeView.post/get`
+- 代码路径: `console/views/upgrade.py`
+- 测试路径: `console/tests/upgrade_result_test.py::UpgradeEnterpriseAccessTests`
+
+### Allow explicit internal version feed when cloud marketplace is disabled
+
+- Capability ID: `console.upgrade.internal-version-feed`
+- 状态: `active`
+- 测试类型: `regression`
+- 接口类型: `workflow`
+- 业务入口: `console.views.upgrade.fetch_json_data`
+- 代码路径: `console/views/upgrade.py`
+- 测试路径: `console/tests/upgrade_result_test.py::UpgradeInternalFeedTests`
+
+### Preserve partial region upgrade receipts and forward explicit status targets
+
+- Capability ID: `console.upgrade.region-protocol`
+- 状态: `active`
+- 测试类型: `regression`
+- 接口类型: `service_method`
+- 业务入口: `RegionInvokeApi.upgrade_region/list_upgrade_status`
+- 代码路径: `www/apiclient/regionapi.py`
+- 测试路径: `console/tests/upgrade_result_test.py::UpgradeRegionProtocolTests`
+
+### Observe every region before planning optional UI omission and submitting online upgrades
+
+- Capability ID: `console.upgrade.region-target-planning`
+- 状态: `active`
+- 测试类型: `integration`
+- 接口类型: `workflow`
+- 业务入口: `GET /console/update?planning=true; POST /console/update; regional upgrade status`
+- 代码路径: `console/services/online_upgrade_plan.py`, `console/views/upgrade.py`, `www/apiclient/regionapi.py`
+- 测试路径: `console/tests/online_upgrade_plan_test.py::OnlineUpgradePlanningTests`
+
+### 跨区域聚合在线升级失败且不误报滚动完成
+
+- Capability ID: `console.upgrade.result-propagation`
+- 状态: `active`
+- 测试类型: `regression`
+- 接口类型: `view_endpoint`
+- 业务入口: `POST /console/update; GET /console/update/regions/<region_name>/status`
+- 代码路径: `console/views/upgrade.py`
+- 测试路径: `console/tests/upgrade_result_test.py::UpgradeResultTests`
+
+### 真实HTTP解码与企业权限链保留升级预检及输入错误
+
+- Capability ID: `console.upgrade.transport-outcomes`
+- 状态: `active`
+- 测试类型: `integration`
+- 接口类型: `workflow`
+- 业务入口: `RegionInvokeApi.upgrade_region -> UpgradeView.post/get/dispatch`
+- 代码路径: `www/apiclient/regionapi.py`, `console/views/upgrade.py`
+- 测试路径: `console/tests/upgrade_transport_test.py::UpgradeTransportOutcomeTests`, `console/tests/upgrade_transport_test.py::UpgradeDispatchAccessTests`
+
 ### 校验路径是否满足 URL 路径合法性规则
 
 - Capability ID: `console.url.path-legal`
@@ -8113,6 +8517,16 @@
 - 业务入口: `POST /console/users/begin_password_reset`
 - 代码路径: `console/views/user_operation.py`
 - 测试路径: `console/tests/password_reset_view_test.py::PasswordResetViewTestCase`
+
+### 删除用户时批量交接团队所有权
+
+- Capability ID: `console.users.delete-with-team-transfer`
+- 状态: `active`
+- 测试类型: `integration`
+- 接口类型: `workflow`
+- 业务入口: `console.services.user_deletion.UserDeletionService.delete`
+- 代码路径: `console/services/user_deletion.py`, `console/services/user_services.py`, `console/views/user.py`, `console/views/user_deletion.py`, `console/urls/__init__.py`
+- 测试路径: `console/tests/user_deletion_transfer_test.py::UserDeletionTransferTests`
 
 ### Numeric username creation and unambiguous login
 
@@ -8334,15 +8748,15 @@
 - 代码路径: `console/views/vm_jobs.py`, `console/services/vm_snapshot_admission.py`
 - 测试路径: `console/tests/vm_job_views_test.py`
 
-### Supervise web and durable VM jobs with bounded shutdown
+### 仅安装虚拟机插件后启动任务并隔离任务故障
 
 - Capability ID: `console.vm-jobs.supervised-runtime`
 - 状态: `active`
 - 测试类型: `integration`
 - 接口类型: `workflow`
 - 业务入口: `console.vm_job_supervisor.supervise`
-- 代码路径: `console/vm_job_supervisor.py`, `console/services/vm_job_health.py`, `entrypoint.sh`
-- 测试路径: `console/tests/vm_job_supervisor_test.py`, `console/tests/vm_job_health_test.py`
+- 代码路径: `console/vm_job_supervisor.py`, `console/services/vm_job_health.py`, `console/services/vm_job_activation.py`, `console/services/vm_restore_worker.py`, `entrypoint.sh`
+- 测试路径: `console/tests/vm_job_supervisor_test.py`, `console/tests/vm_job_health_test.py`, `console/tests/vm_job_activation_test.py`
 
 ### 在缺少查询参数时从插件回填虚拟机概览 VNC 地址
 
@@ -8664,6 +9078,16 @@
 - 代码路径: `www/apiclient/regionapi.py`
 - 测试路径: `console/tests/vm_snapshot_create_api_test.py`
 
+### 正确识别原始及压缩虚拟机镜像格式
+
+- Capability ID: `console.vm-source.raw-format-inference`
+- 状态: `active`
+- 测试类型: `regression`
+- 接口类型: `service_method`
+- 业务入口: `VirtualMachineService._infer_asset_format`
+- 代码路径: `console/services/virtual_machine.py`
+- 测试路径: `console/tests/virtual_machine_service_test.py::VMImageFormatInferenceTests`
+
 ### 允许虚拟机使用任意访问模式的存储
 
 - Capability ID: `console.vm-storage-any-access-mode`
@@ -8763,6 +9187,16 @@
 - 业务入口: `ComponentVNCView and AppVMProfileView`
 - 代码路径: `console/views/vm_vnc.py`, `console/utils/vm_vnc_proxy.py`, `console/utils/vm_vnc_proxy_relay.py`, `console/views/app_overview.py`, `console/urls/__init__.py`
 - 测试路径: `console/tests/vm_vnc_proxy_test.py::VMVNCProxyTests`, `console/tests/vm_detail_view_test.py::ScopedVNCDetailContractTests`
+
+### 批量虚拟机构建保留镜像源
+
+- Capability ID: `console.vm.bulk-build-source`
+- 状态: `active`
+- 测试类型: `regression`
+- 接口类型: `service_method`
+- 业务入口: `console.services.app_actions.app_manage.AppManageService.deploy_services_info`
+- 代码路径: `console/services/app_actions/app_manage.py`
+- 测试路径: `console/tests/app_manage_test.py::AppManageBulkVMBuildTests`
 
 ### 在虚拟机磁盘布局中保留 PVC 扩容观察字段
 
@@ -8914,6 +9348,26 @@
 - 代码路径: `openapi/views/team_view.py`
 - 测试路径: `console/tests/openapi_team_delete_except_test.py::TeamDeleteExceptTest.test_service_error_propagates_instead_of_typeerror`
 
+### 读取保存及构建提交保持自动版本来源
+
+- Capability ID: `rainbond-console.cnb-runtime.default-consistency`
+- 状态: `active`
+- 测试类型: `regression`
+- 接口类型: `workflow`
+- 业务入口: `CNB check/create/build env and build submission`
+- 代码路径: `console/utils/cnb_build.py`, `console/services/service_services.py`, `console/services/app_check_service.py`, `console/services/app_actions/app_manage.py`, `console/services/source_component_service.py`, `console/views/app_config/app_env.py`, `console/views/app_create/app_check.py`
+- 测试路径: `console/tests/cnb_default_consistency_test.py`, `console/tests/cnb_default_entrypoints_test.py`
+
+### 交付模板安装及磁盘编辑时保留捕获系统盘控制器
+
+- Capability ID: `rainbond-console.delivery.vm-boot-hardware`
+- 状态: `active`
+- 测试类型: `regression`
+- 接口类型: `workflow`
+- 业务入口: `console.services.vm_delivery_preparation.captured_component`
+- 代码路径: `console/services/vm_delivery_preparation.py`, `console/services/virtual_machine.py`, `console/services/market_app/new_components.py`
+- 测试路径: `console/tests/vm_delivery_boot_metadata_test.py::VMDeliveryBootMetadataTest`, `console/tests/vm_delivery_preparation_test.py::VMDeliveryPreparationRegressionTest`
+
 ### VM delivery preparation freezes capture artifacts and preserves container delivery
 
 - Capability ID: `rainbond-console.delivery.vm-current-disk-preparation`
@@ -8943,6 +9397,16 @@
 - 业务入口: `console.services.virtual_machine.VirtualMachineService.list_vm_disks`
 - 代码路径: `console/services/virtual_machine.py`
 - 测试路径: `console/tests/vm_disk_installer_compat_test.py::VMInstallerMediaCompatUnitTests.test_get_vm_runtime_config_includes_boot_source_format`, `console/tests/vm_disk_installer_compat_test.py::VMInstallerMediaCompatUnitTests.test_list_vm_disks_falls_back_to_asset_format_for_legacy_iso_vm_without_runtime_hint`
+
+### Keep verified native ISO visible after normal root volume save
+
+- Capability ID: `rainbond-console.vm-disks.native-selected-iso-layout`
+- 状态: `active`
+- 测试类型: `regression`
+- 接口类型: `workflow`
+- 业务入口: `VirtualMachineService.list_vm_disks`
+- 代码路径: `console/services/virtual_machine.py`
+- 测试路径: `console/tests/vm_source_media_layout_test.py::VMSourceMediaLayoutTests::test_normal_root_volume_round_trip_keeps_native_selected_verified_iso_visible`
 
 ### 虚拟机资产就绪需要 ready 状态与镜像地址
 
@@ -8993,3 +9457,23 @@
 - 业务入口: `console.views.app_create.vm_run.VMRunCreateView.post`
 - 代码路径: `console/views/app_create/vm_run.py`
 - 测试路径: `console/tests/vm_asset_instantiation_test.py`
+
+### 已验证桌面磁盘制品复用无需原始来源
+
+- Capability ID: `rainbond-console.vm-source.qualified-existing-artifact`
+- 状态: `active`
+- 测试类型: `regression`
+- 接口类型: `view_endpoint`
+- 业务入口: `console.views.app_create.vm_run.VMRunCreateView.post`
+- 代码路径: `console/views/app_create/vm_run.py`, `console/services/virtual_machine.py`
+- 测试路径: `console/tests/vm_qualified_existing_test.py`
+
+### 按可信构建媒体投影启动类型并保留原始来源
+
+- Capability ID: `rainbond-console.vm-source.trusted-media`
+- 状态: `active`
+- 测试类型: `regression`
+- 接口类型: `service_method`
+- 业务入口: `console.services.virtual_machine.VirtualMachineService._resolve_vm_source_media`
+- 代码路径: `console/services/app.py`, `console/services/virtual_machine.py`, `console/views/service_version.py`, `www/apiclient/regionapi.py`
+- 测试路径: `console/tests/vm_source_media_test.py`, `console/tests/vm_source_media_layout_test.py`

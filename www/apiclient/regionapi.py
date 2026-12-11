@@ -362,13 +362,6 @@ class RegionInvokeApi(RegionApiBaseHttpClient):
         res, body = self._post(url, self.default_headers, region=region, body=json.dumps(body))
         return body
 
-    def get_vm_recycle_recovery(self, region: str, tenant_name: str, service_alias: str) -> Any:
-        url, token = self.__get_region_access_info(tenant_name, region)
-        tenant_region = self.__get_tenant_region_info(tenant_name, region)
-        self._set_headers(token)
-        url += "/v2/tenants/{}/services/{}/vm-recycle-recovery".format(tenant_region.region_tenant_name, service_alias)
-        return self._get(url, self.default_headers, region=region)
-
     def get_service_info(self, region: str, tenant_name: str, service_alias: str) -> Optional[Dict[str, Any]]:
         """获取组件信息"""
 
@@ -2303,6 +2296,7 @@ class RegionInvokeApi(RegionApiBaseHttpClient):
                version_id)
 
         self._set_headers(token)
+        data = {key: value for key, value in data.items() if key != "vm_source_media"}
         res, body = self._put(url, self.default_headers, region=region, body=json.dumps(data))
         return res, body
 
@@ -4144,22 +4138,71 @@ class RegionInvokeApi(RegionApiBaseHttpClient):
                 return True
         return False
 
+    def offline_upgrade_request(self, enterprise_id: str, region_name: str, method: str, path: str,
+                                body: Any = None, headers: Optional[Dict[str, str]] = None) -> Tuple[int, Dict[str, Any]]:
+        from console.services.offline_upgrade import proxy_region_request
+        endpoint, token = self.__get_region_access_info_by_enterprise_id(enterprise_id, region_name)
+        return proxy_region_request(self, self.get_region_info(region_name), endpoint, token, method, path,
+                                    body=body, headers=headers)
+
     def upgrade_region(self, region_name: str, data: dict) -> Optional[Dict[str, Any]]:
         url, token = self.__get_region_access_info(None, region_name)
         url = url + "/v2/cluster/rbd-upgrade"
         self._set_headers(token)
-        res, body = self._post(url, self.default_headers, region=region_name, body=json.dumps(data))
+        try:
+            res, body = self._post(url, self.default_headers, region=region_name, body=json.dumps(data))
+        except (self.CallApiError, self.CallApiFrequentError) as error:
+            # A structured upgrade preflight uses 409 without the shared client's msg.
+            # Preserve only its upgrade receipt, never opaque transport metadata.
+            response = error.body if isinstance(error.body, dict) else {}
+            bean = response.get("bean")
+            components = bean.get("components") if isinstance(bean, dict) else None
+            if (isinstance(bean, dict) and bean.get("success") is False and isinstance(components, list) and components and all(
+                    isinstance(item, dict) and isinstance(item.get("name"), str) and item.get("status") in ("Accepted",
+                                                                                                            "Failed")
+                    for item in components)):
+                if isinstance(error, self.CallApiFrequentError) and (error.status != 409 or any(
+                        item["status"] != "Failed" or not isinstance(item.get("target_image"), str) for item in components)):
+                    raise
+                receipt = {
+                    "success":
+                    False,
+                    "components": [{
+                        key: value
+                        for key, value in item.items()
+                        if key in ("name", "target_image", "status", "message", "generation") and isinstance(value, (str, int))
+                    } for item in components]
+                }
+                if isinstance(bean.get("preflight_code"), str):
+                    receipt["preflight_code"] = bean["preflight_code"]
+                errors = response.get("list")
+                return {
+                    "bean": receipt,
+                    "list": [item for item in errors if isinstance(item, str)] if isinstance(errors, list) else [],
+                    "http_status": error.status
+                }
+            if isinstance(error, self.CallApiError) and error.status == 400:
+                return {"msg": "invalid upgrade targets", "http_status": 400}
+            raise
         return body
 
-    def list_upgrade_status(self, region_name: str) -> Optional[Dict[str, Any]]:
+    def list_upgrade_status(self, region_name: str, targets: Optional[Dict[str, str]] = None,
+                            planning: bool = False) -> Optional[Dict[str, Any]]:
         url, token = self.__get_region_access_info(None, region_name)
         url = url + "/v2/cluster/rbd-upgrade/status"
+        query = {}
+        if targets is not None:
+            query["targets"] = json.dumps(targets)
+        if planning:
+            query["planning"] = "true"
+        if query:
+            url += "?" + urlencode(query)
         self._set_headers(token)
         res, body = self._get(url, self.default_headers, region=region_name)
         return body
 
     def get_lang_version(self, enterprise_id: str, region: str, lang: str, show: Any,
-                         build_strategy: str = "") -> Optional[Dict[str, Any]]:
+                         build_strategy: str = "", architecture: str = "") -> Optional[Dict[str, Any]]:
         """
         获取语言版本信息。
 
@@ -4178,6 +4221,8 @@ class RegionInvokeApi(RegionApiBaseHttpClient):
         url += "/v2/cluster/langVersion?language={0}&show={1}".format(lang, show)
         if build_strategy:
             url += "&build_strategy={0}".format(build_strategy)
+        if architecture:
+            url += "&" + urlencode({"architecture": architecture})
         res, body = self._get(url, self.default_headers, region=region_info.region_name)
         return body
 

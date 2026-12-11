@@ -1,11 +1,16 @@
 # coding: utf-8
 from unittest import TestCase
 
+import datetime
+import ipaddress
 import os
 import sys
 from types import ModuleType
 
-from cryptography.hazmat.primitives import serialization
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.x509.oid import NameOID
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..", "src", "openapi-client")))
 sys.modules.setdefault("MySQLdb", ModuleType("MySQLdb"))
@@ -19,8 +24,6 @@ def _load_test_dependencies():
 
     django.setup()
 
-    from OpenSSL import crypto
-
     from console.exception.main import ServiceHandleException
     from console.utils.certutil import analyze_cert
     from console.utils.certutil import cert_is_effective
@@ -29,7 +32,6 @@ def _load_test_dependencies():
     from console.utils.certutil import validate_ca_certificate  # noqa: E402
     return (
         django,
-        crypto,
         ServiceHandleException,
         analyze_cert,
         cert_is_effective,
@@ -41,7 +43,6 @@ def _load_test_dependencies():
 
 (
     django,
-    crypto,
     ServiceHandleException,
     analyze_cert,
     cert_is_effective,
@@ -52,45 +53,32 @@ def _load_test_dependencies():
 
 
 class CertUtilTests(TestCase):
-    def _generate_cert_and_key(self):
-        key = crypto.PKey()
-        key.generate_key(crypto.TYPE_RSA, 2048)
-
-        cert = crypto.X509()
-        cert.set_version(2)
-        cert.set_serial_number(1)
-        cert.get_subject().CN = "example.com"
-        cert.get_issuer().CN = "example.com"
-        cert.gmtime_adj_notBefore(0)
-        cert.gmtime_adj_notAfter(365 * 24 * 60 * 60)
-        cert.set_pubkey(key)
-        cert.add_extensions([
-            crypto.X509Extension(b"subjectAltName", False, b"DNS:example.com, DNS:api.example.com, IP:10.0.0.1"),
-        ])
-        cert.sign(key, "sha256")
-
-        cert_pem = crypto.dump_certificate(crypto.FILETYPE_PEM, cert)
-        key_pem = crypto.dump_privatekey(crypto.FILETYPE_PEM, key)
+    def _generate_cert_and_key(self, expired=False):
+        key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "example.com")])
+        now = datetime.datetime.now(datetime.timezone.utc)
+        cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(
+            key.public_key()).serial_number(1).not_valid_before(now - datetime.timedelta(
+                days=10)).not_valid_after(now + datetime.timedelta(days=-1 if expired else 365)).add_extension(
+                    x509.SubjectAlternativeName([
+                        x509.DNSName("example.com"),
+                        x509.DNSName("api.example.com"),
+                        x509.IPAddress(ipaddress.ip_address("10.0.0.1")),
+                    ]),
+                    critical=False).sign(key, hashes.SHA256()))
+        cert_pem = cert.public_bytes(serialization.Encoding.PEM)
+        key_pem = key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
         return cert_pem, key_pem
 
     def _generate_ca_certificate(self, is_ca=True, expired=False):
-        key = crypto.PKey()
-        key.generate_key(crypto.TYPE_RSA, 2048)
-
-        cert = crypto.X509()
-        cert.set_version(2)
-        cert.set_serial_number(10 if is_ca else 11)
-        cert.get_subject().CN = "client-ca" if is_ca else "client"
-        cert.get_issuer().CN = cert.get_subject().CN
-        cert.gmtime_adj_notBefore(-2 * 24 * 60 * 60 if expired else 0)
-        cert.gmtime_adj_notAfter(-24 * 60 * 60 if expired else 365 * 24 * 60 * 60)
-        cert.set_pubkey(key)
-        cert.add_extensions([
-            crypto.X509Extension(b"basicConstraints", True, b"CA:TRUE" if is_ca else b"CA:FALSE"),
-            crypto.X509Extension(b"keyUsage", True, b"keyCertSign" if is_ca else b"digitalSignature"),
-        ])
-        cert.sign(key, "sha256")
-        return crypto.dump_certificate(crypto.FILETYPE_PEM, cert)
+        key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "client-ca" if is_ca else "client")])
+        now = datetime.datetime.now(datetime.timezone.utc)
+        cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(
+            key.public_key()).serial_number(10 if is_ca else 11).not_valid_before(now - datetime.timedelta(
+                days=2)).not_valid_after(now + datetime.timedelta(days=-1 if expired else 365)).add_extension(
+                    x509.BasicConstraints(ca=is_ca, path_length=None), critical=True).sign(key, hashes.SHA256()))
+        return cert.public_bytes(serialization.Encoding.PEM)
 
     # capability_id: console.cert.summary
     def test_analyze_cert(self):
@@ -117,9 +105,9 @@ class CertUtilTests(TestCase):
         cert_pem, key_pem = self._generate_cert_and_key()
         self.assertTrue(cert_is_effective(cert_pem, key_pem))
 
-        wrong_key = crypto.PKey()
-        wrong_key.generate_key(crypto.TYPE_RSA, 2048)
-        wrong_key_pem = crypto.dump_privatekey(crypto.FILETYPE_PEM, wrong_key)
+        wrong_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        wrong_key_pem = wrong_key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                                serialization.NoEncryption())
         with self.assertRaises(ServiceHandleException):
             cert_is_effective(cert_pem, wrong_key_pem)
 
@@ -135,28 +123,14 @@ class CertUtilTests(TestCase):
     # capability_id: console.cert.key-format-compatibility
     def test_cert_is_effective_rejects_a_public_key_without_private_material(self):
         cert_pem, key_pem = self._generate_cert_and_key()
-        key = crypto.load_privatekey(crypto.FILETYPE_PEM, key_pem)
-        public_pem = crypto.dump_publickey(crypto.FILETYPE_PEM, key)
+        key = serialization.load_pem_private_key(key_pem, password=None)
+        public_pem = key.public_key().public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo)
         with self.assertRaises(ServiceHandleException):
             cert_is_effective(cert_pem, public_pem)
 
     # capability_id: console.cert.expired-reject
     def test_cert_is_effective_rejects_expired_cert(self):
-        key = crypto.PKey()
-        key.generate_key(crypto.TYPE_RSA, 2048)
-
-        cert = crypto.X509()
-        cert.set_version(2)
-        cert.set_serial_number(2)
-        cert.get_subject().CN = "expired.example.com"
-        cert.get_issuer().CN = "expired.example.com"
-        cert.gmtime_adj_notBefore(-10 * 24 * 60 * 60)
-        cert.gmtime_adj_notAfter(-24 * 60 * 60)
-        cert.set_pubkey(key)
-        cert.sign(key, "sha256")
-
-        cert_pem = crypto.dump_certificate(crypto.FILETYPE_PEM, cert)
-        key_pem = crypto.dump_privatekey(crypto.FILETYPE_PEM, key)
+        cert_pem, key_pem = self._generate_cert_and_key(expired=True)
         with self.assertRaises(ServiceHandleException):
             cert_is_effective(cert_pem, key_pem)
 

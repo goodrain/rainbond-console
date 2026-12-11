@@ -1,13 +1,17 @@
 # -*- coding: utf-8 -*-
 import logging
 import os
+import posixpath
 import time
+from urllib.parse import quote, unquote, urlsplit
 
 import requests
+from django.conf import settings
 from django.http import HttpResponse, HttpResponseBadRequest, StreamingHttpResponse
 from django.http.request import UnreadablePostError
 
 from console.repositories.region_repo import region_repo
+from www.apiclient.certificate_bundle import materialize_certificate_bundle
 
 logger = logging.getLogger("default")
 
@@ -64,6 +68,18 @@ def build_console_realtime_proxy_url(request, region_name, proxy_path="", scheme
     )
 
 
+def build_console_file_proxy_url(request, region_name, tenant_name, service_alias):
+    scheme = "wss" if _request_is_secure(request) else "ws"
+    parts = [quote(str(value), safe="") for value in (region_name, tenant_name, service_alias)]
+    path = "/console/regions/{}/teams/{}/apps/{}/file-proxy".format(*parts)
+    return "{}://{}{}".format(scheme, request.get_host(), path)
+
+
+def is_file_operation_path(proxy_path):
+    path = posixpath.normpath("/" + unquote(proxy_path or "").lstrip("/"))
+    return path == "/v2/file-operate" or path.startswith("/v2/file-operate/")
+
+
 def _auto_region_wsurl(request):
     if request is None:
         raise ValueError("request is required when region websocket url is auto")
@@ -104,6 +120,51 @@ def build_region_realtime_proxy_url(region_name, proxy_path="", query_string="",
     return target_url
 
 
+def build_region_file_proxy_url(region_name, proxy_path, query_string=""):
+    try:
+        return build_region_realtime_proxy_url(region_name, proxy_path, query_string, scheme_type="http")
+    except ValueError:
+        # Automatic websocket addressing must use a server-configured host.
+        # Never send Region credentials to a host selected by the browser.
+        region = region_repo.get_region_by_region_name(region_name)
+        configured = urlsplit(getattr(region, "url", "") or "")
+        if configured.scheme not in ("http", "https") or not configured.hostname:
+            raise ValueError("file proxy upstream is not configured")
+        host = configured.hostname
+        if ":" in host:
+            host = "[{}]".format(host)
+        target_url = "http://{}:6060{}".format(host, normalize_proxy_path(proxy_path))
+        return target_url + ("?" + query_string if query_string else "")
+
+
+def _file_proxy_connection(region_name, proxy_path, query_string):
+    region = region_repo.get_region_by_region_name(region_name)
+    token = getattr(region, "token", "") or os.environ.get("REGION_TOKEN", "")
+    if token:
+        # An explicitly configured token stays mandatory; a malformed token
+        # must not silently switch the deployment's authentication mode.
+        if len(token.split()) != 2:
+            raise ValueError("file proxy credentials are not configured")
+        return build_region_file_proxy_url(region_name, proxy_path, query_string), token, {}
+
+    # Client certificates are verified only by the main HTTPS API listener.
+    # Neither a browser Host nor the websocket address may select this target.
+    configured_url = getattr(region, "url", "") or ""
+    configured = urlsplit(configured_url)
+    if (configured.scheme != "https" or not configured.hostname or configured.username is not None
+            or configured.password is not None or configured.query or configured.fragment):
+        raise ValueError("file proxy HTTPS upstream is not configured")
+    materials = tuple(getattr(region, name, "") for name in ("ssl_ca_cert", "cert_file", "key_file"))
+    if not all(materials):
+        raise ValueError("file proxy credentials are not configured")
+    ca_cert, cert_file, key_file = materialize_certificate_bundle(
+        os.path.join(settings.BASE_DIR, "data", "region-certificate-bundles"), *materials)
+    target_url = configured_url.rstrip("/") + normalize_proxy_path(proxy_path)
+    if query_string:
+        target_url += "?" + query_string
+    return target_url, "", {"verify": ca_cert, "cert": (cert_file, key_file)}
+
+
 def build_region_status_probe_url(api_host, token):
     return "http://{0}:6060/helm_install/region_status/{1}".format(api_host, token)
 
@@ -135,6 +196,7 @@ def _should_forward_raw_multipart(proxy_path):
     normalized_path = normalize_proxy_path(proxy_path)
     return (
         normalized_path == "/v2/file-operate/upload"
+        or (normalized_path.startswith("/v2/file-operate/transfers/") and normalized_path.endswith("/chunk"))
         or normalized_path.startswith("/app/upload/")
         or normalized_path.startswith("/package_build/component/events/")
     )
@@ -204,15 +266,37 @@ def _is_interrupted_client_upload(error):
     return False
 
 
-def proxy_http_request(request, region_name, proxy_path):
-    target_url = build_region_realtime_proxy_url(
-        region_name,
-        proxy_path,
-        request.META.get("QUERY_STRING", ""),
-        request=request,
-        scheme_type="http",
-    )
+def proxy_http_request(request, region_name, proxy_path, file_scope=None, file_actor=None):
+    connection_options = {}
+    token = ""
+    try:
+        # A request-derived Host must never select an upstream receiving the
+        # server's region credentials. File transfers require a configured URL.
+        if file_scope is not None:
+            target_url, token, connection_options = _file_proxy_connection(region_name, proxy_path,
+                                                                           request.META.get("QUERY_STRING", ""))
+        else:
+            target_url = build_region_realtime_proxy_url(
+                region_name, proxy_path, request.META.get("QUERY_STRING", ""), request=request, scheme_type="http")
+    except (OSError, ValueError):
+        if file_scope is None:
+            raise
+        return HttpResponse("file proxy upstream or credentials are not configured", status=503)
     headers = build_forward_headers(request)
+    if file_scope is not None:
+        protected_headers = {
+            "authorization", "cookie", "x-original-authorization", "x-rainbond-file-tenant", "x-rainbond-file-service",
+            "x-rainbond-file-actor"
+        }
+        headers = {key: value for key, value in headers.items() if key.lower() not in protected_headers}
+        headers.update({
+            "X-Rainbond-File-Tenant": file_scope[0],
+            "X-Rainbond-File-Service": file_scope[1],
+        })
+        if token:
+            headers["Authorization"] = token
+        if file_actor is not None:
+            headers["X-Rainbond-File-Actor"] = str(file_actor)
     data = _request_body_stream(request)
     files = None
     if request.method in ("POST", "PUT", "PATCH") and _is_multipart_request(request):
@@ -233,6 +317,7 @@ def proxy_http_request(request, region_name, proxy_path):
             stream=True,
             timeout=(10, 3600),
             allow_redirects=False,
+            **connection_options,
         )
     except (requests.ConnectionError, UnreadablePostError) as error:
         if not _is_interrupted_client_upload(error):
@@ -248,11 +333,15 @@ def proxy_http_request(request, region_name, proxy_path):
 
     if request.method == "HEAD":
         proxy_response = HttpResponse(status=response.status_code)
+        response.close()
     else:
         proxy_response = StreamingHttpResponse(
             _iter_response_content(response),
             status=response.status_code,
         )
+        # Also close an upstream whose client disconnected before requesting
+        # the first generator item (its finally block has not run yet).
+        proxy_response._resource_closers.append(response.close)
     for key, value in response_headers.items():
         proxy_response[key] = value
     return proxy_response

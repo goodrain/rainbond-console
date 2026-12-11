@@ -20,7 +20,7 @@ from django.core.cache import cache
 from django.db import close_old_connections
 from django.db.models import Count
 from django.utils import timezone
-from OpenSSL import crypto
+from cryptography import x509
 from www.apiclient.regionapi import RegionInvokeApi
 from www.models.main import (ServiceDomain, ServiceDomainCertificate, ServiceGroup, ServiceGroupRelation, ServiceTcpDomain,
                              TenantRegionInfo, TenantServiceInfo, Tenants, Users)
@@ -1117,10 +1117,8 @@ class PlatformOverviewService(object):
     def _certificate_status(self, certificate: ServiceDomainCertificate, now: datetime.datetime) -> Tuple[str, Optional[str]]:
         try:
             content = base64.b64decode(certificate.certificate)
-            parsed = crypto.load_certificate(crypto.FILETYPE_PEM, content)
-            not_after = parsed.get_notAfter()
-            expiry_text = not_after.decode("ascii") if isinstance(not_after, bytes) else str(not_after)
-            expires = datetime.datetime.strptime(expiry_text, "%Y%m%d%H%M%SZ").replace(tzinfo=datetime.timezone.utc)
+            parsed = x509.load_pem_x509_certificate(content)
+            expires = parsed.not_valid_after_utc
             if timezone.is_naive(now):
                 now = timezone.make_aware(now, timezone.get_current_timezone())
             now = now.astimezone(datetime.timezone.utc)

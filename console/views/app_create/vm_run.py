@@ -4,6 +4,7 @@
 """
 import logging
 from typing import Any, List, Optional, cast
+from urllib.parse import unquote, urlsplit
 
 from console.utils.cache_decorators import never_cache
 from rest_framework.request import Request
@@ -161,18 +162,30 @@ class VMRunCreateView(RegionTenantHeaderView):
                 validation_asset = vm_repo.get_vm_image_instance_by_id(self.tenant.tenant_id, asset_id)
             if not validation_asset and image_name:
                 validation_asset = vm_repo.get_vm_image_instance_by_tenant_id_and_name(self.tenant.tenant_id, image_name)
+        qualified_disk_media = {}
+        qualified_asset_identity = None
+        if validation_asset:
+            media = vms._resolve_vm_source_media(validation_asset,
+                                                 region_name=self.response_region,
+                                                 tenant_name=self.tenant.tenant_name)
+            if media.get("vm_source_media") == "disk" and media.get("vm_source_media_status") == "verified":
+                qualified_disk_media = media
+                qualified_asset_identity = tuple(
+                    getattr(validation_asset, key) for key in ("ID", "tenant_id", "image_url", "format"))
         try:
             known_format = vms.normalize_vm_source_format(
-                vms.infer_vm_boot_source_format(
+                qualified_disk_media["effective_format"] if qualified_disk_media else vms.infer_vm_boot_source_format(
                     asset=validation_asset,
                     image_name=image_name,
                     image_url=vm_url,
-                    source_uri=vm_url or ("/grdata/package_build/temp/events/{}".format(event_id) if event_id else "")))
+                    source_uri=vm_url or ("/grdata/package_build/temp/events/{}".format(event_id) if event_id else ""),
+                    region_name=self.response_region,
+                    tenant_name=self.tenant.tenant_name))
             # A client cannot disguise a source requiring Builder as QCOW2/raw
             # to bypass validation/publication or gain cloud-init trust.
             if known_format in VM_BUILDER_REQUIRED_DISK_FORMATS and source_format and source_format != known_format:
                 raise ValueError("VM image format conflicts with source")
-            actual_input = vm_url if has_import_source else (
+            actual_input = "" if qualified_disk_media else vm_url if has_import_source else (
                 getattr(validation_asset, "source_uri", "") if known_format in VM_BUILDER_REQUIRED_DISK_FORMATS else "")
             root_metadata = vms._extract_root_disk_payload(asset=validation_asset) if validation_asset else None
             declared_by_server = validation_asset and ((root_metadata or {}).get("format")
@@ -320,6 +333,8 @@ class VMRunCreateView(RegionTenantHeaderView):
                         image_name=image_name,
                         image_url=image,
                         source_uri=vm_url or getattr(asset, "source_uri", ""),
+                        region_name=self.response_region,
+                        tenant_name=self.tenant.tenant_name,
                     )
                 guest_os_name = requested_os_name or getattr(asset, "os_name", "") or image_name
             else:
@@ -327,6 +342,9 @@ class VMRunCreateView(RegionTenantHeaderView):
                     asset = vm_repo.get_vm_image_instance_by_id(self.tenant.tenant_id, asset_id)
                 if not asset and image_name:
                     asset = vm_repo.get_vm_image_instance_by_tenant_id_and_name(self.tenant.tenant_id, image_name)
+                if qualified_disk_media and (not asset or tuple(
+                        getattr(asset, key) for key in ("ID", "tenant_id", "image_url", "format")) != qualified_asset_identity):
+                    raise ValueError("VM asset changed during creation")
                 if asset and not vms.is_vm_asset_ready(asset):
                     enterprise_first_deploy_service.safe_mark_failure(
                         tracker,
@@ -346,6 +364,8 @@ class VMRunCreateView(RegionTenantHeaderView):
                             image_name=image_name,
                             image_url=image,
                             source_uri=getattr(asset, "source_uri", ""),
+                            region_name=self.response_region,
+                            tenant_name=self.tenant.tenant_name,
                         )
                 if not image:
                     enterprise_first_deploy_service.safe_mark_failure(
@@ -354,7 +374,11 @@ class VMRunCreateView(RegionTenantHeaderView):
                         failure_stage=enterprise_first_deploy_service.FAILURE_STAGE_PREFLIGHT)
                     return Response(general_message(404, "vm image not found", "虚拟机镜像不存在"), status=404)
                 if not has_import_source:
-                    if boot_source_format in VM_BUILDER_REQUIRED_DISK_FORMATS:
+                    if qualified_disk_media:
+                        # Only the normal Region's same-team/current-version proof
+                        # authorizes reusing a published disk without its old input.
+                        boot_source = {"image": qualified_disk_media["source_delivered_path"], "vm_url": ""}
+                    elif boot_source_format in VM_BUILDER_REQUIRED_DISK_FORMATS:
                         if not is_valid_vm_runtime_image_name(image_name):
                             raise ValueError("invalid VM image name")
                         # Re-verify these disk assets from their stored original
@@ -393,11 +417,12 @@ class VMRunCreateView(RegionTenantHeaderView):
                 return Response(general_message(code, "service create fail", msg_show), status=code)
             new_service = cast(TenantServiceInfo, new_service)
             builder_runtime_image = ""
-            if boot_source_format in VM_BUILDER_REQUIRED_DISK_FORMATS and not (vm_url or event_id):
+            if boot_source_format in VM_BUILDER_REQUIRED_DISK_FORMATS and not (vm_url or event_id or qualified_disk_media):
                 raise ValueError("VM disk source requires validated publication")
-            wrapper_hint = vms._infer_asset_format(vm_url or event_id)
-            if ((vm_url or event_id) and boot_source_format in VM_PLAIN_DISK_FORMATS
-                    and wrapper_hint not in VM_SOURCE_WRAPPER_FORMATS):
+            # Media inference retains the inner format; transport still selects the import path.
+            source_path = unquote(urlsplit(vm_url or event_id or "").path).lower()
+            wrapped_source = source_path.endswith(tuple("." + suffix for suffix in VM_SOURCE_WRAPPER_FORMATS))
+            if ((vm_url or event_id) and boot_source_format in VM_PLAIN_DISK_FORMATS and not wrapped_source):
                 # All new plain disks bind to the server-owned Builder target, even
                 # when disk bytes were renamed as IMG/QCOW2. Wrapper/ISO and
                 # old no-build RAW/QCOW2 assets retain their existing paths.
@@ -437,7 +462,14 @@ class VMRunCreateView(RegionTenantHeaderView):
                 source_uri=vm_url or getattr(asset, "source_uri", ""),
                 boot_source_format=boot_source_format,
                 builder_runtime_image=builder_runtime_image,
+                region_name=self.response_region,
+                tenant_name=self.tenant.tenant_name,
             )
+            if qualified_disk_media:
+                root_import = self.find_root_disk_import({"disk_imports": disk_imports})
+                if (not root_import or root_import.get("source_type") != "registry" or root_import.get("image_url") != image
+                        or root_import.get("format") != boot_source_format):
+                    raise ValueError("VM artifact changed during creation")
             logger.info(
                 "vm create resolved source: tenant=%s service=%s source_type=%s "
                 "asset_id=%s boot_source_format=%s image=%s vm_url=%s disk_import_count=%s",
@@ -537,7 +569,9 @@ class VMRunCreateView(RegionTenantHeaderView):
                              image_url: str = "",
                              source_uri: str = "",
                              boot_source_format: str = "",
-                             builder_runtime_image: str = "") -> List:
+                             builder_runtime_image: str = "",
+                             region_name: Optional[str] = None,
+                             tenant_name: Optional[str] = None) -> List:
         if restore_plan:
             return list(restore_plan.get("disk_imports") or [])
         return vms.build_vm_create_disk_imports(
@@ -547,4 +581,6 @@ class VMRunCreateView(RegionTenantHeaderView):
             source_uri=source_uri,
             boot_source_format=boot_source_format,
             builder_runtime_image=builder_runtime_image,
+            region_name=region_name,
+            tenant_name=tenant_name,
         )

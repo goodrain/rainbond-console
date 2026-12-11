@@ -1,0 +1,132 @@
+"""Execute the actual service/view methods with isolated repository boundaries."""
+import ast
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import TestCase, mock
+
+from console.utils import cnb_build
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class ConfigurationError(Exception):
+    def __init__(self, **kwargs):
+        self.status_code = kwargs["status_code"]
+        super().__init__(kwargs["msg_show"])
+
+
+def production_methods(path, class_name, methods, scope):
+    """Use real method bodies, without importing unrelated cloud SDKs or databases."""
+    tree = ast.parse((ROOT / path).read_text())
+    original = next(item for item in tree.body if isinstance(item, ast.ClassDef) and item.name == class_name)
+    isolated = ast.ClassDef(name=class_name, bases=[], keywords=[], decorator_list=[], body=[
+        item for item in original.body if isinstance(item, ast.FunctionDef) and item.name in methods])
+    module = ast.Module(body=[ast.ImportFrom(module="__future__", names=[ast.alias(name="annotations")], level=0), isolated],
+                        type_ignores=[])
+    exec(compile(ast.fix_missing_locations(module), str(ROOT / path), "exec"), scope)
+    return scope[class_name]
+
+
+# capability_id: rainbond-console.cnb-runtime.default-consistency
+class CNBDefaultEntrypointTests(TestCase):
+    def setUp(self):
+        self.tenant = SimpleNamespace(tenant_id="team", tenant_name="team", enterprise_id="enterprise")
+        self.service = SimpleNamespace(language="Node.js", service_id="component", build_strategy="cnb", arch="amd64",
+                                       service_region="region", service_cname="component", service_alias="component")
+        self.policy_calls = []
+        self.current = "24.23.0"
+        self.state = "verified"
+        self.available = ["24.13.0", "24.23.0"]
+        self.repo = mock.Mock()
+
+        def policy(tenant, service, language=None):
+            self.policy_calls.append(self.current)
+            rows = [{"version": value, "build_strategy": "cnb", "show": True, "is_allowed": True,
+                     "is_available": value in self.available, "first_choice": value == self.current,
+                     "supported_architectures": ["amd64"],
+                     "cnb_runtime": {"state": self.state, "identity": "a" * 64}}
+                    for value in ["24.13.0", "24.23.0"]]
+            return cnb_build.build_cnb_version_policy(language or service.language, rows, [], "amd64")
+
+        service_class = production_methods("services/service_services.py", "BaseService", ["reconcile_cnb_build_envs"], {
+            "reconcile_cnb_runtime_envs": cnb_build.reconcile_cnb_runtime_envs,
+            "ServiceHandleException": ConfigurationError, "env_var_repo": self.repo})
+        self.base = service_class()
+        self.base._get_cnb_version_policy = policy
+
+    def test_service_reloads_policy_and_persists_auto_before_build_snapshot(self):
+        old = {"CNB_NODE_VERSION": "0.0.1", "CNB_RUNTIME_VERSION_SOURCE": "default"}
+        new = self.base.reconcile_cnb_build_envs(self.tenant, self.service, old, persist=True)
+        self.assertEqual(new["CNB_NODE_VERSION"], "24.23.0")
+        self.repo.update_or_create_env_var.assert_any_call("team", "component", "CNB_NODE_VERSION", "24.23.0")
+        self.current = "24.13.0"
+        self.available = ["24.13.0"]
+        rollback = self.base.reconcile_cnb_build_envs(self.tenant, self.service, new, persist=True)
+        self.assertEqual(rollback["CNB_NODE_VERSION"], "24.13.0")
+        self.assertEqual(self.policy_calls, ["24.23.0", "24.13.0"])
+        self.assertEqual(rollback["CNB_RUNTIME_VERSION_SOURCE"], "default")
+
+    # capability_id: console.cnb-build.static-runtime-independent
+    def test_static_build_submission_does_not_persist_a_node_runtime(self):
+        self.service.language = "static"
+        envs = {"BUILD_TYPE": "cnb", "CNB_OUTPUT_DIR": "."}
+        for default in ("", "24.23.0"):
+            with self.subTest(default=default):
+                self.current = default
+                result = self.base.reconcile_cnb_build_envs(self.tenant, self.service, envs, persist=True)
+                self.assertEqual(result, envs)
+                self.repo.update_or_create_env_var.assert_not_called()
+
+    def view(self):
+        envs = {"CNB_NODE_VERSION": "24.13.0", "CNB_RUNTIME_VERSION_SOURCE": "default"}
+        records = [SimpleNamespace(attr_name=key, attr_value=value, delete=mock.Mock()) for key, value in envs.items()]
+        env_service = mock.Mock()
+        env_service.get_service_build_envs.side_effect = [records, []]
+        env_service.add_service_build_env_var.return_value = (200, "success", {})
+        scope = {name: getattr(cnb_build, name) for name in dir(cnb_build) if not name.startswith("_")}
+        scope.update({"env_var_service": env_service, "base_service": self.base, "service_repo": mock.Mock(),
+                      "source_build_state_service": mock.Mock(), "operation_log_service": mock.Mock(),
+                      "Operation": SimpleNamespace(CHANGE="change"), "json": __import__("json"),
+                      "general_message": lambda code, msg, text, **kwargs: {"code": code},
+                      "Response": lambda body, **kwargs: SimpleNamespace(data=body)})
+        scope["never_cache"] = lambda func: func
+        view_class = production_methods("views/app_config/app_env.py", "AppBuildEnvView", ["get", "put"], scope)
+        view = view_class()
+        view.tenant, view.service = self.tenant, self.service
+        view.user = SimpleNamespace(enterprise_id="enterprise")
+        view.app = SimpleNamespace(ID="application")
+        return view, env_service, records
+
+    def test_reading_build_envs_does_not_write_reconciled_values(self):
+        view, env_service, records = self.view()
+        self.repo.reset_mock()
+        self.current = "24.23.0"
+        self.available = ["24.23.0"]
+        result = view.get(SimpleNamespace(data={}))
+        self.assertEqual(result.data["code"], 200)
+        self.repo.update_or_create_env_var.assert_not_called()
+        env_service.add_service_build_env_var.assert_not_called()
+        self.assertTrue(all(not item.delete.called for item in records))
+
+    def test_save_rechecks_before_deleting_and_persists_correct_actual_value(self):
+        view, env_service, records = self.view()
+        request = SimpleNamespace(data={"build_env_dict": {
+            "CNB_NODE_VERSION": "24.13.0", "CNB_RUNTIME_VERSION_SOURCE": "default"}})
+        result = view.put(request)
+        self.assertEqual(result.data["code"], 200)
+        writes = {call.args[4]: call.args[5] for call in env_service.add_service_build_env_var.call_args_list}
+        self.assertEqual(writes["CNB_NODE_VERSION"], "24.13.0")
+        self.assertEqual(writes["CNB_RUNTIME_VERSION_SOURCE"], "default")
+        self.assertTrue(all(item.delete.call_count == 1 for item in records))
+
+    def test_rollout_window_rejection_keeps_existing_configuration_intact(self):
+        view, env_service, records = self.view()
+        self.state = "updating"
+        self.available = ["24.23.0"]
+        with self.assertRaises(ConfigurationError) as error:
+            view.put(SimpleNamespace(data={"build_env_dict": {
+                "CNB_NODE_VERSION": "24.13.0", "CNB_RUNTIME_VERSION_SOURCE": "default"}}))
+        self.assertEqual(error.exception.status_code, 409)
+        self.assertTrue(all(not item.delete.called for item in records))
+        env_service.add_service_build_env_var.assert_not_called()
