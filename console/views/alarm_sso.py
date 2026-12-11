@@ -35,23 +35,34 @@ class AlarmSessionAuthentication(JSONWebTokenAuthentication):
     def authenticate_header(self, request: Any) -> str:
         return 'GRJWT realm="alarm-session"'
 
+    @staticmethod
+    def _parse_positive_user_id(raw_user_id: Any) -> int:
+        if type(raw_user_id) is int and raw_user_id > 0:
+            return raw_user_id
+        if isinstance(raw_user_id, str) and raw_user_id.isascii() and raw_user_id.isdigit():
+            parsed = int(raw_user_id)
+            if parsed > 0 and str(parsed) == raw_user_id:
+                return parsed
+        raise exceptions.AuthenticationFailed('ALARM_SESSION_EXPIRED')
+
     def validate_token_payload(self, payload: Any) -> None:
         if (not isinstance(payload, dict) or any(key in payload for key in ('token_purpose', 'token_use', 'scope', 'aud'))
-                or ('token_type' in payload and payload['token_type'] != 'access') or type(payload.get('user_id')) is not int
-                or payload['user_id'] <= 0 or type(payload.get('exp')) is not int
+                or ('token_type' in payload and payload['token_type'] != 'access') or type(payload.get('exp')) is not int
                 or not isinstance(payload.get('username'), str) or not payload['username']):
             raise exceptions.AuthenticationFailed('ALARM_SESSION_EXPIRED')
+        self._parse_positive_user_id(payload.get('user_id'))
 
     def authenticate(self, request: Any) -> Tuple[Any, Union[str, bytes]]:
         try:
             value = self.get_jwt_value(request)
             payload = jwt_issuer.decode_jwt(value)
             self.validate_token_payload(payload)
+            user_id = self._parse_positive_user_id(payload.get('user_id'))
             from www.models.main import Users
             # The general authenticator has a username fallback and logs name
             # mismatches. This endpoint resolves only the exact signed identity.
-            user = Users.objects.filter(user_id=payload['user_id'], nick_name=payload['username'], is_active=True).first()
-            if (getattr(user, 'user_id', None) != payload['user_id'] or getattr(user, 'nick_name', None) != payload['username']
+            user = Users.objects.filter(user_id=user_id, nick_name=payload['username'], is_active=True).first()
+            if (getattr(user, 'user_id', None) != user_id or getattr(user, 'nick_name', None) != payload['username']
                     or not getattr(user, 'is_active', False)):
                 raise exceptions.AuthenticationFailed('ALARM_SESSION_EXPIRED')
             return user, value

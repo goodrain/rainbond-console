@@ -67,7 +67,10 @@ assert call(authorization=None, HTTP_COOKIE='token=' + 'x' * 16385).status_code 
 issuer.decode_jwt.assert_not_called()
 issuer.decode_jwt.return_value['token_type'] = 'access'
 assert call().status_code == 200
-issuer.decode_jwt.return_value.pop('token_type')
+issuer.decode_jwt.return_value = {'user_id': '17', 'username': 'operator', 'token_type': 'access', 'exp': 4102444800}
+assert call(authorization=None, HTTP_COOKIE='token=opaque-fixture').status_code == 200
+models.Users.objects.filter.assert_called_with(user_id=17, nick_name='operator', is_active=True)
+issuer.decode_jwt.return_value = {'user_id': 17, 'username': 'operator', 'exp': 4102444800}
 for token_type in ('refresh', 'mcp', True, 1, None):
     issuer.decode_jwt.return_value['token_type'] = token_type
     assert call().status_code == 401
@@ -78,7 +81,10 @@ for header in ('', 'Bearer opaque-fixture', 'Token opaque-fixture', 'GRJWT', 'GR
     service.assert_not_called()
 for claims in ({'token_use': 'mcp'}, {'scope': 'mcp'}, {'aud': 'rainbond-mcp'},
                {'token_purpose': 'agent_service'}, {'token_purpose': 'agent_group_mcp'},
-               {'user_id': True, 'username': 'operator'}, {'user_id': '17', 'username': 'operator'},
+               {'user_id': True, 'username': 'operator'}, {'user_id': 0, 'username': 'operator'},
+               {'user_id': -1, 'username': 'operator'}, {'user_id': '', 'username': 'operator'},
+               {'user_id': '0', 'username': 'operator'}, {'user_id': '017', 'username': 'operator'},
+               {'user_id': ' 17', 'username': 'operator'}, {'user_id': '17a', 'username': 'operator'},
                {'user_id': 17, 'username': ''}):
     issuer.decode_jwt.return_value = {'user_id': 17, 'username': 'operator', 'exp': 4102444800, **claims}
     service.reset_mock()
