@@ -174,6 +174,13 @@ class RBDPluginSyncService(object):
                 safe_context=safe_context,
             )
 
+        from console.services.alarm_sso_installation import configure_alarm_host_sso, requires_alarm_host_sso
+        if requires_alarm_host_sso(app_template):
+            try:
+                configure_alarm_host_sso(tenant, region, backend_component, region_app_id)
+            except Exception as error:
+                self._fail("prepare_alarm_host_sso", app_id, plugin_id, error=error)
+
         logger.info(
             "rbdplugin reconciled plugin_id=%s app_id=%s region_name=%s frontend_component=%s "
             "backend_component=%s",
@@ -490,10 +497,15 @@ class RBDPluginSyncService(object):
             error_type,
             " ".join(context_parts),
         )
+        alarm_unsupported = False
+        if phase == "prepare_alarm_host_sso":
+            from console.services.alarm_sso_installation import AlarmSSOUnsupported
+            alarm_unsupported = isinstance(error, AlarmSSOUnsupported)
         raise _RBDPluginSyncError(
             msg="rbd_plugin_sync_{}_failed".format(phase),
-            msg_show=cls.FAILURE_MESSAGES.get(phase, "应用变更已提交，但插件注册同步失败，请重试升级或联系管理员"),
-            status_code=502,
+            msg_show=("当前集群无法确认 Console 身份，暂不支持告警免登录初始化" if alarm_unsupported
+                      else cls.FAILURE_MESSAGES.get(phase, "应用变更已提交，但插件注册同步失败，请重试升级或联系管理员")),
+            status_code=409 if alarm_unsupported else 502,
             bean={
                 "operation_committed": True,
                 "phase": phase,

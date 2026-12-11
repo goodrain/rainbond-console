@@ -1386,6 +1386,8 @@ class ShareService(object):
                     transaction.savepoint_rollback(sid)
                 logger.exception(e)
                 return 500, "组件信息处理发生错误", None
+            from console.services.alarm_sso_installation import portable_alarm_source_template
+            app_template = portable_alarm_source_template(app_template, share_team, region_name, share_record.group_id)
             share_record.scope = scope
             app_arch = app_arch if app_arch else {app_template.get("arch", "amd64"): 1}
             app_template["arch"] = "&".join(app_arch.keys())

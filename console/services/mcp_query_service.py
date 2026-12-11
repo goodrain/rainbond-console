@@ -53,6 +53,7 @@ from console.services.groupcopy_service import groupapp_copy_service
 from console.services.helm_app_yaml import helm_app_service
 from console.services.market_app_service import market_app_service
 from console.services.mcp_ai_engine_tools import mcp_ai_engine_tools
+from console.services.mcp_alarm_sso_tools import mcp_alarm_sso_tools
 from console.services.mcp_failure_classifier import classify_failure
 from console.services.mcp_platform_plugin_tools import mcp_platform_plugin_tools
 from console.services.package_component_service import package_component_service
@@ -384,6 +385,7 @@ class MCPQueryService(object):
             ] + tools
         tools.extend(mcp_platform_plugin_tools.list_tools(user))
         tools.extend(mcp_ai_engine_tools.list_tools(user))
+        tools.extend(mcp_alarm_sso_tools.list_tools(user))
         if is_rainskills_invocation():
             tools = [tool for tool in tools if tool["name"] not in self.RAINSKILLS_HIDDEN_TOOL_NAMES]
         return tools
@@ -427,6 +429,8 @@ class MCPQueryService(object):
             return mcp_platform_plugin_tools.call_tool(user, name, arguments)
         if mcp_ai_engine_tools.handles(name):
             return mcp_ai_engine_tools.call_tool(user, name, arguments)
+        if mcp_alarm_sso_tools.handles(name):
+            return mcp_alarm_sso_tools.call_tool(user, name, arguments)
 
         if name == "rainbond_get_current_user":
             return self.get_current_user(user)
@@ -2873,10 +2877,11 @@ class MCPQueryService(object):
         return {"app_id": app.ID, **result}
 
     def publish_snapshot_to_store(self, user: Any, arguments: dict) -> dict:
+        region_name = self._require_string(arguments, "region_name")
         team, app = self._get_team_app_context(
             user,
             self._require_string(arguments, "team_name"),
-            self._require_string(arguments, "region_name"),
+            region_name,
             self._require_int(arguments, "app_id"),
         )
         version_id = self._require_int(arguments, "version_id")
@@ -2899,6 +2904,8 @@ class MCPQueryService(object):
         if not detail:
             raise ServiceHandleException(msg="snapshot not found", msg_show="快照版本不存在", status_code=404)
         app_template = copy.deepcopy(detail.get("template", {}))
+        from console.services.alarm_sso_installation import portable_alarm_source_template
+        app_template = portable_alarm_source_template(app_template, team, getattr(app, "region_name", None) or region_name, app.ID)
         if rewrite_images:
             app_template = app_version_service._rewrite_template_images_to_upstream(app_template)
         # Snapshots retain the console's header rows; the market expects a map.

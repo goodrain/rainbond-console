@@ -599,7 +599,13 @@ class MCPQueryMessageView(MCPQueryRPCMixin, APIView):  # type: ignore[misc]
         if not isinstance(payload, dict):
             return Response({"detail": "Invalid JSON-RPC payload."}, status=400)
 
-        user = request.user if self._is_authenticated_user(request.user) else session.user
+        if self._is_authenticated_user(request.user):
+            user = request.user
+        else:
+            from copy import copy
+            user = copy(session.user)
+            if user is not None:
+                setattr(user, "alarm_source_session_only", True)
         rpc_response = self._dispatch_rpc(payload, user)
 
         if payload.get("id") is not None:
@@ -629,7 +635,10 @@ class MCPQueryHTTPView(MCPQueryRPCMixin, APIView):  # type: ignore[misc]
         if not user_id:
             return None
         try:
-            return user_services.get_user_by_user_id(user_id)
+            user = copy.copy(user_services.get_user_by_user_id(user_id))
+            if user is not None:
+                setattr(user, "alarm_source_session_only", True)
+            return user
         except Exception:
             logger.exception("failed to load mcp http session user: %s", user_id)
             return None

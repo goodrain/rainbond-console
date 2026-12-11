@@ -24,6 +24,7 @@ def _read(scope: str, resource_type: str) -> ToolAuditSpec:
 # This policy is authoritative for the Console audit gate. Keep the explicit
 # coverage test in sync whenever the RainSkills-visible tool catalog changes.
 MUTABLE_TOOL_POLICY: Dict[str, ToolAuditSpec] = {
+    "rainbond_prepare_alarm_host_sso": _write("medium", "app", "alarm_host_sso"),
     "rainbond_build_component": _write("medium", "component"),
     "rainbond_build_helm_app": _write("medium", "app"),
     "rainbond_change_component_image": _write("medium", "component"),
@@ -90,6 +91,7 @@ MUTABLE_TOOL_POLICY: Dict[str, ToolAuditSpec] = {
 }
 
 READ_ONLY_TOOL_POLICY: Dict[str, ToolAuditSpec] = {
+    "rainbond_get_alarm_host_sso_status": _read("app", "alarm_host_sso"),
     "rainbond_list_platform_plugins": _read("enterprise", "platform_plugin"),
     "rainbond_get_ai_engine_capabilities": _read("team", "ai_engine"),
     "rainbond_get_ai_engine_resource_capacity": _read("team", "ai_engine_resource"),

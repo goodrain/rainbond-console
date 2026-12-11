@@ -1866,6 +1866,7 @@ urlpatterns += [
     re_path(r'^', include('console.urls.platform_resources')),
     re_path(r'^', include('console.urls.team_resources')),
     re_path(r'^', include('console.urls.cleanup_inventory')),
+    re_path(r'^', include('console.urls.alarm_sso')),
 ]
 
 urlpatterns += [

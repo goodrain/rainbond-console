@@ -44,7 +44,8 @@ def descriptor_names(node: ast.AST) -> set[str]:
 
 def collect_tools() -> list[str]:
     names: set[str] = set()
-    for filename in ("mcp_query_service.py", "mcp_ai_engine_tools.py", "mcp_platform_plugin_tools.py"):
+    for filename in ("mcp_query_service.py", "mcp_ai_engine_tools.py", "mcp_platform_plugin_tools.py",
+                     "mcp_alarm_sso_tools.py"):
         tree = ast.parse((SERVICES / filename).read_text(encoding="utf-8"))
         for cls in (node for node in tree.body if isinstance(node, ast.ClassDef)):
             methods = {node.name: node for node in cls.body if isinstance(node, ast.FunctionDef)}
