@@ -148,6 +148,9 @@
       "name": "rainbond_get_ai_engine_team_model"
     },
     {
+      "name": "rainbond_get_alarm_host_sso_status"
+    },
+    {
       "name": "rainbond_get_app_detail"
     },
     {
@@ -323,6 +326,9 @@
     },
     {
       "name": "rainbond_operate_app"
+    },
+    {
+      "name": "rainbond_prepare_alarm_host_sso"
     },
     {
       "name": "rainbond_publish_snapshot_to_store"

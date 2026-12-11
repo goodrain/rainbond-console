@@ -210,8 +210,10 @@ class AppUpgrade(MarketApp):
             self.rollback()
             raise ServiceHandleException("unexpected error", "安装遇到了故障, 暂无法执行, 请稍后重试")
 
-        # Configure disk-cleanup scope before its first Pod starts. Other plugins retain their lifecycle.
-        if (self.app_template.get("platform_plugin") or {}).get("plugin_id") == "rainbond-disk":
+        # Configure disk-cleanup and alarm-SSO scope before the first Pod starts.
+        from console.services.alarm_sso_installation import requires_alarm_host_sso
+        if ((self.app_template.get("platform_plugin") or {}).get("plugin_id") == "rainbond-disk"
+                or requires_alarm_host_sso(self.app_template)):
             from console.services.rbd_plugin_sync_service import rbd_plugin_sync_service
             rbd_plugin_sync_service.reconcile(self.tenant, self.region, self.app_template, self.app.ID)
 
@@ -257,7 +259,9 @@ class AppUpgrade(MarketApp):
         try:
             # Save the application to the console
             self._save_app()
-            if (self.app_template.get("platform_plugin") or {}).get("plugin_id") == "rainbond-disk":
+            from console.services.alarm_sso_installation import requires_alarm_host_sso
+            if ((self.app_template.get("platform_plugin") or {}).get("plugin_id") == "rainbond-disk"
+                    or requires_alarm_host_sso(self.app_template)):
                 from console.services.rbd_plugin_sync_service import rbd_plugin_sync_service
                 rbd_plugin_sync_service.reconcile(self.tenant, self.region, self.app_template, self.app.ID)
         except Exception as e:
@@ -265,6 +269,9 @@ class AppUpgrade(MarketApp):
             self._update_upgrade_record(UpgradeStatus.UPGRADE_FAILED.value)
             # rollback on failure
             self.rollback()
+            from console.services.rbd_plugin_sync_service import _RBDPluginSyncError
+            if isinstance(e, _RBDPluginSyncError):
+                raise e
             raise ServiceHandleException("unexpected error", "升级遇到了故障, 暂无法执行, 请稍后重试")
 
         self._deploy(self.record)  # type: ignore[arg-type]
