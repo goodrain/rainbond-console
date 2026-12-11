@@ -10,6 +10,7 @@ from console.services.agent_llm_config_service import agent_llm_config_service
 from console.services.auth.authentication import AgentRuntimeAuthentication
 from console.login.jwt_authentication import JSONWebTokenAuthentication
 from console.models.main import EnterpriseUserPerm
+from console.repositories.enterprise_repo import enterprise_user_perm_repo
 from console.utils import jwt_issuer
 from www.models.main import TenantEnterprise, Users
 from www.utils.return_message import general_message
@@ -127,6 +128,49 @@ class AgentMCPDelegatedCredentialsView(APIView):
             "cookie": "{}={}".format(jwt_issuer.JWT_AUTH_COOKIE, token),
             "user_id": str(delegated_user.user_id),
             "enterprise_id": enterprise_id,
+            "expires_in": FEISHU_MCP_CREDENTIAL_TTL_SECONDS,
+        }
+        return Response(general_message(200, "success", "获取成功", bean=data), status=200)
+
+
+class AgentMCPUserDelegatedCredentialsView(APIView):
+    """Issue a short-lived user-scoped JWT carrying the user's real Rainbond RBAC permissions."""
+
+    authentication_classes = (JSONWebTokenAuthentication, )
+    permission_classes = (IsAuthenticated, )
+
+    def post(self, request: Request, *args: Any, **kwargs: Any) -> Response:
+        denied = _require_agent_service_token(request)
+        if denied:
+            return denied
+        if not isinstance(request.data, dict):
+            return Response(general_message(400, "invalid_request", "enterprise_id 和 user_id 必填"), status=400)
+        raw_enterprise_id = request.data.get("enterprise_id")
+        enterprise_id = raw_enterprise_id.strip() if isinstance(raw_enterprise_id, str) else ""
+        user_id = _positive_int(request.data.get("user_id"))
+        if not enterprise_id or user_id <= 0:
+            return Response(general_message(400, "invalid_request", "enterprise_id 和 user_id 必填"), status=400)
+
+        caller_enterprise_id = str(_decode_agent_service_token(request).get("enterprise_id") or "")
+        if caller_enterprise_id != enterprise_id:
+            return Response(general_message(403, "forbidden", "企业范围不匹配"), status=403)
+        if not TenantEnterprise.objects.filter(enterprise_id=enterprise_id).exists():
+            return Response(general_message(403, "forbidden", "企业不存在"), status=403)
+
+        delegated_user = Users.objects.filter(user_id=user_id, enterprise_id=enterprise_id, is_active=True).first()
+        if not delegated_user:
+            return Response(general_message(404, "user_not_found", "用户不存在或未激活"), status=404)
+
+        is_enterprise_admin = bool(
+            enterprise_user_perm_repo.is_admin(enterprise_id, delegated_user.user_id)  # type: ignore[arg-type]
+        )
+        token = jwt_issuer.issue_short_lived_jwt(delegated_user, lifetime_seconds=FEISHU_MCP_CREDENTIAL_TTL_SECONDS)
+        data = {
+            "authorization": "{} {}".format(jwt_issuer.JWT_AUTH_HEADER_PREFIX, token),
+            "cookie": "{}={}".format(jwt_issuer.JWT_AUTH_COOKIE, token),
+            "user_id": str(delegated_user.user_id),
+            "enterprise_id": enterprise_id,
+            "is_enterprise_admin": is_enterprise_admin,
             "expires_in": FEISHU_MCP_CREDENTIAL_TTL_SECONDS,
         }
         return Response(general_message(200, "success", "获取成功", bean=data), status=200)

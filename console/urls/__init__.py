@@ -57,6 +57,7 @@ from console.views.agent_llm_config import (
     AgentMCPGroupDelegatedCredentialsView,
     AgentMCPRuntimeCredentialsView,
     AgentMCPServiceCredentialsView,
+    AgentMCPUserDelegatedCredentialsView,
 )
 from console.views.agent_feishu_identity import AgentFeishuEligibleUsersView
 from console.views.rainskills_access import RainSkillsAccessView
@@ -734,6 +735,7 @@ urlpatterns = [
     re_path(r'^internal/agent-mcp-credentials/runtime$', AgentMCPRuntimeCredentialsView.as_view()),
     re_path(r'^internal/agent-mcp-credentials/service$', AgentMCPServiceCredentialsView.as_view()),
     re_path(r'^internal/agent-mcp-credentials/delegated$', AgentMCPDelegatedCredentialsView.as_view()),
+    re_path(r'^internal/agent-mcp-credentials/user-delegated$', AgentMCPUserDelegatedCredentialsView.as_view()),
     re_path(r'^internal/agent-mcp-credentials/group-delegated$', AgentMCPGroupDelegatedCredentialsView.as_view()),
     re_path(r'^internal/agent-feishu/identity$', AgentFeishuRuntimeIdentityView.as_view()),
     re_path(r'^internal/agent-rainskills-audit/events$', InternalRainSkillsAuditEventsView.as_view()),
