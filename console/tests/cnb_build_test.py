@@ -396,13 +396,13 @@ class BuildSummaryTestCase(TestCase):
         php_summary = summarize_build_env("PHP", "cnb", {
             "BP_PHP_VERSION": "8.4",
             "BUILD_RUNTIMES_SERVER": "nginx",
-            "BUILD_COMPOSER_VERSION": "2.7.9",
+            "BUILD_COMPOSER_VERSION": "2.11.0",
             "BP_COMPOSER_INSTALL_OPTIONS": "--no-dev",
             "BP_PHP_WEB_DIR": "public",
         })
         php_annotations = php_summary["yaml_observable"]["annotations"]
         self.assertEqual(php_annotations["cnb-bp-php-version"], "8.4")
-        self.assertEqual(php_annotations["cnb-bp-composer-version"], "2.7.9")
+        self.assertEqual(php_annotations["cnb-bp-composer-version"], "2.11.0")
         self.assertEqual(php_annotations["cnb-bp-composer-install-options"], "--no-dev")
         self.assertEqual(php_annotations["cnb-bp-php-web-dir"], "public")
 
@@ -677,7 +677,8 @@ class PHPCNBContractNormalizeTestCase(TestCase):
         normalized = normalize_php_cnb_env_dict_for_response(
             {
                 "BUILD_RUNTIMES": "8.4",
-                "BUILD_COMPOSER_VERSION": "2.7.9",
+                "BP_COMPOSER_VERSION": "2.11.0",
+                "BUILD_COMPOSER_VERSION": "2.11.1",
                 "BUILD_COMPOSER_INSTALL_OPTIONS": "--no-dev",
                 "BUILD_PHP_WEB_DIR": "public",
                 "BUILD_RUNTIMES_SERVER": "httpd",
@@ -690,10 +691,11 @@ class PHPCNBContractNormalizeTestCase(TestCase):
         )
 
         self.assertEqual(normalized["BP_PHP_VERSION"], "8.4")
+        self.assertEqual(normalized["BP_COMPOSER_VERSION"], "2.11.0")
+        self.assertEqual(normalized["BUILD_COMPOSER_VERSION"], "2.11.1")
         self.assertEqual(normalized["BP_COMPOSER_INSTALL_OPTIONS"], "--no-dev")
         self.assertEqual(normalized["BP_PHP_WEB_DIR"], "public")
         self.assertEqual(normalized["BUILD_RUNTIMES_SERVER"], "nginx")
-        self.assertNotIn("BUILD_COMPOSER_VERSION", normalized)
         self.assertNotIn("BUILD_COMPOSER_INSTALL_OPTIONS", normalized)
         self.assertNotIn("BUILD_PHP_WEB_DIR", normalized)
         self.assertNotIn("BUILD_COMPOSER_INSTALL_GLOBAL", normalized)
@@ -717,16 +719,42 @@ class PHPCNBContractNormalizeTestCase(TestCase):
         self.assertEqual(normalized["BP_COMPOSER_INSTALL_OPTIONS"], "--no-dev --optimize-autoloader")
         self.assertEqual(normalized["BP_PHP_WEB_DIR"], "public")
         self.assertEqual(normalized["BUILD_RUNTIMES_SERVER"], "nginx")
-        self.assertEqual(normalized["BUILD_COMPOSER_VERSION"], "2.7.9")
+        self.assertNotIn("BUILD_COMPOSER_VERSION", normalized)
+        self.assertNotIn("BP_COMPOSER_VERSION", normalized)
         self.assertEqual(normalized["BUILD_PROCFILE"], "web: php -S 0.0.0.0:$PORT -t public")
         self.assertEqual(normalized["BUILD_NO_CACHE"], "true")
         self.assertNotIn("BUILD_RUNTIMES", normalized)
         self.assertNotIn("BUILD_PHP_WEB_DIR", normalized)
 
+    def test_save_preserves_explicit_php_composer_version(self):
+        normalized_bp = normalize_php_cnb_env_dict_for_save(
+            {
+                "BP_PHP_VERSION": "8.4",
+                "BP_COMPOSER_VERSION": "2.11.0",
+            },
+            "PHP",
+            "cnb",
+        )
+        self.assertEqual(normalized_bp["BP_COMPOSER_VERSION"], "2.11.0")
+        self.assertNotIn("BUILD_COMPOSER_VERSION", normalized_bp)
+
+        normalized_custom = normalize_php_cnb_env_dict_for_save(
+            {
+                "BP_PHP_VERSION": "8.4",
+                "BUILD_COMPOSER_VERSION": "2.11.1",
+            },
+            "PHP",
+            "cnb",
+        )
+        self.assertEqual(normalized_custom["BUILD_COMPOSER_VERSION"], "2.11.1")
+        self.assertNotIn("BP_COMPOSER_VERSION", normalized_custom)
+
     def test_save_strips_php_cnb_keys_for_slug(self):
         normalized = normalize_php_cnb_env_dict_for_save(
             {
                 "BP_PHP_VERSION": "8.4",
+                "BP_COMPOSER_VERSION": "2.11.0",
+                "BUILD_COMPOSER_VERSION": "2.8.0",
                 "BP_COMPOSER_INSTALL_OPTIONS": "--no-dev",
                 "BP_PHP_WEB_DIR": "public",
                 "BUILD_RUNTIMES_SERVER": "nginx",
@@ -738,6 +766,8 @@ class PHPCNBContractNormalizeTestCase(TestCase):
         )
 
         self.assertNotIn("BP_PHP_VERSION", normalized)
+        self.assertNotIn("BP_COMPOSER_VERSION", normalized)
+        self.assertEqual(normalized["BUILD_COMPOSER_VERSION"], "2.8.0")
         self.assertNotIn("BP_COMPOSER_INSTALL_OPTIONS", normalized)
         self.assertNotIn("BP_PHP_WEB_DIR", normalized)
         self.assertEqual(normalized["BUILD_RUNTIMES_SERVER"], "nginx")

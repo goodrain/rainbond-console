@@ -133,6 +133,7 @@ PHP_CNB_LEGACY_TO_CURRENT_ALIASES = (
 
 PHP_CNB_CURRENT_KEYS = (
     "BP_PHP_VERSION",
+    "BP_COMPOSER_VERSION",
     "BP_COMPOSER_INSTALL_OPTIONS",
     "BP_PHP_WEB_DIR",
 )
@@ -158,6 +159,13 @@ PYTHON_CNB_INTERNAL_KEYS = (
 PYTHON_CNB_READONLY_KEYS = (
     "BUILD_PYTHON_PACKAGE_MANAGER",
     "start_command_source",
+)
+
+BUILD_ENV_RESPONSE_META_KEYS = (
+    "build_strategy",
+    "cnb_version_policy",
+    "cnb_runtime",
+    "cnb_warning",
 )
 
 
@@ -224,6 +232,8 @@ def has_cnb_build_params(build_env_dict, language):
 
 def sanitize_build_env_dict_for_language(build_env_dict, language):
     sanitized = dict(build_env_dict or {})
+    for key in BUILD_ENV_RESPONSE_META_KEYS:
+        sanitized.pop(key, None)
     if is_cnb_language(language):
         return sanitized
 
@@ -384,7 +394,6 @@ def normalize_php_cnb_env_dict_for_save(build_env_dict, language, build_strategy
         _drop_php_legacy_aliases(envs)
         _strip_php_cnb_hidden_keys(envs)
         envs["BUILD_RUNTIMES_SERVER"] = "nginx"
-        envs["BUILD_COMPOSER_VERSION"] = "2.7.9"
         _drop_legacy_cnb_type_markers(envs)
         return envs
 
@@ -1046,8 +1055,6 @@ def _drop_php_legacy_aliases(envs):
 
 
 def _strip_php_cnb_hidden_keys(envs):
-    envs.pop("BP_COMPOSER_VERSION", None)
-    envs.pop("BUILD_COMPOSER_VERSION", None)
     envs.pop("BUILD_COMPOSER_INSTALL_GLOBAL", None)
     envs.pop("BUILD_PHP_NGINX_ENABLE_HTTPS", None)
     envs.pop("BUILD_PHP_ENABLE_HTTPS_REDIRECT", None)

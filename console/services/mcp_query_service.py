@@ -65,6 +65,7 @@ from console.services.share_services import share_service
 from console.services.source_component_service import source_component_service
 from console.services.team_services import team_services
 from console.services.upgrade_services import upgrade_service
+from console.utils.cnb_build import BUILD_ENV_RESPONSE_META_KEYS
 from console.utils.source_build_state import (
     build_compile_env_payload,
     is_java_maven_language,
@@ -2012,6 +2013,9 @@ class MCPQueryService(object):
             build_env_dict = arguments.get("build_env_dict") or {}
             if not isinstance(build_env_dict, dict):
                 raise ServiceHandleException(msg="invalid build_env_dict", msg_show="参数build_env_dict无效", status_code=400)
+            build_env_dict = dict(build_env_dict)
+            for meta_key in BUILD_ENV_RESPONSE_META_KEYS:
+                build_env_dict.pop(meta_key, None)
             build_envs = env_var_service.get_service_build_envs(service)
             for build_env in build_envs:
                 build_env.delete()
