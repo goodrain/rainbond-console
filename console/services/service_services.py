@@ -84,12 +84,15 @@ class BaseService(object):
 
     def reconcile_cnb_build_envs(self, tenant: Tenants, service: TenantServiceInfo, envs: Optional[dict],
                                  summary: Optional[dict] = None, current_envs: Optional[dict] = None,
-                                 validate: bool = True, persist: bool = False, language: Optional[str] = None) -> dict:
+                                 validate: bool = True, persist: bool = False, language: Optional[str] = None,
+                                 prefer_allowed_default: bool = False) -> dict:
         language = language or service.language
         if summary is None:
             summary = self._get_cnb_version_policy(tenant, service, language=language)
         try:
-            result = reconcile_cnb_runtime_envs(language, envs, summary, current_envs=current_envs, validate=validate)
+            result = reconcile_cnb_runtime_envs(
+                language, envs, summary, current_envs=current_envs, validate=validate,
+                prefer_allowed_default=prefer_allowed_default)
         except ValueError as err:
             raise ServiceHandleException(status_code=409, msg="cnb runtime configuration changed", msg_show=str(err))
         if persist:

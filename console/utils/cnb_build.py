@@ -663,7 +663,55 @@ CNB_RUNTIME_ENV_KEYS = {
 }
 
 
-def reconcile_cnb_runtime_envs(language, envs, summary, current_envs=None, validate=True):
+def select_allowed_cnb_default_version(language, summary, requested="", source="default"):
+    """Select an allowed+available CNB default version for automatic (source=='default') initialization.
+
+    Priority:
+      1. Administrator's first_choice=True version if allowed and available.
+      2. Builder's declared default (requested) if allowed and available.
+      3. Highest allowed and available version (ascending sort -> last element).
+
+    Within each step, visible (show=True) versions are preferred over hidden ones
+    so the initialized choice appears in the Build Source UI selector.
+    Returns "" when source != "default", runtime is not verified, target arch is
+    unsupported, or zero versions are allowed and available.
+    """
+    if source != "default":
+        return ""
+    definition = get_cnb_policy_definition(language)
+    if not definition:
+        return ""
+    if normalize_language(effective_language(language)) == "static" and "nodejs" not in normalize_language(language):
+        return ""
+    runtime = (summary or {}).get(definition["policy_key"], {}).get(definition["runtime_key"], {})
+    if runtime.get("runtime_state") != "verified":
+        return ""
+    target = runtime.get("target_architecture")
+    if target and "supported_architectures" in runtime and target not in runtime["supported_architectures"]:
+        return ""
+    allowed = list(runtime.get("allowed_versions") or [])
+    available = list(runtime.get("available_versions", runtime.get("visible_versions", [])) or [])
+    visible = list(runtime.get("visible_versions") or [])
+    eligible = [version for version in allowed if version in available]
+    if not eligible:
+        return ""
+    visible_eligible = [version for version in eligible if version in visible]
+    admin_default = runtime.get("default_version", "")
+    normalized_requested = _normalize_cnb_policy_version(definition, requested)
+
+    def _pick(pool):
+        if not pool:
+            return ""
+        if admin_default and admin_default in pool:
+            return admin_default
+        if normalized_requested and normalized_requested in pool:
+            return normalized_requested
+        return pool[-1]
+
+    return _pick(visible_eligible) or _pick(eligible)
+
+
+def reconcile_cnb_runtime_envs(language, envs, summary, current_envs=None, validate=True, prefer_allowed_default=False):
     """Validate saved versions against the API's prepared environment inventory."""
     result = dict(envs or {})
     definition = get_cnb_policy_definition(language)
@@ -695,6 +743,16 @@ def reconcile_cnb_runtime_envs(language, envs, summary, current_envs=None, valid
         source = "default"
     if not requested:
         source = "default"
+    if prefer_allowed_default and source == "default":
+        candidate = select_allowed_cnb_default_version(language, summary, requested=requested, source=source)
+        if candidate:
+            for key in keys:
+                if key == keys[0] or key in result:
+                    result[key] = candidate
+            result["CNB_RUNTIME_VERSION_SOURCE"] = "default"
+            if definition["policy_key"] == "nodejs":
+                result["BUILD_NODE_VERSION_SOURCE"] = "default"
+            return result
     allowed = runtime.get("allowed_versions", [])
     available = runtime.get("available_versions", runtime.get("visible_versions", []))
     normalized = _normalize_cnb_policy_version(definition, requested)
