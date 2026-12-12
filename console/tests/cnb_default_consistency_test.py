@@ -1,7 +1,8 @@
 from unittest import TestCase
 
 from console.utils.cnb_build import (build_cnb_version_policy, policy_summary_to_snapshot,
-                                     reconcile_cnb_runtime_envs, extract_cnb_envs_from_runtime_info,
+                                     reconcile_cnb_runtime_envs, select_allowed_cnb_default_version,
+                                     extract_cnb_envs_from_runtime_info,
                                      sanitize_build_env_dict_for_language, normalize_source_build_config)
 
 
@@ -137,3 +138,121 @@ class CNBDefaultConsistencyTests(TestCase):
         self.assertEqual(envs["CNB_RUNTIME_VERSION_SOURCE"], "default")
         self.assertEqual(envs["BUILD_NODE_VERSION_SOURCE"], "default")
         self.assertEqual(reconcile_cnb_runtime_envs("Ruby", {"CUSTOM": "value"}, {}), {"CUSTOM": "value"})
+
+    def test_select_allowed_default_when_builder_default_disabled(self):
+        rows = [
+            {"version": "20.20.1", "build_strategy": "cnb", "show": True, "is_allowed": True,
+             "first_choice": False, "is_available": True, "supported_architectures": ["amd64"],
+             "cnb_runtime": {"state": "verified", "identity": "a" * 64}},
+            {"version": "20.20.2", "build_strategy": "cnb", "show": True, "is_allowed": True,
+             "first_choice": False, "is_available": True, "supported_architectures": ["amd64"],
+             "cnb_runtime": {"state": "verified", "identity": "a" * 64}},
+            {"version": "24.23.0", "build_strategy": "cnb", "show": False, "is_allowed": False,
+             "first_choice": False, "is_available": True, "supported_architectures": ["amd64"],
+             "cnb_runtime": {"state": "verified", "identity": "a" * 64}},
+        ]
+        summary = build_cnb_version_policy("Node.js", rows, [], target_architecture="amd64")
+        detected = {
+            "CNB_NODE_VERSION": "24.23.0",
+            "BUILD_RUNTIMES": "24.23.0",
+            "CNB_RUNTIME_VERSION_SOURCE": "default",
+            "BUILD_NODE_VERSION_SOURCE": "default",
+        }
+        initialized = reconcile_cnb_runtime_envs(
+            "Node.js", detected, summary, validate=False, prefer_allowed_default=True)
+        self.assertEqual(initialized["CNB_NODE_VERSION"], "20.20.2")
+        self.assertEqual(initialized["BUILD_RUNTIMES"], "20.20.2")
+        self.assertEqual(initialized["CNB_RUNTIME_VERSION_SOURCE"], "default")
+        # Build-time validation accepts the initialized allowed default without 409.
+        validated = reconcile_cnb_runtime_envs("Node.js", initialized, summary, validate=True)
+        self.assertEqual(validated["CNB_NODE_VERSION"], "20.20.2")
+
+    def test_select_allowed_default_priority_order(self):
+        def make_summary(rows, arch="amd64"):
+            full_rows = [{
+                "build_strategy": "cnb",
+                "is_available": True,
+                "supported_architectures": ["amd64", "arm64"],
+                "cnb_runtime": {"state": "verified", "identity": "a" * 64},
+                **row,
+            } for row in rows]
+            return build_cnb_version_policy("Node.js", full_rows, [], target_architecture=arch)
+
+        # 1. Admin first_choice allowed+available wins over Builder default and higher versions.
+        summary = make_summary([
+            {"version": "20.20.1", "show": True, "is_allowed": True, "first_choice": True},
+            {"version": "20.20.2", "show": True, "is_allowed": True, "first_choice": False},
+            {"version": "24.23.0", "show": True, "is_allowed": True, "first_choice": False},
+        ])
+        self.assertEqual(
+            select_allowed_cnb_default_version("Node.js", summary, requested="24.23.0", source="default"),
+            "20.20.1")
+
+        # 2. Builder declared default wins when no first_choice and it is allowed+available.
+        summary = make_summary([
+            {"version": "20.20.2", "show": True, "is_allowed": True, "first_choice": False},
+            {"version": "24.23.0", "show": True, "is_allowed": True, "first_choice": False},
+            {"version": "26.0.0", "show": True, "is_allowed": True, "first_choice": False},
+        ])
+        self.assertEqual(
+            select_allowed_cnb_default_version("Node.js", summary, requested="24.23.0", source="default"),
+            "24.23.0")
+
+        # 3. Disallowed first_choice falls back to highest allowed+available visible version.
+        summary = make_summary([
+            {"version": "20.20.1", "show": True, "is_allowed": True, "first_choice": False},
+            {"version": "20.20.2", "show": True, "is_allowed": True, "first_choice": False},
+            {"version": "24.23.0", "show": False, "is_allowed": False, "first_choice": True},
+        ])
+        self.assertEqual(
+            select_allowed_cnb_default_version("Node.js", summary, requested="24.23.0", source="default"),
+            "20.20.2")
+
+        # 4. Target architecture filtering only considers versions available on the target arch.
+        summary = make_summary([
+            {"version": "20.20.2", "show": True, "is_allowed": True, "first_choice": False,
+             "supported_architectures": ["amd64", "arm64"]},
+            {"version": "24.23.0", "show": True, "is_allowed": True, "first_choice": True,
+             "supported_architectures": ["amd64"]},
+        ], arch="arm64")
+        self.assertEqual(
+            select_allowed_cnb_default_version("Node.js", summary, requested="24.23.0", source="default"),
+            "20.20.2")
+
+        # 5. Hidden allowed version is used only when no visible allowed version exists.
+        summary = make_summary([
+            {"version": "20.20.1", "show": False, "is_allowed": True, "first_choice": False},
+            {"version": "20.20.2", "show": False, "is_allowed": True, "first_choice": False},
+            {"version": "24.23.0", "show": False, "is_allowed": False, "first_choice": False},
+        ])
+        self.assertEqual(
+            select_allowed_cnb_default_version("Node.js", summary, requested="24.23.0", source="default"),
+            "20.20.2")
+
+    def test_prefer_allowed_default_preserves_explicit_constraints_and_zero_allowed_policy(self):
+        rows = [
+            {"version": "20.20.2", "build_strategy": "cnb", "show": True, "is_allowed": True,
+             "first_choice": False, "is_available": True, "supported_architectures": ["amd64"],
+             "cnb_runtime": {"state": "verified", "identity": "a" * 64}},
+            {"version": "24.23.0", "build_strategy": "cnb", "show": False, "is_allowed": False,
+             "first_choice": False, "is_available": True, "supported_architectures": ["amd64"],
+             "cnb_runtime": {"state": "verified", "identity": "a" * 64}},
+        ]
+        summary = build_cnb_version_policy("Node.js", rows, [], target_architecture="amd64")
+        for explicit_source in ("engines.node", "project", "user"):
+            with self.subTest(source=explicit_source):
+                envs = {"CNB_NODE_VERSION": "24.23.0", "CNB_RUNTIME_VERSION_SOURCE": explicit_source}
+                result = reconcile_cnb_runtime_envs(
+                    "Node.js", envs, summary, validate=False, prefer_allowed_default=True)
+                self.assertEqual(result["CNB_NODE_VERSION"], "24.23.0")
+                with self.assertRaisesRegex(ValueError, "已被管理员禁止"):
+                    reconcile_cnb_runtime_envs("Node.js", result, summary, validate=True)
+
+        zero_allowed_rows = [dict(row, is_allowed=False) for row in rows]
+        zero_summary = build_cnb_version_policy("Node.js", zero_allowed_rows, [], target_architecture="amd64")
+        default_envs = {"CNB_NODE_VERSION": "24.23.0", "CNB_RUNTIME_VERSION_SOURCE": "default"}
+        unchanged = reconcile_cnb_runtime_envs(
+            "Node.js", default_envs, zero_summary, validate=False, prefer_allowed_default=True)
+        self.assertEqual(unchanged["CNB_NODE_VERSION"], "24.23.0")
+        with self.assertRaisesRegex(ValueError, "已被管理员禁止"):
+            reconcile_cnb_runtime_envs("Node.js", unchanged, zero_summary, validate=True)

@@ -159,3 +159,116 @@ class CNBDefaultEntrypointTests(TestCase):
                 "CNB_NODE_VERSION": "24.13.0", "CNB_RUNTIME_VERSION_SOURCE": "default"}}))
         self.assertEqual(error.exception.status_code, 503)
         self.assertTrue(all(not item.delete.called for item in records))
+
+    def test_code_check_reconcile_and_sync_replace_disabled_builder_default_with_allowed_version(self):
+        import sys
+        from types import ModuleType
+
+        rows = [
+            {"version": "20.20.1", "build_strategy": "cnb", "show": True, "is_allowed": True,
+             "is_available": True, "first_choice": False, "supported_architectures": ["amd64"],
+             "cnb_runtime": {"state": "verified", "identity": "a" * 64}},
+            {"version": "20.20.2", "build_strategy": "cnb", "show": True, "is_allowed": True,
+             "is_available": True, "first_choice": False, "supported_architectures": ["amd64"],
+             "cnb_runtime": {"state": "verified", "identity": "a" * 64}},
+            {"version": "24.23.0", "build_strategy": "cnb", "show": False, "is_allowed": False,
+             "is_available": True, "first_choice": False, "supported_architectures": ["amd64"],
+             "cnb_runtime": {"state": "verified", "identity": "a" * 64}},
+        ]
+
+        def disabled_default_policy(tenant, service, language=None):
+            return cnb_build.build_cnb_version_policy(language or service.language, rows, [], "amd64")
+
+        self.base._get_cnb_version_policy = disabled_default_policy
+        service_services_mod = ModuleType("console.services.service_services")
+        service_services_mod.base_service = self.base
+
+        stale_build_runtimes = SimpleNamespace(attr_name="BUILD_RUNTIMES", attr_value="24.23.0", delete=mock.Mock())
+        env_service = mock.Mock()
+        env_service.get_service_build_envs.return_value = [stale_build_runtimes]
+
+        scope = {
+            "cnb_build_utils": cnb_build,
+            "extract_cnb_envs_from_runtime_info": cnb_build.extract_cnb_envs_from_runtime_info,
+            "supports_cnb_build_strategy": cnb_build.supports_cnb_build_strategy,
+            "CNB_BUILD_ENV_NAMES": cnb_build.CNB_BUILD_ENV_NAMES,
+            "PYTHON_SYNCED_ENV_NAMES": (),
+            "env_var_service": env_service,
+            "Optional": __import__("typing").Optional,
+            "Any": __import__("typing").Any,
+            "Tenants": object,
+            "TenantServiceInfo": object,
+        }
+        check_cls = production_methods(
+            "services/app_check_service.py",
+            "AppCheckService",
+            ["reconcile_service_check_runtime", "cleanup_cnb_build_envs", "sync_cnb_build_envs"],
+            scope,
+        )
+        checker = check_cls()
+
+        with mock.patch.dict(sys.modules, {"console.services.service_services": service_services_mod}):
+            # 1. Check overlay updates both runtime_info and BUILD_RUNTIMES in place.
+            check_data = {
+                "service_info": [{
+                    "language": "Node.js",
+                    "runtime_info": {
+                        "language": "Node.js",
+                        "language_version": "24.23.0",
+                        "version_source": "default",
+                    },
+                    "envs": [
+                        {"name": "BUILD_RUNTIMES", "value": "24.23.0"},
+                        {"name": "BUILD_NODE_VERSION_SOURCE", "value": "default"},
+                    ],
+                }]
+            }
+            checker.reconcile_service_check_runtime(self.tenant, self.service, check_data)
+            info = check_data["service_info"][0]
+            self.assertEqual(info["runtime_info"]["language_version"], "20.20.2")
+            self.assertEqual(info["envs"][0]["value"], "20.20.2")
+
+            # 2. Direct sync_cnb_build_envs (without prior overlay) also replaces stale BUILD_RUNTIMES
+            #    and produces a buildable configuration.
+            raw_info = {
+                "language": "Node.js",
+                "runtime_info": {
+                    "language": "Node.js",
+                    "language_version": "24.23.0",
+                    "version_source": "default",
+                },
+                "envs": [{"name": "BUILD_RUNTIMES", "value": "24.23.0"}],
+            }
+            checker.sync_cnb_build_envs(self.tenant, self.service, raw_info)
+            self.assertEqual(raw_info["runtime_info"]["language_version"], "20.20.2")
+            self.assertEqual(raw_info["envs"][0]["value"], "20.20.2")
+            stale_build_runtimes.delete.assert_called_once_with()
+            written = {call.args[4]: call.args[5] for call in env_service.add_service_build_env_var.call_args_list}
+            self.assertEqual(written["CNB_NODE_VERSION"], "20.20.2")
+            self.assertEqual(written["BUILD_RUNTIMES"], "20.20.2")
+            self.assertEqual(written["CNB_RUNTIME_VERSION_SOURCE"], "default")
+
+            # 3. Clicking Build (validate=True) succeeds instead of failing with HTTP 409.
+            built_envs = self.base.reconcile_cnb_build_envs(self.tenant, self.service, written, persist=True)
+            self.assertEqual(built_envs["CNB_NODE_VERSION"], "20.20.2")
+
+            # 4. Explicit project constraint (engines.node) is never overridden and still fails with 409 on Build.
+            env_service.add_service_build_env_var.reset_mock()
+            env_service.get_service_build_envs.return_value = []
+            explicit_info = {
+                "language": "Node.js",
+                "runtime_info": {
+                    "language": "Node.js",
+                    "language_version": "24.23.0",
+                    "version_source": "engines.node",
+                },
+                "envs": [{"name": "BUILD_RUNTIMES", "value": "24.23.0"}],
+            }
+            checker.reconcile_service_check_runtime(self.tenant, self.service, {"service_info": [explicit_info]})
+            checker.sync_cnb_build_envs(self.tenant, self.service, explicit_info)
+            self.assertEqual(explicit_info["runtime_info"]["language_version"], "24.23.0")
+            explicit_written = {call.args[4]: call.args[5] for call in env_service.add_service_build_env_var.call_args_list}
+            self.assertEqual(explicit_written["CNB_NODE_VERSION"], "24.23.0")
+            with self.assertRaises(ConfigurationError) as error:
+                self.base.reconcile_cnb_build_envs(self.tenant, self.service, explicit_written, persist=True)
+            self.assertEqual(error.exception.status_code, 409)

@@ -344,7 +344,11 @@ class AppCheckService(object):
                 continue
             summary = base_service._get_cnb_version_policy(tenant, service, language=language)
             envs = cnb_build_utils.reconcile_cnb_runtime_envs(
-                language, extract_cnb_envs_from_runtime_info(runtime), summary, validate=False)
+                language,
+                extract_cnb_envs_from_runtime_info(runtime),
+                summary,
+                validate=False,
+                prefer_allowed_default=True)
             version = envs.get(cnb_build_utils.CNB_RUNTIME_ENV_KEYS[definition["policy_key"]][0])
             if version:
                 runtime["language_version"] = version
@@ -830,12 +834,17 @@ class AppCheckService(object):
                 service_attr_list.append(config_bean)
 
     def cleanup_cnb_build_envs(self, tenant: Tenants, service: TenantServiceInfo,
-                               remove_build_type: bool = False) -> None:
+                               remove_build_type: bool = False,
+                               extra_env_names: Optional[Any] = None) -> None:
         env_names = list(CNB_BUILD_ENV_NAMES)
         if (service.language or "").strip().lower() == "python":
             env_names.extend(PYTHON_SYNCED_ENV_NAMES)
         if remove_build_type:
             env_names.append("BUILD_TYPE")
+        if extra_env_names:
+            for name in extra_env_names:
+                if name and name not in env_names:
+                    env_names.append(name)
 
         build_envs = env_var_service.get_service_build_envs(service) or []
         for build_env in build_envs:
@@ -859,13 +868,28 @@ class AppCheckService(object):
         cnb_envs = extract_cnb_envs_from_runtime_info(runtime_info)
         from console.services.service_services import base_service
         cnb_envs = base_service.reconcile_cnb_build_envs(
-            tenant, service, cnb_envs, validate=False, language=language)
-        if runtime_info.get("version_source") == "default":
-            definition = cnb_build_utils.get_cnb_policy_definition(language)
-            if definition:
-                runtime_info["language_version"] = cnb_envs.get(
-                    cnb_build_utils.CNB_RUNTIME_ENV_KEYS[definition["policy_key"]][0], runtime_info.get("language_version", ""))
-        self.cleanup_cnb_build_envs(tenant, service, remove_build_type=False)
+            tenant, service, cnb_envs, validate=False, language=language, prefer_allowed_default=True)
+        definition = cnb_build_utils.get_cnb_policy_definition(language)
+        runtime_keys = cnb_build_utils.CNB_RUNTIME_ENV_KEYS[definition["policy_key"]] if definition else ()
+        resolved_version = cnb_envs.get(runtime_keys[0], "") if runtime_keys else ""
+        is_default_source = (
+            runtime_info.get("version_source") == "default"
+            or cnb_envs.get("CNB_RUNTIME_VERSION_SOURCE") == "default"
+        )
+        if is_default_source and resolved_version:
+            runtime_info["language_version"] = resolved_version
+            for env in service_info.get("envs") or []:
+                if isinstance(env, dict) and env.get("name") in runtime_keys:
+                    env["value"] = resolved_version
+        extra_cleanup_names: list = []
+        if is_default_source and resolved_version and runtime_keys:
+            existing_build_envs = env_var_service.get_service_build_envs(service) or []
+            for build_env in existing_build_envs:
+                if build_env.attr_name in runtime_keys:
+                    extra_cleanup_names.append(build_env.attr_name)
+                    cnb_envs[build_env.attr_name] = resolved_version
+        self.cleanup_cnb_build_envs(
+            tenant, service, remove_build_type=False, extra_env_names=extra_cleanup_names)
         for name, value in cnb_envs.items():
             if value:
                 env_var_service.add_service_build_env_var(
