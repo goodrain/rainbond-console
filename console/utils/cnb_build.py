@@ -160,6 +160,13 @@ PYTHON_CNB_READONLY_KEYS = (
     "start_command_source",
 )
 
+BUILD_ENV_RESPONSE_META_KEYS = (
+    "build_strategy",
+    "cnb_version_policy",
+    "cnb_runtime",
+    "cnb_warning",
+)
+
 
 def normalize_language(language):
     return (language or "").replace(".", "").strip().lower()
@@ -224,6 +231,8 @@ def has_cnb_build_params(build_env_dict, language):
 
 def sanitize_build_env_dict_for_language(build_env_dict, language):
     sanitized = dict(build_env_dict or {})
+    for key in BUILD_ENV_RESPONSE_META_KEYS:
+        sanitized.pop(key, None)
     if is_cnb_language(language):
         return sanitized
 

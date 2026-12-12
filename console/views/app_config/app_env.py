@@ -535,6 +535,8 @@ class AppBuildEnvView(AppBaseView):
         if isinstance(build_env_dict, dict):
             build_env_dict.pop("build_strategy", None)
             build_env_dict.pop("cnb_version_policy", None)
+            build_env_dict.pop("cnb_runtime", None)
+            build_env_dict.pop("cnb_warning", None)
         build_env_dict = sanitize_build_env_dict_for_language(build_env_dict, self.service.language)
         build_envs = env_var_service.get_service_build_envs(self.service)
         current_build_env_dict = {}

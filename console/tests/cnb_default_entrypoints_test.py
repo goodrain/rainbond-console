@@ -272,3 +272,108 @@ class CNBDefaultEntrypointTests(TestCase):
             with self.assertRaises(ConfigurationError) as error:
                 self.base.reconcile_cnb_build_envs(self.tenant, self.service, explicit_written, persist=True)
             self.assertEqual(error.exception.status_code, 409)
+
+    def test_put_strips_cnb_runtime_and_warning_metadata_without_persisting(self):
+        # 1. CNB component save strips response-only metadata keys before writing build env vars.
+        view, env_service, _ = self.view()
+        self.repo.reset_mock()
+        result = view.put(SimpleNamespace(data={"build_env_dict": {
+            "CNB_NODE_VERSION": "24.13.0",
+            "CNB_RUNTIME_VERSION_SOURCE": "default",
+            "build_strategy": "cnb",
+            "cnb_version_policy": {"nodejs": {"node": {"visible_versions": ["24.13.0"]}}},
+            "cnb_runtime": {"state": "unavailable", "ready": False, "message": "build environment is preparing"},
+            "cnb_warning": "build environment is preparing",
+        }}))
+        self.assertEqual(result.data["code"], 200)
+        writes = {call.args[4]: call.args[5] for call in env_service.add_service_build_env_var.call_args_list}
+        self.assertEqual(writes, {
+            "CNB_NODE_VERSION": "24.13.0",
+            "CNB_RUNTIME_VERSION_SOURCE": "default",
+        })
+        for meta_key in ("build_strategy", "cnb_version_policy", "cnb_runtime", "cnb_warning"):
+            self.assertNotIn(meta_key, writes)
+        self.repo.update_or_create_env_var.assert_not_called()
+
+        # 2. Slug component save strips response-only metadata keys and never writes them as env vars.
+        self.service.language = "Java-maven"
+        self.service.build_strategy = "slug"
+        slug_records = [SimpleNamespace(attr_name="BUILD_NO_CACHE", attr_value="true", delete=mock.Mock())]
+        view, env_service, _ = self.view()
+        env_service.get_service_build_envs.side_effect = [slug_records, []]
+        result = view.put(SimpleNamespace(data={"build_env_dict": {
+            "BUILD_NO_CACHE": "true",
+            "cnb_runtime": {"state": "unavailable", "ready": False, "message": "build environment is preparing"},
+            "cnb_warning": "build environment is preparing",
+        }}))
+        self.assertEqual(result.data["code"], 200)
+        slug_writes = {call.args[4]: call.args[5] for call in env_service.add_service_build_env_var.call_args_list}
+        self.assertEqual(slug_writes, {"BUILD_NO_CACHE": "true"})
+
+        # 3. Payload containing only metadata keys does not trigger add_service_build_env_var.
+        view, env_service, _ = self.view()
+        env_service.get_service_build_envs.side_effect = [slug_records, []]
+        result = view.put(SimpleNamespace(data={"build_env_dict": {
+            "cnb_runtime": {"state": "unavailable", "ready": False, "message": "build environment is preparing"},
+            "cnb_warning": "build environment is preparing",
+        }}))
+        self.assertEqual(result.data["code"], 200)
+        env_service.add_service_build_env_var.assert_not_called()
+
+    def test_change_lang_and_package_tool_strips_cnb_runtime_and_warning_metadata(self):
+        env_var_repo = mock.Mock()
+        env_var_repo.get_build_envs.return_value = {}
+        service_repo = mock.Mock()
+        scope = {name: getattr(cnb_build, name) for name in dir(cnb_build) if not name.startswith("_")}
+        scope.update({
+            "Optional": __import__("typing").Optional,
+            "Tuple": __import__("typing").Tuple,
+            "Tenants": object,
+            "TenantServiceInfo": object,
+            "env_var_repo": env_var_repo,
+            "base_service": self.base,
+            "service_repo": service_repo,
+            "source_build_state_service": mock.Mock(),
+            "logger": mock.Mock(),
+        })
+        manager_cls = production_methods(
+            "services/app_actions/app_manage.py",
+            "AppManageService",
+            ["change_lang_and_package_tool"],
+            scope,
+        )
+        manager = manager_cls()
+        code, msg = manager.change_lang_and_package_tool(
+            self.tenant,
+            self.service,
+            "Node.js",
+            "pnpm",
+            "dist",
+            build_strategy="cnb",
+            build_env_dict={
+                "CNB_NODE_VERSION": "24.13.0",
+                "CNB_RUNTIME_VERSION_SOURCE": "default",
+                "build_strategy": "cnb",
+                "cnb_version_policy": {"nodejs": {}},
+                "cnb_runtime": {"state": "unavailable", "ready": False, "message": "build environment is preparing"},
+                "cnb_warning": "build environment is preparing",
+            },
+        )
+        self.assertEqual((code, msg), (200, "success"))
+        written_keys = {call.args[2] for call in env_var_repo.update_or_create_env_var.call_args_list}
+        self.assertIn("CNB_NODE_VERSION", written_keys)
+        for meta_key in ("build_strategy", "cnb_version_policy", "cnb_runtime", "cnb_warning"):
+            self.assertNotIn(meta_key, written_keys)
+
+    def test_sanitize_build_env_dict_strips_response_metadata_for_all_languages(self):
+        payload = {
+            "BUILD_NO_CACHE": "true",
+            "build_strategy": "cnb",
+            "cnb_version_policy": {"nodejs": {}},
+            "cnb_runtime": {"state": "unavailable", "ready": False, "message": "preparing"},
+            "cnb_warning": "preparing",
+        }
+        for language in ("Node.js", "static", "Python", "Java-maven", "Ruby"):
+            with self.subTest(language=language):
+                sanitized = cnb_build.sanitize_build_env_dict_for_language(payload, language)
+                self.assertEqual(sanitized, {"BUILD_NO_CACHE": "true"})
