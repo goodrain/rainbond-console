@@ -21,6 +21,8 @@ service_group_relation_repo = ServiceGroupRelationRepositry()
 class AppApiGatewayView(RegionTenantHeaderView):
     @never_cache
     def post(self, request: Request, *args: Any, **kwargs: Any) -> Response:
+        from console.views.tcp_traffic_policy import guard_tcp_policy_proxy
+        guard_tcp_policy_proxy(request)
         app_id = request.query_params.get('appID', "")
         service_alias = request.query_params.get('service_alias', "")
         port = request.query_params.get('port', "")

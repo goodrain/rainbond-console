@@ -29,6 +29,8 @@ class ProxySSEView(View):
 class ProxyPassView(JWTAuthApiView):
     @never_cache
     def post(self, request: Request, *args: Any, **kwargs: Any) -> Response:
+        from console.views.tcp_traffic_policy import guard_tcp_policy_proxy
+        guard_tcp_policy_proxy(request)
         path = request.get_full_path().replace("/console", "")
         app_id = request.GET.get("appID")
         region_name = request.GET.get("region_name")

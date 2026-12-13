@@ -41,6 +41,7 @@ from console.views.adaptor import (
     HelmRegionInstall,
 )
 from console.views.api_gateway import AppApiGatewayView, AppApiGatewayConvertView
+from console.views.tcp_traffic_policy import TCPTrafficPolicyView
 from console.views.agent_access import AgentAccessView
 from console.views.agent_kubernetes import (
     AgentKubernetesBootstrapView,
@@ -704,6 +705,8 @@ urlpatterns = [
     # 直接代理到 普罗米修斯
     re_path(r'^open/monitor/query$', MonitorQueryOverConsoleView.as_view()),
     re_path(r'^monitor/query$', MonitorQueryView.as_view()),
+    re_path(r'^(?:v2/proxy-pass/gateway|api-gateway/v1)/(?P<tenantName>[\w\-]+)/routes/tcp/'
+            r'(?P<name>[\w\-]+)/traffic-policy/?$', TCPTrafficPolicyView.as_view()),
     re_path(r'^api-gateway/v1/(?P<tenantName>[\w\-]+)/(.*?)', AppApiGatewayView.as_view()),
     re_path(r'^api-gateway/convert', AppApiGatewayConvertView.as_view()),
     re_path(r'^posthog/(?P<path>.*)$', PostHogProxyView.as_view()),
