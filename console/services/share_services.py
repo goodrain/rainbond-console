@@ -556,7 +556,7 @@ class ShareService(object):
     def _build_platform_plugin_config(share_version_info: dict) -> Optional[dict]:
         if not share_version_info.get("is_platform_plugin", False):
             return None
-        return {
+        config = {
             "is_platform_plugin": True,
             "plugin_id": share_version_info.get("plugin_id", ""),
             "plugin_name": share_version_info.get("plugin_name", ""),
@@ -569,6 +569,13 @@ class ShareService(object):
             "menu_title": share_version_info.get("menu_title", ""),
             "route_path": share_version_info.get("route_path", ""),
         }
+        if "cleanup_installation_protocol" in share_version_info:
+            protocol = share_version_info["cleanup_installation_protocol"]
+            base_ids = ("rainbond-enterprise-base", "rainbond-enterprise-base-AMD64", "rainbond-enterprise-base-ARM64")
+            if config["plugin_id"] not in base_ids or type(protocol) is not int or protocol != 1:
+                raise ValueError("unsupported cleanup installation protocol")
+            config.update(bundled_disk_cleanup=True, cleanup_installation_protocol=protocol)
+        return config
 
     def _build_publish_template_from_snapshot(self, snapshot_template: dict, app_model_id: str, app_model_name: str,
                                               version: str, governance_mode: str,
@@ -593,6 +600,10 @@ class ShareService(object):
         platform_plugin = self._build_platform_plugin_config(share_version_info)
         if platform_plugin:
             app_template["platform_plugin"] = platform_plugin
+            if platform_plugin.get("cleanup_installation_protocol") == 1:
+                annotations = dict(app_template.get("annotations") or {})
+                annotations["rainbond.io/cleanup-installation-protocol"] = "1"
+                app_template["annotations"] = annotations
         else:
             app_template.pop("platform_plugin", None)
         return app_template
