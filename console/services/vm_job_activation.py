@@ -22,21 +22,24 @@ def vm_plugin_installed():
     close_old_connections()
     try:
         client = RegionInvokeApi()
+        uncertain = False
         for region in RegionConfig.objects.filter(status='1'):
             try:
                 response, body = client.list_plugins(region.enterprise_id, region.region_name, False,
                                                      connect_timeout=2, timeout=3, retries=0)
             except Exception:
+                uncertain = True
                 logger.warning('vm_job_plugin_registry_unavailable')
                 continue
             plugins = body.get('list') if isinstance(body, dict) else None
             if not isinstance(response, dict) or response.get('status') != 200 or not isinstance(plugins, list):
+                uncertain = True
                 continue
             for plugin in plugins:
                 if (isinstance(plugin, dict) and str(plugin.get('name', '')).lower() in VM_PLUGIN_NAMES
                         and str(plugin.get('enable_status', 'true')).strip().lower() != 'false'):
                     return True
-        return False
+        return None if uncertain else False
     finally:
         connections.close_all()
 
@@ -57,7 +60,6 @@ class VMJobActivation:
             try:
                 threading.Thread(target=self.refresh, name='platform-plugin-registry', daemon=True).start()
             except RuntimeError:
-                self.enabled = False
                 self.next_check = time.monotonic() + self.interval
                 self.checking = False
                 logger.warning('vm_job_plugin_registry_unavailable')
@@ -65,9 +67,14 @@ class VMJobActivation:
 
     def refresh(self):
         try:
-            self.enabled = self.check() is True
+            result = self.check()
+            if result is True:
+                self.enabled = True
+            elif result is False:
+                self.enabled = False
+            else:
+                logger.warning('vm_job_plugin_registry_unavailable')
         except Exception:
-            self.enabled = False
             logger.warning('vm_job_plugin_registry_unavailable')
         finally:
             self.next_check = time.monotonic() + self.interval

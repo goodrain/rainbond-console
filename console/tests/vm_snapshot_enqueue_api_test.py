@@ -193,7 +193,7 @@ class SnapshotEnqueueAPITests(TestCase):
     def test_retry_route_requires_write_permission_and_only_reopens_original_durable_job(self):
         self.transport()
         self.assertEqual(self.call().status_code, 202)
-        self.server.reject_prepare = True
+        self.server.conflict_prepare = True
         VMJobRunner(journal=VMRestoreJournal(), snapshot_client=self.client, owner='worker-local', clock=lambda: 100).process(
             self.ctx, 'job-a')
         operation = self.journal.read_operation(self.ctx, 'job-a')

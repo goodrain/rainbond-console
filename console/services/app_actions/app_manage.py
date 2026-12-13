@@ -41,6 +41,7 @@ from console.repositories.group import (
     tenant_service_group_repo,
     group_repo,
 )
+from console.repositories.k8s_attribute import k8s_attribute_repo
 from console.repositories.label_repo import service_label_repo
 from console.repositories.market_app_repo import rainbond_app_repo
 from console.repositories.oauth_repo import oauth_repo, oauth_user_repo
@@ -147,20 +148,29 @@ class AppManageBase(object):
             return default
         body = getattr(err, "body", None)
         if isinstance(body, dict):
+            msg_show = body.get("msg_show")
+            if msg_show:
+                return str(msg_show)
             msg = body.get("msg")
             if msg:
                 return build_region_error_msg_show(msg)
             nested = body.get("body")
-            if isinstance(nested, dict) and nested.get("msg"):
-                return build_region_error_msg_show(nested.get("msg"))
+            if isinstance(nested, dict):
+                if nested.get("msg_show"):
+                    return str(nested.get("msg_show"))
+                if nested.get("msg"):
+                    return build_region_error_msg_show(nested.get("msg"))
             raw = body.get("raw")
             if raw:
                 return str(raw)
         message = getattr(err, "message", None)
         if isinstance(message, dict):
-            msg = message.get("body", {}).get("msg") if isinstance(message.get("body"), dict) else None
-            if msg:
-                return build_region_error_msg_show(msg)
+            nested_body = message.get("body")
+            if isinstance(nested_body, dict):
+                if nested_body.get("msg_show"):
+                    return str(nested_body.get("msg_show"))
+                if nested_body.get("msg"):
+                    return build_region_error_msg_show(nested_body.get("msg"))
         return default
 
     def cur_service_memory(self, tenant: Tenants, cur_service: TenantServiceInfo) -> int:
@@ -278,7 +288,9 @@ class AppManageService(AppManageBase):
                 logger.debug("user {0} stop app !".format(user.nick_name))
             except region_api.CallApiError as e:
                 logger.exception(e)
-                raise ServiceHandleException(msg_show="从集群关闭组件受阻，请稍后重试", msg="check console log", status_code=500)
+                status_code = getattr(e, "status", 500) or 500
+                msg_show = self.extract_region_error_msg_show(e, default="从集群关闭组件受阻，请稍后重试")
+                raise ServiceHandleException(msg_show=msg_show, msg="check console log", status_code=status_code)
             except region_api.CallApiFrequentError:
                 raise ServiceHandleException(msg_show="操作过于频繁，请稍后重试", msg="wait a moment please", status_code=409)
 
@@ -300,7 +312,7 @@ class AppManageService(AppManageBase):
                 logger.debug("user {0} retart app !".format(user.nick_name))
             except region_api.CallApiError as e:
                 logger.exception(e)
-                return 507, "组件异常"
+                return getattr(e, "status", 507) or 507, self.extract_region_error_msg_show(e)
             except region_api.CallApiFrequentError as e:
                 logger.exception(e)
                 return 409, "操作过于频繁，请稍后再试"
@@ -1199,6 +1211,7 @@ class AppManageService(AppManageBase):
         app_config_group_service_repo.delete_effective_service(service.service_id)
         service_monitor_repo.delete_by_service_id(service.service_id)
         compile_env_repo.delete_service_compile_env(service.service_id)
+        k8s_attribute_repo.delete_by_component_id(tenant.tenant_id, service.service_id)
         self.__create_service_delete_event(tenant, service, user)
         service.delete()
 
@@ -1480,6 +1493,7 @@ class AppManageService(AppManageBase):
         service_monitor_repo.delete_by_service_id(service.service_id)
         component_graph_service.delete_by_component_id(service.service_id)
         app_config_group_service_repo.delete_effective_service(service.service_id)
+        k8s_attribute_repo.delete_by_component_id(tenant.tenant_id, service.service_id)
         if service.tenant_service_group_id > 0:
             count = service_repo.get_services_by_service_group_id(
                 service.tenant_service_group_id).count()  # type: ignore[arg-type]

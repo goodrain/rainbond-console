@@ -151,6 +151,10 @@ class AppVolumeView(AppBaseView):
         settings['backup_policy'] = backup_policy
         settings['reclaim_policy'] = reclaim_policy
         settings['allow_expansion'] = allow_expansion
+        if self.service.extend_method == "vm" and volume_type == "config-file" and isinstance(volume_path, str):
+            stripped_path = volume_path.strip()
+            if stripped_path and not stripped_path.startswith("/") and "/" not in stripped_path and stripped_path not in (".", ".."):
+                volume_path = "/" + stripped_path
         if self.service.extend_method == "vm" and volume_type != "config-file":
             settings, _ = volume_service.build_vm_live_migration_volume_settings(
                 self.tenant, self.service, volume_type, settings)  # type: ignore[arg-type]

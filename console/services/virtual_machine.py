@@ -576,11 +576,10 @@ class VirtualMachineService(object):
                 return pod_ip
             return ""
 
-        for running_only in (True, False):
-            for group_key in ("new_pods", "old_pods"):
-                pod_ip = pick_pod_ip(bean.get(group_key), running_only=running_only)
-                if pod_ip:
-                    return pod_ip
+        for group_key in ("new_pods", "old_pods"):
+            pod_ip = pick_pod_ip(bean.get(group_key), running_only=True)
+            if pod_ip:
+                return pod_ip
         return ""
 
     def get_vm_profile(self, service: TenantServiceInfo, connections: Optional[dict] = None,

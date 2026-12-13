@@ -33,12 +33,54 @@ def component_vnc_prefix(tenant, service):
     return '/console/regions/{}/teams/{}/apps/{}/vnc/'.format(*(quote(str(value), safe='') for value in values))
 
 
+def request_external_origin(request):
+    fallback = urlparse(request.build_absolute_uri('/'))
+    meta = getattr(request, 'META', {}) or {}
+    forwarded_proto = meta.get('HTTP_X_FORWARDED_PROTO', '')
+    scheme = forwarded_proto.split(',', 1)[0].strip().lower() if isinstance(forwarded_proto, str) and forwarded_proto else ''
+    if scheme not in ('http', 'https'):
+        scheme = fallback.scheme
+    forwarded_host = meta.get('HTTP_X_FORWARDED_HOST', '')
+    host = forwarded_host.split(',', 1)[0].strip() if isinstance(forwarded_host, str) and forwarded_host else ''
+    if host:
+        parsed_host = urlparse('{}://{}'.format(scheme, host))
+        try:
+            _ = parsed_host.port
+        except ValueError:
+            host = ''
+        if (not parsed_host.hostname or parsed_host.username or parsed_host.password or parsed_host.path or parsed_host.query
+                or parsed_host.fragment):
+            host = ''
+    return scheme, host or fallback.netloc
+
+
+def normalize_origin(scheme, netloc):
+    normalized_scheme = (scheme or '').lower()
+    if normalized_scheme not in ('http', 'https') or not netloc:
+        return normalized_scheme, (netloc or '').lower()
+    parsed = urlparse('{}://{}'.format(normalized_scheme, netloc))
+    host = (parsed.hostname or '').lower()
+    if not host:
+        return normalized_scheme, netloc.lower()
+    if ':' in host:
+        host = '[{}]'.format(host)
+    try:
+        port = parsed.port
+    except ValueError:
+        return normalized_scheme, netloc.lower()
+    if port is None or (normalized_scheme == 'http' and port == 80) or (normalized_scheme == 'https' and port == 443):
+        return normalized_scheme, host
+    return normalized_scheme, '{}:{}'.format(host, port)
+
+
 def build_component_vnc_url(request, tenant, service):
     if service.extend_method != 'vm' or not get_vm_vnc_upstream(service.service_region):
         return ''
     prefix = component_vnc_prefix(tenant, service)
+    scheme, netloc = request_external_origin(request)
+    base = '{}://{}{}'.format(scheme, netloc, prefix + 'vnc_lite.html')
     # noVNC uses an origin-relative WS path; never expose credentials in the URL.
-    return request.build_absolute_uri(prefix + 'vnc_lite.html') + '?' + urlencode({'path': prefix.lstrip('/') + 'websockify'})
+    return base + '?' + urlencode({'path': prefix.lstrip('/') + 'websockify'})
 
 
 def validate_static_path(path):

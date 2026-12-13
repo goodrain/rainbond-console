@@ -94,3 +94,31 @@ class VMJobActivationTests(TestCase):
         self.assertFalse(activation())
         self.assertTrue(checked.wait(timeout=1))
         self.assertFalse(activation())
+
+    def test_transient_region_error_returns_unknown_instead_of_false(self):
+        self.assertIsNone(self.plugin_state([{'name': 'rainbond-vm'}], {'status': 503}))
+        self.assertIsNone(self.plugin_state(None))
+        self.assertIs(self.plugin_state([]), False)
+
+    def test_transient_blip_retains_enabled_state_until_authoritative_uninstall(self):
+        responses = iter([True, None, OSError('timeout'), False])
+        calls = []
+
+        def check():
+            value = next(responses, False)
+            calls.append(value)
+            if isinstance(value, Exception):
+                raise value
+            return value
+
+        activation = vm_job_activation.VMJobActivation(check=check, interval=.02)
+        self.wait_state(activation, True)
+        # Wait through both the None and OSError transient checks; worker must stay enabled.
+        deadline = time.monotonic() + 2
+        while len(calls) < 3 and time.monotonic() < deadline:
+            activation()
+            time.sleep(.01)
+        self.assertGreaterEqual(len(calls), 3)
+        self.assertTrue(activation())
+        # Authoritative False finally disables the worker.
+        self.wait_state(activation, False)

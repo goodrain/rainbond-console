@@ -10,8 +10,12 @@ from rest_framework.exceptions import PermissionDenied
 from rest_framework.request import Request
 
 from console.utils.vm_vnc_proxy import (component_vnc_backend_path, component_vnc_prefix, get_vm_vnc_upstream,
-                                        validate_static_path)
+                                        normalize_origin, request_external_origin, validate_static_path)
 from console.views.app_config.base import AppBaseView
+
+SAFE_NOVNC_QUERY_PARAMS = frozenset({
+    'path', 'resize', 'autoconnect', 'view_only', 'reconnect', 'reconnect_delay', 'scale', 'quality', 'compression'
+})
 
 
 class ComponentVNCView(AppBaseView):
@@ -46,7 +50,7 @@ class ComponentVNCView(AppBaseView):
             raise PermissionDenied()
         # noVNC's path query can only select the WS route authorized above.
         expected = component_vnc_prefix(self.tenant, self.service).lstrip('/') + 'websockify'
-        if (set(request.GET) - {'path'} or len(request.GET.getlist('path')) > 1
+        if (set(request.GET) - SAFE_NOVNC_QUERY_PARAMS or any(len(request.GET.getlist(key)) > 1 for key in request.GET)
                 or request.GET.get('path', expected) != expected):
             raise PermissionDenied()
         try:
@@ -82,8 +86,11 @@ class ComponentVNCView(AppBaseView):
         # browser handshake. Do not forward Console cookies or JWT to virtvnc.
         origin = request.META.get('HTTP_ORIGIN', '')
         parsed = urlparse(origin)
-        expected_origin = urlparse(request.build_absolute_uri('/'))
-        if (parsed.scheme, parsed.netloc) != (expected_origin.scheme, expected_origin.netloc):
+        if (parsed.scheme not in ('http', 'https') or not parsed.hostname or parsed.username or parsed.password
+                or parsed.path not in ('', '/') or parsed.query or parsed.fragment):
+            raise PermissionDenied()
+        expected_scheme, expected_netloc = request_external_origin(request)
+        if normalize_origin(parsed.scheme, parsed.netloc) != normalize_origin(expected_scheme, expected_netloc):
             raise PermissionDenied()
         if request.GET:
             raise PermissionDenied()

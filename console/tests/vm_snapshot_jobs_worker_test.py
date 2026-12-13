@@ -49,6 +49,11 @@ class SnapshotLoopback:
         self.same_fence = False
         self.accepted = ''
         self.reject_prepare = False
+        self.conflict_prepare = False
+        self.reject_status = 422
+        self.reject_code = 'vm_snapshot_storage_unsupported'
+        self.native_failed = False
+        self.cancel_ticks = 0
         self.capacity_rows = [
             dict(service_id='service-a', volume_name=d['disk_key'], volume_type=d['storage_class'], volume_capacity=1)
             for d in document['disks']
@@ -71,7 +76,10 @@ class SnapshotLoopback:
                 fixture.calls.append(('POST', inner.path, body))
                 if inner.path.endswith('/vm-snapshots'):
                     if fixture.reject_prepare:
-                        inner.respond(422, {'error': {'code': 'vm_snapshot_storage_unsupported', 'retryable': False}})
+                        inner.respond(fixture.reject_status, {'error': {'code': fixture.reject_code, 'retryable': False}})
+                        return
+                    if fixture.conflict_prepare:
+                        inner.respond(409, {'error': {'code': 'vm_restore_conflict', 'retryable': False}})
                         return
                     if fixture.original is not None and fixture.original != body:
                         inner.respond(409, {'error': {'code': 'vm_restore_conflict', 'retryable': False}})
@@ -81,13 +89,22 @@ class SnapshotLoopback:
                 elif inner.path.endswith('/halt'):
                     fixture.stage = 'stopped'
                 elif inner.path.endswith('/create'):
-                    fixture.stage = 'ready'
+                    fixture.stage = 'native_failed' if fixture.native_failed else 'ready'
+                elif inner.path.endswith('/cancel'):
+                    if fixture.cancel_ticks > 0:
+                        fixture.cancel_ticks -= 1
+                        fixture.stage = 'cancelling'
+                    else:
+                        fixture.stage = 'cancelled'
                 elif inner.path.endswith('/resume') or inner.path.endswith('/finalize'):
                     if body['manifest_id'] != fixture.original['manifest_id']:
                         inner.respond(409, {'error': {'code': 'vm_restore_conflict', 'retryable': False}})
                         return
                     fixture.accepted = body['manifest_document_hash']
-                    fixture.stage = 'running' if inner.path.endswith('/resume') else 'finalized'
+                    if body.get('ack_kind') == 'cancelled':
+                        fixture.stage = 'cancelled_running' if inner.path.endswith('/resume') else 'cancelled_finalized'
+                    else:
+                        fixture.stage = 'running' if inner.path.endswith('/resume') else 'finalized'
                 mode, fixture.mode = fixture.mode, ''
                 if mode == 'lost':
                     inner.connection.shutdown(socket.SHUT_RDWR)
@@ -111,7 +128,12 @@ class SnapshotLoopback:
 
     def dto(self):
         ready = self.stage in ('ready', 'running', 'finalized')
-        running = self.stage in ('prepared', 'running', 'finalized')
+        cancelled = self.stage in ('cancelled', 'cancelled_running', 'cancelled_finalized')
+        finalized = self.stage in ('finalized', 'cancelled_finalized')
+        running = self.stage in ('prepared', 'running', 'finalized', 'cancelled_running') or (
+            self.stage == 'cancelled_finalized' and self.original['power_after'] == 'previous')
+        phase = ('ready' if ready else 'failed' if self.stage == 'native_failed' else 'cancelled'
+                 if cancelled else self.stage)
         value = dict(operation_id=self.original['request_id'],
                      snapshot_name=self.original['name'],
                      description=self.original['description'],
@@ -120,21 +142,23 @@ class SnapshotLoopback:
                      namespace='team-a',
                      source_vm_name='vm-a',
                      manifest_id=self.original['manifest_id'],
-                     phase='ready' if ready else self.stage,
+                     phase=phase,
                      ready_to_use=ready,
                      was_running=True,
                      power_after=self.original['power_after'],
                      source_stopped=not running,
                      source_running=running,
                      source_lock_clear=True,
+                     cleanup_complete=cancelled,
                      manifest_acked=bool(self.accepted),
-                     finalized=self.stage == 'finalized',
-                     cancelled=False,
+                     finalized=finalized,
+                     cancelled=cancelled,
                      deleted=False,
-                     fence_owned=self.stage != 'finalized',
-                     fence_cleared=self.stage == 'finalized',
+                     fence_owned=not finalized,
+                     fence_cleared=finalized,
                      consistency='offline',
-                     snapshot_uid='',
+                     snapshot_uid='failed-snap-uid' if self.stage == 'native_failed' else '',
+                     error_code='vm_snapshot_native_failed' if self.stage == 'native_failed' else '',
                      coverage=dict(complete=ready,
                                    expected_writable_disks=1,
                                    included_disks=1 if ready else 0,
@@ -144,7 +168,7 @@ class SnapshotLoopback:
             value.update(copy.deepcopy(self.document))
         if self.accepted and not self.omit_accepted:
             value['manifest_document_hash'] = self.accepted
-        if self.stage == 'finalized':
+        if finalized:
             value['finalized_control_revision'] = 9
         if self.omit_source:
             for key in ('namespace', 'source_vm_name', 'fence_owned', 'fence_cleared'):
@@ -312,7 +336,7 @@ class SnapshotJobsWorkerTests(TestCase):
         row.save()
         self.transport()
         self.jobs.submit(self.ctx, self.selection, '42')
-        self.server.reject_prepare = True
+        self.server.conflict_prepare = True
         rejected = self.run_job(100)
         self.assertEqual(rejected['error_code'], 'CONFLICT')
         calls = len(self.server.calls)
@@ -329,7 +353,7 @@ class SnapshotJobsWorkerTests(TestCase):
         self.assertEqual(current['request'], rejected['request'])
         self.assertEqual(current['region_intent'], rejected['region_intent'])
         self.assertEqual(self.journal.active_operation(self.ctx), 'job-a')
-        self.server.reject_prepare = False
+        self.server.conflict_prepare = False
         self.run_job(141)
         prepares = [c for c in self.server.calls if c[0] == 'POST' and c[1].endswith('/vm-snapshots')]
         self.assertEqual(len(prepares), 2)
@@ -497,10 +521,80 @@ class SnapshotJobsWorkerTests(TestCase):
         self.run_job(100)
         self.run_job(140, 'new-worker')
         saved = self.journal.read_operation(self.ctx, 'job-a')
-        self.assertEqual(saved['error_code'], 'CONFLICT')
+        self.assertEqual(saved['phase'], 'failed')
+        self.assertEqual(saved['error_code'], 'vm_snapshot_storage_unsupported')
         self.assertEqual(len([c for c in self.server.calls if c[0] == 'POST']), 1)
         self.assertFalse(self.jobs.status(self.ctx, 'job-a')['complete'])
-        self.assertEqual(self.journal.active_operation(self.ctx), 'job-a')
+        self.assertEqual(self.journal.active_operation(self.ctx), '')
+
+    def test_pre_fence_definitive_4xx_releases_active_pointer_and_allows_subsequent_snapshot(self):
+        self.configure()
+        self.transport()
+        self.server.reject_prepare = True
+        self.server.reject_status = 422
+        self.server.reject_code = 'vm_snapshot_config_unsupported'
+        self.jobs.submit(self.ctx, self.selection, '42')
+        self.run_job(100)
+        failed = self.journal.read_operation(self.ctx, 'job-a')
+        self.assertEqual(failed['phase'], 'failed')
+        self.assertEqual(failed['error_code'], 'vm_snapshot_config_unsupported')
+        self.assertIsNotNone(failed['region_terminal'])
+        self.assertEqual(failed['region_terminal']['proof_kind'], 'snapshot_pre_fence_rejection')
+        self.assertEqual(self.journal.active_operation(self.ctx), '')
+        self.assertFalse(self.jobs.status(self.ctx, 'job-a')['complete'])
+        # Subsequent snapshot is no longer deadlocked once the underlying config issue is fixed.
+        self.server.reject_prepare = False
+        second = dict(self.selection, request_id='job-b', name='snapshot-b')
+        self.jobs.submit(self.ctx, second, '42')
+        self.assertEqual(self.journal.active_operation(self.ctx), 'job-b')
+
+    def test_native_failure_drives_cancel_resume_finalize_and_releases_active_pointer(self):
+        self.configure()
+        self.transport()
+        self.server.native_failed = True
+        self.server.cancel_ticks = 1
+        self.jobs.submit(self.ctx, self.selection, '42')
+        # 100: prepare, 140: halt, 180: create -> native_failed,
+        # 220: cancel (cancelling), 260: cancel (cancelled), 300: resume (ack_kind=cancelled),
+        # 340: finalize (ack_kind=cancelled), 380: observe finalized & release
+        for now in (100, 140, 180, 220, 260, 300, 340, 380):
+            self.run_job(now)
+        saved = self.journal.read_operation(self.ctx, 'job-a')
+        self.assertEqual(saved['phase'], 'cancelled')
+        self.assertIsNotNone(saved['region_terminal'])
+        self.assertEqual(self.journal.active_operation(self.ctx), '')
+        self.assertFalse(self.jobs.status(self.ctx, 'job-a')['complete'])
+        posts = [(c[1].rsplit('/', 1)[-1], c[2]) for c in self.server.calls if c[0] == 'POST']
+        actions = [name for name, _ in posts]
+        self.assertIn('cancel', actions)
+        self.assertIn('resume', actions)
+        self.assertIn('finalize', actions)
+        for action_name, body in posts:
+            if action_name in ('resume', 'finalize'):
+                self.assertEqual(body['ack_kind'], 'cancelled')
+        # Subsequent snapshot is unblocked.
+        self.server.native_failed = False
+        self.server.original = None
+        self.server.accepted = ''
+        second = dict(self.selection, request_id='job-b', name='snapshot-b')
+        self.jobs.submit(self.ctx, second, '42')
+        self.assertEqual(self.journal.active_operation(self.ctx), 'job-b')
+
+    def test_native_failure_with_power_after_stopped_cancels_and_finalizes_without_resume(self):
+        self.configure()
+        self.transport()
+        self.server.native_failed = True
+        stopped_selection = dict(self.selection, power_after='stopped')
+        self.jobs.submit(self.ctx, stopped_selection, '42')
+        for now in (100, 140, 180, 220, 260, 300):
+            self.run_job(now)
+        saved = self.journal.read_operation(self.ctx, 'job-a')
+        self.assertEqual(saved['phase'], 'cancelled')
+        self.assertEqual(self.journal.active_operation(self.ctx), '')
+        actions = [c[1].rsplit('/', 1)[-1] for c in self.server.calls if c[0] == 'POST']
+        self.assertIn('cancel', actions)
+        self.assertIn('finalize', actions)
+        self.assertNotIn('resume', actions)
 
     def test_explicit_missing_snapshot_sdk_does_not_fall_back_to_legacy_write_or_read(self):
         self.configure()

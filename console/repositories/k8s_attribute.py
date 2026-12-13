@@ -50,6 +50,9 @@ class ComponentK8sAttributeRepo(object):
     def get_by_component_id(self, component_id: str) -> QuerySet:
         return ComponentK8sAttributes.objects.filter(component_id=component_id)
 
+    def delete_by_component_id(self, tenant_id: str, component_id: str) -> Tuple[int, Dict[str, int]]:
+        return ComponentK8sAttributes.objects.filter(tenant_id=tenant_id, component_id=component_id).delete()
+
     @classmethod
     def overwrite_by_component_ids(cls, component_ids: List[str], attrs: List[ComponentK8sAttributes]) -> None:
         # Match the private writer's lock order: live service, then attributes.

@@ -437,6 +437,56 @@ class AppManageStartErrorTests(TestCase):
         self.assertEqual(500, code)
         self.assertEqual("vm start blocked: no schedulable node", msg)
 
+    def test_stop_propagates_region_status_and_error_message(self):
+        tenant = mock.Mock(creater="creator", enterprise_id="eid", tenant_name="demo-team")
+        user = mock.Mock(nick_name="tester")
+        service = mock.Mock(
+            service_source="vm_run",
+            service_region="demo-region",
+            service_alias="demo-vm",
+            create_status="complete",
+            extend_method="vm",
+        )
+        region_error = RegionApiBaseHttpClient.CallApiError(
+            "region api",
+            "http://region/v2/tenants/demo/services/demo-vm/stop",
+            "POST",
+            mock.Mock(status=409),
+            {"msg_show": "虚拟机正在执行快照操作，请稍后重试"},
+        )
+
+        with mock.patch.object(app_manage_module.region_api, "stop_service", side_effect=region_error):
+            with self.assertRaises(app_manage_module.ServiceHandleException) as captured:
+                app_manage_module.AppManageService().stop(tenant, service, user)
+
+        self.assertEqual(409, captured.exception.status_code)
+        self.assertEqual("虚拟机正在执行快照操作，请稍后重试", captured.exception.msg_show)
+
+    def test_restart_propagates_region_status_and_error_message(self):
+        tenant = mock.Mock(creater="creator", enterprise_id="eid", tenant_name="demo-team")
+        user = mock.Mock(nick_name="tester")
+        service = mock.Mock(
+            service_source="vm_run",
+            service_region="demo-region",
+            service_alias="demo-vm",
+            create_status="complete",
+            extend_method="vm",
+        )
+        region_error = RegionApiBaseHttpClient.CallApiError(
+            "region api",
+            "http://region/v2/tenants/demo/services/demo-vm/restart",
+            "POST",
+            mock.Mock(status=409),
+            {"msg": "vm restart blocked by active snapshot fence"},
+        )
+
+        with mock.patch.object(app_manage_module, "check_account_quota", return_value=True), \
+                mock.patch.object(app_manage_module.region_api, "restart_service", side_effect=region_error):
+            code, msg = app_manage_module.AppManageService().restart(tenant, service, user, oauth_instance=None)
+
+        self.assertEqual(409, code)
+        self.assertEqual("vm restart blocked by active snapshot fence", msg)
+
     def test_vertical_upgrade_returns_region_reason_instead_of_generic_component_error(self):
         tenant = mock.Mock(creater="creator", enterprise_id="eid", tenant_name="demo-team")
         user = mock.Mock(nick_name="tester")
@@ -834,6 +884,59 @@ class AppManageIncompleteVMCleanupTests(DjangoTestCase):
 
         self.assertNotIn("build_strategy", captured_data)
         self.assertEqual(captured_data.get("inner_port", 0), 0)
+
+    def test_truncate_and_really_delete_service_remove_component_k8s_attributes(self):
+        from console.models.main import ComponentK8sAttributes
+
+        for method in ("truncate", "really_delete"):
+            with self.subTest(method=method):
+                sid = "vm-del-" + method
+                other_sid = "vm-keep-" + method
+                service = TenantServiceInfo.objects.create(
+                    service_id=sid,
+                    tenant_id="tenant-del",
+                    service_key=sid,
+                    service_alias=sid,
+                    service_cname=sid,
+                    service_region="demo-region",
+                    category="application",
+                    version="v1",
+                    image="vm:latest",
+                    extend_method="vm",
+                    service_source="vm_run",
+                    create_status="complete",
+                    k8s_component_name=sid,
+                )
+                ComponentK8sAttributes.objects.create(
+                    tenant_id="tenant-del",
+                    component_id=sid,
+                    name="vm_restore_active_operation",
+                    save_type="json",
+                    attribute_value='{"operation_id":"op-1"}',
+                )
+                ComponentK8sAttributes.objects.create(
+                    tenant_id="tenant-del",
+                    component_id=sid,
+                    name="vm_boot_mode",
+                    save_type="string",
+                    attribute_value="uefi",
+                )
+                ComponentK8sAttributes.objects.create(
+                    tenant_id="tenant-del",
+                    component_id=other_sid,
+                    name="vm_restore_active_operation",
+                    save_type="json",
+                    attribute_value='{"operation_id":"op-other"}',
+                )
+                tenant = mock.Mock(tenant_id="tenant-del", tenant_name="team-del", enterprise_id="eid")
+                manager = app_manage_module.AppManageService()
+                with mock.patch.object(app_manage_module.delete_service_repo, "create_delete_service"):
+                    if method == "truncate":
+                        manager._truncate_service(tenant, service)
+                    else:
+                        manager.really_delete_service(tenant, service, not_delete_from_cluster=True)
+                self.assertFalse(ComponentK8sAttributes.objects.filter(tenant_id="tenant-del", component_id=sid).exists())
+                self.assertTrue(ComponentK8sAttributes.objects.filter(tenant_id="tenant-del", component_id=other_sid).exists())
 
 
 class AppManageDeleteRecordIdempotencyTests(DjangoTestCase):
