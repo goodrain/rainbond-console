@@ -387,3 +387,84 @@ class VMVNCProxyTests(TestCase):
         self.assertTrue(result['results'][0]['rfb'])
         self.assertTrue(result['results'][0]['roundtrip'], result)
         self.assertTrue(result['upstream_received'][0]['protocol_reply_matches'])
+
+    def test_https_reverse_proxy_headers_match_origin_and_emit_https_url(self):
+        request = self.factory.get('/detail',
+                                   HTTP_HOST='internal-console:7070',
+                                   HTTP_X_FORWARDED_PROTO='https',
+                                   HTTP_X_FORWARDED_HOST='console.example.com')
+        url = helper.build_component_vnc_url(request, self.tenant, self.service)
+        self.assertTrue(
+            url.startswith('https://console.example.com/console/regions/rg/teams/team/apps/grvm/vnc/vnc_lite.html?'))
+
+        view, ws_request = self.request('/websockify',
+                                        HTTP_HOST='internal-console:7070',
+                                        HTTP_X_FORWARDED_PROTO='https',
+                                        HTTP_X_FORWARDED_HOST='console.example.com:443',
+                                        HTTP_ORIGIN='https://console.example.com')
+        client = mock.Mock()
+        ws_request.META['wsgi.websocket'] = client
+        with mock.patch('console.utils.vm_vnc_proxy_relay.relay_component_vnc', return_value='relay') as relay:
+            self.assertEqual('relay', view._websocket(ws_request))
+        relay.assert_called_once_with(client, 'http://virtvnc.rbd-plugins.svc:8001', view.backend_vnc_path)
+
+        # Downgraded http Origin must still be rejected when forwarded proto is https.
+        view_bad, bad_request = self.request('/websockify',
+                                             HTTP_HOST='internal-console:7070',
+                                             HTTP_X_FORWARDED_PROTO='https',
+                                             HTTP_X_FORWARDED_HOST='console.example.com',
+                                             HTTP_ORIGIN='http://console.example.com')
+        with self.assertRaises(PermissionDenied):
+            view_bad._websocket(bad_request)
+
+    def test_safe_novnc_ui_query_params_are_allowed_and_unsafe_params_rejected(self):
+        expected = helper.component_vnc_prefix(self.tenant, self.service).lstrip('/') + 'websockify'
+        query = (
+            'path={}&resize=scale&autoconnect=true&view_only=false&reconnect=true'
+            '&reconnect_delay=1000&scale=true&quality=6&compression=2'
+        ).format(expected)
+        view, request = self.request('/vnc_lite.html?' + query)
+        upstream = mock.Mock(status_code=200, headers={'Content-Type': 'text/html'})
+        upstream.iter_content.return_value = [b'HTML']
+        with mock.patch('console.views.vm_vnc.requests.get', return_value=upstream) as fetch:
+            response = view.get(request, vnc_path='vnc_lite.html')
+            self.assertEqual(200, response.status_code)
+            self.assertEqual(b'HTML', b''.join(response.streaming_content))
+        fetch.assert_called_once()
+
+        for bad_query in ['path=' + expected + '&password=secret', 'resize=scale&resize=remote', 'port=5900']:
+            with self.subTest(bad_query=bad_query):
+                bad_view, bad_req = self.request('/vnc_lite.html?' + bad_query)
+                with mock.patch('console.views.vm_vnc.requests.get') as bad_fetch, self.assertRaises(PermissionDenied):
+                    bad_view.get(bad_req, vnc_path='vnc_lite.html')
+                bad_fetch.assert_not_called()
+
+    def test_relay_forwards_negotiated_binary_subprotocol_and_handles_disconnects_cleanly(self):
+        from console.utils.vm_vnc_proxy_relay import relay_component_vnc
+        from websocket import WebSocketConnectionClosedException
+
+        client = mock.Mock()
+        client.environ = {'HTTP_SEC_WEBSOCKET_PROTOCOL': 'binary, base64'}
+        client.subprotocol = None
+        client.receive.side_effect = OSError('client reset')
+        backend = mock.Mock()
+        backend.recv_data.side_effect = WebSocketConnectionClosedException('backend closed')
+        jobs = []
+
+        def spawn(fn):
+            job = mock.Mock()
+            job.fn = fn
+            jobs.append(job)
+            return job
+
+        def joinall(spawned, count):
+            for job in spawned:
+                job.fn()
+
+        with mock.patch('websocket.create_connection', return_value=backend) as connect, \
+                mock.patch('gevent.spawn', side_effect=spawn), mock.patch('gevent.joinall', side_effect=joinall):
+            response = relay_component_vnc(client, 'http://virtvnc.rbd-plugins.svc:8001', '/fixed-vnc')
+        self.assertEqual(204, response.status_code)
+        self.assertEqual({'timeout': 10, 'subprotocols': ['binary']}, connect.call_args.kwargs)
+        backend.close.assert_called_once()
+        client.close.assert_called_once()

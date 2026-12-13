@@ -28,6 +28,8 @@ PHASES = {
     'failed', 'cancelled'
 }
 TERMINAL = {'runtime_verified', 'rolled_back', 'cancelled'}
+JOURNAL_ERROR_CODES = {'', 'REGION_UNKNOWN', 'DEPENDENCY_PENDING', 'CONFLICT', 'RETRY_EXHAUSTED'}
+SNAPSHOT_ERROR_CODE = re.compile(r'^vm_snapshot_[a-z_]{1,96}$')
 ID = re.compile(r'^[a-z0-9][a-z0-9_.-]{0,127}$')
 HASH = re.compile(r'^[0-9a-f]{64}$')
 RESTORE_RPC_ERRORS = {
@@ -71,6 +73,14 @@ def canonical(value):
 
 def digest(value):
     return hashlib.sha256(canonical(value)).hexdigest()
+
+
+def is_terminal_operation(op):
+    return op['phase'] in TERMINAL or (op['phase'] == 'failed' and op['region_terminal'] is not None)
+
+
+def snapshot_cancelled_ack_hash(operation_id, core_hash):
+    return digest(dict(operation_id=operation_id, core_hash=core_hash, outcome='cancelled'))
 
 
 def strict_pairs(pairs):
@@ -409,6 +419,22 @@ class SnapshotTerminalEvidence(RegionTerminalEvidence):
     fence_cleared: bool
 
 
+@dataclass(frozen=True)
+class SnapshotRejectionEvidence:
+    """Authoritative pre-fence Region 4xx refusal (no Region snapshot or fence acquired)."""
+    tenant_id: str
+    service_id: str
+    region: str
+    operation_id: str
+    execution_epoch: int
+    http_status: int
+    error_code: str
+    proof_kind: str = 'snapshot_pre_fence_rejection'
+    finalized: bool = True
+    fence_released: bool = True
+    outcome: str = 'failed'
+
+
 class VMRestoreJournal:
     @contextmanager
     def _locked(self, context):
@@ -477,7 +503,11 @@ class VMRestoreJournal:
                 if record['lease_owner']:
                     identifier(record['lease_owner'])
                 require(bool(record['lease_owner']) == bool(record['execution_epoch']) == bool(record['lease_until']))
-                require(record['error_code'] in ('', 'REGION_UNKNOWN', 'DEPENDENCY_PENDING', 'CONFLICT', 'RETRY_EXHAUSTED'))
+                require(
+                    type(record['error_code']) is str
+                    and (record['error_code'] in JOURNAL_ERROR_CODES
+                         or (record['kind'] == 'snapshot'
+                             and SNAPSHOT_ERROR_CODE.fullmatch(record['error_code']) is not None)))
                 if record['kind'] == 'restore':
                     if record['rollback_config'] is None:
                         require('request' in record and isinstance(record.get('rpc'), dict)
@@ -535,7 +565,7 @@ class VMRestoreJournal:
                             require(command['request']['snapshot_name'] == manifest['snapshot_name']
                                     and command['request']['power_after'] == rpc['power_after'])
             if op['operation_id'] != pointer['operation_id']:
-                require(op['phase'] in TERMINAL)
+                require(is_terminal_operation(op))
                 require(op['region_terminal'] is not None if op['region_intent'] is not None else op['phase'] == 'cancelled')
         require(referenced == set(manifests))
         require(type(pointer['operation_id']) is str and type(pointer['last_operation_id']) is str)
@@ -543,7 +573,7 @@ class VMRestoreJournal:
             require(pointer['operation_id'] in operations)
         else:
             require(pointer['last_operation_id'] in operations
-                    and operations[pointer['last_operation_id']]['phase'] in TERMINAL)
+                    and is_terminal_operation(operations[pointer['last_operation_id']]))
         if pointer['last_operation_id']:
             require(pointer['last_operation_id'] in operations)
 
@@ -919,7 +949,7 @@ class VMRestoreJournal:
         manifest = json.loads(canonical(document))
         with self._locked(context) as (scope, records, attrs):
             op = self._owned(records, operation_id, owner, epoch, revision, now)
-            require(op['kind'] == 'snapshot' and op['phase'] not in TERMINAL and op['region_intent'] is not None)
+            require(op['kind'] == 'snapshot' and not is_terminal_operation(op) and op['region_intent'] is not None)
             intent = op['region_intent']
             for key, value in (('namespace', go_context.namespace), ('source_vm_uid', go_context.source_vm_uid),
                                ('core_hash', manifest['core_hash'])):
@@ -970,6 +1000,22 @@ class VMRestoreJournal:
             require(intent['source_vm_uid'] == '')
         if terminal is None:
             return
+        if isinstance(terminal, dict) and terminal.get('proof_kind') == 'snapshot_pre_fence_rejection':
+            fields(terminal, ('tenant_id', 'service_id', 'region', 'operation_id', 'execution_epoch', 'http_status',
+                              'error_code', 'proof_kind', 'finalized', 'fence_released', 'outcome'))
+            require(op['kind'] == 'snapshot')
+            require(terminal['tenant_id'] == scope['tenant_id'] and terminal['service_id'] == scope['service_id']
+                    and terminal['region'] == scope['region'])
+            require(terminal['operation_id'] == intent['operation_id'])
+            require(intent['core_hash'] == '' and intent['namespace'] == '' and intent['source_vm_uid'] == '')
+            require('observation' not in op and not op['snapshot_uid'] and not op['document_hash'])
+            integer(terminal['execution_epoch'], intent['issued_epoch'], op['execution_epoch'])
+            require(type(terminal['http_status']) is int and terminal['http_status'] in (400, 403, 404, 422))
+            require(type(terminal['error_code']) is str and SNAPSHOT_ERROR_CODE.fullmatch(terminal['error_code']) is not None)
+            require(terminal['finalized'] is True and terminal['fence_released'] is True
+                    and terminal['outcome'] == 'failed' and op['phase'] == 'failed'
+                    and op['error_code'] == terminal['error_code'])
+            return
         required = ('tenant_id', 'service_id', 'region', 'namespace', 'operation_id', 'core_hash', 'execution_epoch',
                     'finalized', 'fence_released', 'outcome')
         history = ('proof_kind', 'finalized_control_revision', 'fence_owned', 'fence_cleared')
@@ -980,12 +1026,18 @@ class VMRestoreJournal:
             integer(terminal['finalized_control_revision'], 1, 2**64 - 1)
             require(terminal['fence_owned'] is False and type(terminal['fence_cleared']) is bool)
             observed = op.get('observation', {})
+            expected_doc_hash = (
+                snapshot_cancelled_ack_hash(op['operation_id'], intent['core_hash'])
+                if terminal['outcome'] == 'cancelled' else op['document_hash']
+            )
+            if terminal['outcome'] == 'cancelled':
+                require(not op['snapshot_uid'] and not op['document_hash'])
             require(observed.get('finalized') is True
                     and observed.get('finalized_control_revision') == terminal['finalized_control_revision']
                     and observed.get('fence_owned') is False
                     and observed.get('fence_cleared') == terminal['fence_cleared']
                     and observed.get('manifest_id') == op['operation_id']
-                    and observed.get('manifest_document_hash') == op['document_hash'])
+                    and observed.get('manifest_document_hash') == expected_doc_hash)
         require(terminal['tenant_id'] == scope['tenant_id'] and terminal['service_id'] == scope['service_id']
                 and terminal['region'] == scope['region'])
         require(bool(intent['core_hash']) and bool(intent['namespace']))
@@ -1010,7 +1062,7 @@ class VMRestoreJournal:
                 identifier(value)
         with self._locked(context) as (scope, records, attrs):
             op = self._owned(records, operation_id, owner, epoch, revision, now)
-            require(op['region_terminal'] is None and op['phase'] not in TERMINAL)
+            require(op['region_terminal'] is None and not is_terminal_operation(op))
             intent = op['region_intent'] or dict(
                 operation_id=operation_id, core_hash='', namespace='', source_vm_uid='', issued_epoch=epoch)
             updates = dict(core_hash=core_hash,
@@ -1031,7 +1083,7 @@ class VMRestoreJournal:
         observation = json.loads(canonical(observation))
         with self._locked(context) as (scope, records, attrs):
             op = self._owned(records, operation_id, owner, epoch, revision, now)
-            require(op['phase'] not in TERMINAL and op['region_intent'] is not None)
+            require(not is_terminal_operation(op) and op['region_intent'] is not None)
             intent = op['region_intent']
             require(not intent['core_hash'] or intent['core_hash'] == observation['core_hash'])
             require(not intent['source_vm_uid'] or intent['source_vm_uid'] == observation['source_vm_uid'])
@@ -1045,14 +1097,15 @@ class VMRestoreJournal:
             return op
 
     def record_region_terminal(self, context, operation_id, owner, epoch, revision, evidence, now):
-        require(type(evidence) in (RegionTerminalEvidence, SnapshotTerminalEvidence))
+        require(type(evidence) in (RegionTerminalEvidence, SnapshotTerminalEvidence, SnapshotRejectionEvidence))
         with self._locked(context) as (scope, records, attrs):
             op = self._owned(records, operation_id, owner, epoch, revision, now)
             require(type(evidence) is RegionTerminalEvidence or op['kind'] == 'snapshot')
             require(op['region_intent'] is not None and evidence.execution_epoch == epoch)
             terminal = asdict(evidence)
             require(op['region_terminal'] is None or op['region_terminal'] == terminal)
-            op.update(region_terminal=terminal, phase=evidence.outcome, revision=revision + 1, error_code='', retry_at=0)
+            error_code = evidence.error_code if type(evidence) is SnapshotRejectionEvidence else ''
+            op.update(region_terminal=terminal, phase=evidence.outcome, revision=revision + 1, error_code=error_code, retry_at=0)
             self._validate_region(op, scope)
             self._write(scope, records, attrs, OPERATION_PREFIX + operation_id, op)
             return op
@@ -1063,7 +1116,7 @@ class VMRestoreJournal:
         with self._locked(context) as (scope, records, attrs):
             op = self._operation(records, operation_id)
             require(op['kind'] == 'snapshot' and op['request_id'] == operation_id and 'operator' in op.get('request', {}))
-            require(records[VM_RESTORE_ACTIVE_OPERATION]['operation_id'] == operation_id and op['phase'] not in TERMINAL)
+            require(records[VM_RESTORE_ACTIVE_OPERATION]['operation_id'] == operation_id and not is_terminal_operation(op))
             require(op['error_code'] == 'CONFLICT' and op['revision'] == revision and op['lease_until'] <= now)
             # An explicit user action only reopens the same durable request.
             # It never clears Region intent, changes the actor or releases a fence.
@@ -1075,11 +1128,11 @@ class VMRestoreJournal:
         require(type(phase) is str and phase in PHASES)
         integer(retry_at)
         integer(now)
-        require(error_code in ('', 'REGION_UNKNOWN', 'DEPENDENCY_PENDING', 'CONFLICT', 'RETRY_EXHAUSTED'))
+        require(type(error_code) is str and error_code in JOURNAL_ERROR_CODES)
         require(not retry_at or retry_at >= now)
         with self._locked(context) as (scope, records, attrs):
             op = self._owned(records, operation_id, owner, epoch, revision, now)
-            require(op['phase'] not in TERMINAL)
+            require(not is_terminal_operation(op))
             # Issued operations become terminal only through persisted Region evidence.
             require(phase not in TERMINAL
                     or (op['region_intent'] is None and phase == 'cancelled' and not error_code and not retry_at))
@@ -1094,7 +1147,7 @@ class VMRestoreJournal:
     def release(self, context, operation_id, owner, epoch, revision, now):
         with self._locked(context) as (scope, records, attrs):
             op = self._owned(records, operation_id, owner, epoch, revision, now)
-            require(op['phase'] in TERMINAL)
+            require(is_terminal_operation(op))
             require(op['region_terminal'] is not None if op['region_intent'] is not None else op['phase'] == 'cancelled')
             pointer = records[VM_RESTORE_ACTIVE_OPERATION]
             pointer.update(operation_id='', last_operation_id=operation_id, revision=pointer['revision'] + 1)

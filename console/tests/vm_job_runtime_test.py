@@ -167,3 +167,81 @@ class VMJobRuntimeTests(TestCase):
             VMJobRunner(journal=self.journal, driver=Driver(), owner='new-worker', clock=lambda: current[0]).process(
                 self.ctx, 'op-a')
         self.assertNotIn('observation', self.journal.read_operation(self.ctx, 'op-a'))
+
+    def test_run_once_round_robin_scans_past_limit_and_refreshes_heartbeat_between_vms(self):
+        from unittest import mock
+        from console.services.vm_restore_journal import TrustedContext
+        from console.services.vm_restore_worker import VMJobRunner
+        from www.models.main import TenantServiceInfo
+
+        self.service.extend_method = 'vm'
+        self.service.save()
+        services = [self.service]
+        for idx in range(1, 4):
+            services.append(
+                TenantServiceInfo.objects.create(tenant_id='tenant-a',
+                                                 service_id='service-{}'.format(idx),
+                                                 service_alias='vm-{}'.format(idx),
+                                                 service_region='region-a',
+                                                 service_key='k-{}'.format(idx),
+                                                 extend_method='vm'))
+        for idx, svc in enumerate(services):
+            ctx = TrustedContext(svc)
+            self.journal.create_operation(ctx,
+                                          'op-{}'.format(idx),
+                                          'req-{}'.format(idx),
+                                          'snapshot',
+                                          request={'name': 'snap-{}'.format(idx), 'description': '', 'power_after': 'previous'})
+        visited = []
+        runner = VMJobRunner(journal=self.journal, driver=object(), owner='worker-rr', clock=lambda: 100)
+        with mock.patch.object(runner, 'process', side_effect=lambda ctx, op_id: visited.append(op_id)), \
+                mock.patch('console.services.vm_restore_worker.vm_job_health.publish') as publish:
+            runner.run_once(limit=2)
+            self.assertEqual(visited, ['op-0', 'op-1'])
+            publish.assert_called_once_with('ready')
+            publish.reset_mock()
+            runner.run_once(limit=2)
+            self.assertEqual(visited, ['op-0', 'op-1', 'op-2', 'op-3'])
+            publish.assert_called_once_with('ready')
+            publish.reset_mock()
+            # Next tick wraps back to the beginning without starving any VM.
+            runner.run_once(limit=2)
+            self.assertEqual(visited, ['op-0', 'op-1', 'op-2', 'op-3', 'op-0', 'op-1'])
+
+    def test_run_once_cleans_up_orphaned_attributes_for_deleted_vm_but_keeps_scope_conflicts(self):
+        from console.models.main import ComponentK8sAttributes
+        from console.services.vm_restore_journal import TrustedContext, VM_RESTORE_ACTIVE_OPERATION
+        from console.services.vm_restore_worker import VMJobRunner
+        from www.models.main import TenantServiceInfo
+
+        self.service.extend_method = 'vm'
+        self.service.save()
+        self.journal.create_operation(self.ctx,
+                                      'op-orphan',
+                                      'req-orphan',
+                                      'snapshot',
+                                      request={'name': 'snap-orphan', 'description': '', 'power_after': 'previous'})
+        # Create a non-vm component with a conflicting active pointer to ensure real scope conflicts aren't deleted.
+        conflict_svc = TenantServiceInfo.objects.create(tenant_id='tenant-a',
+                                                        service_id='service-non-vm',
+                                                        service_alias='app-non-vm',
+                                                        service_region='region-a',
+                                                        service_key='k-non-vm',
+                                                        extend_method='stateless_singleton')
+        self.journal.create_operation(TrustedContext(conflict_svc),
+                                      'op-conflict',
+                                      'req-conflict',
+                                      'snapshot',
+                                      request={'name': 'snap-conflict', 'description': '', 'power_after': 'previous'})
+        # Rebind the attributes to a non-existent service_id to simulate historical leaked rows after deletion.
+        orphan_service_id = 'service-deleted-orphan'
+        ComponentK8sAttributes.objects.filter(component_id=self.service.service_id).update(component_id=orphan_service_id)
+
+        runner = VMJobRunner(journal=self.journal, driver=object(), owner='worker-orphan', clock=lambda: 100)
+        with self.assertLogs('default', level='WARNING') as logs:
+            runner.run_once(limit=16)
+        self.assertFalse(ComponentK8sAttributes.objects.filter(component_id=orphan_service_id).exists())
+        self.assertTrue(
+            ComponentK8sAttributes.objects.filter(component_id='service-non-vm', name=VM_RESTORE_ACTIVE_OPERATION).exists())
+        self.assertTrue(any('vm_job_orphan_cleaned' in entry for entry in logs.output))
+        self.assertTrue(any('vm_job_scope_conflict' in entry for entry in logs.output))

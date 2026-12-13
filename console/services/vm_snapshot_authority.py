@@ -1,6 +1,6 @@
 """Consume the frozen snapshot readback25b191 contract, with no Go epoch."""
 from console.services.vm_restore_journal import (HASH, SnapshotTerminalEvidence, ServerGoContext, identifier, integer, require,
-                                                 validate_manifest)
+                                                 snapshot_cancelled_ack_hash, validate_manifest)
 
 
 class SnapshotProofPending(Exception):
@@ -78,4 +78,24 @@ def terminal_evidence(context, operation, manifest, raw):
     return SnapshotTerminalEvidence(context.identity[1], context.identity[2], context.identity[3], raw['namespace'],
                                     operation['operation_id'], raw['core_hash'], operation['execution_epoch'], True, True,
                                     'runtime_verified', 'snapshot_operation_history', raw['finalized_control_revision'], False,
+                                    raw['fence_cleared'])
+
+
+def cancelled_terminal_evidence(context, operation, raw):
+    source_context(operation, raw)
+    if not raw['finalized'] or not raw['cancelled']:
+        return None
+    if any(key not in raw for key in ('finalized_control_revision', 'manifest_document_hash')):
+        raise SnapshotProofPending()
+    integer(raw['finalized_control_revision'], 1, 2**64 - 1)
+    expected_hash = snapshot_cancelled_ack_hash(operation['operation_id'], raw['core_hash'])
+    require(raw['manifest_acked'] and raw['manifest_id'] == operation['operation_id']
+            and raw['manifest_document_hash'] == expected_hash and not raw['deleted']
+            and raw.get('error_code', '') in ('', 'vm_snapshot_native_failed')
+            and not operation['snapshot_uid'] and not operation['document_hash'])
+    if raw['fence_owned']:
+        raise SnapshotProofPending()
+    return SnapshotTerminalEvidence(context.identity[1], context.identity[2], context.identity[3], raw['namespace'],
+                                    operation['operation_id'], raw['core_hash'], operation['execution_epoch'], True, True,
+                                    'cancelled', 'snapshot_operation_history', raw['finalized_control_revision'], False,
                                     raw['fence_cleared'])

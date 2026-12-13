@@ -5,12 +5,31 @@ import json
 
 from django.db import connections
 
-from console.services.vm_restore_journal import (JournalConflict, TERMINAL, VMRestoreJournal, canonical, require)
-from console.services.vm_snapshot_authority import (SnapshotProofPending, observation, source_context, terminal_evidence)
+from console.services.vm_restore_journal import (JournalConflict, SNAPSHOT_ERROR_CODE, SnapshotRejectionEvidence,
+                                                 VMRestoreJournal, canonical, is_terminal_operation, require,
+                                                 snapshot_cancelled_ack_hash)
+from console.services.vm_snapshot_authority import (SnapshotProofPending, cancelled_terminal_evidence, observation,
+                                                    source_context, terminal_evidence)
 from console.services.vm_snapshot_manifest_ack import (SnapshotCapacityEvidence, SnapshotManifestService, ready_action,
                                                        snapshot_prepare_body)
 from www.apiclient.regionapi import RegionInvokeApi
 from www.models.main import TenantServiceInfo, Tenants
+
+
+_DEFAULT_REJECTION_CODES = {
+    400: 'vm_snapshot_invalid_request',
+    403: 'vm_snapshot_forbidden',
+    404: 'vm_snapshot_not_found',
+    422: 'vm_snapshot_unsupported',
+}
+
+
+def _rejection_error_code(status, raw):
+    error = raw.get('error') if isinstance(raw, dict) else None
+    code = error.get('code') if isinstance(error, dict) else None
+    if isinstance(code, str) and SNAPSHOT_ERROR_CODE.fullmatch(code):
+        return code
+    return _DEFAULT_REJECTION_CODES.get(status, 'vm_snapshot_unsupported')
 
 
 class SnapshotJobRunner:
@@ -96,8 +115,29 @@ class SnapshotJobRunner:
                                                     operation['execution_epoch'], operation['revision'], '', self.clock())
         response, payload = self.client.create_vm_snapshot(*self._scope(context), body)
         status, raw = self._envelope(response, payload)
+        if status in (400, 403, 404, 422):
+            intent = operation.get('region_intent') or {}
+            if (not intent.get('core_hash') and not intent.get('namespace')
+                    and 'observation' not in operation and not operation.get('snapshot_uid')):
+                evidence = SnapshotRejectionEvidence(
+                    tenant_id=context.identity[1],
+                    service_id=context.identity[2],
+                    region=context.identity[3],
+                    operation_id=operation['operation_id'],
+                    execution_epoch=operation['execution_epoch'],
+                    http_status=status,
+                    error_code=_rejection_error_code(status, raw),
+                )
+                operation = self.journal.record_region_terminal(
+                    context, operation['operation_id'], self.owner, operation['execution_epoch'],
+                    operation['revision'], evidence, self.clock())
+                self.journal.release(context, operation['operation_id'], self.owner, operation['execution_epoch'],
+                                     operation['revision'], self.clock())
+                return
+            self._wait(context, operation, 'CONFLICT')
+            return
         if status != 202 or 'error' in raw:
-            self._wait(context, operation, 'CONFLICT' if status in (400, 403, 404, 409, 422) else 'REGION_UNKNOWN')
+            self._wait(context, operation, 'CONFLICT' if status == 409 else 'REGION_UNKNOWN')
             return
         operation = self._record(context, operation, raw)
         self._wait(context, operation)
@@ -105,7 +145,16 @@ class SnapshotJobRunner:
     def process(self, context, operation_id):
         require(not connections[context.identity[4]].in_atomic_block)
         current = self.journal.read_operation(context, operation_id)
-        if current['kind'] != 'snapshot' or current['phase'] in TERMINAL or current['retry_at'] > self.clock():
+        if current['kind'] != 'snapshot':
+            return
+        if is_terminal_operation(current):
+            if self.journal.active_operation(context) == operation_id and (
+                    current['lease_until'] <= self.clock() or current['lease_owner'] == self.owner):
+                operation = self.journal.claim(context, operation_id, self.owner, current['revision'], self.clock(), 30)
+                self.journal.release(context, operation_id, self.owner, operation['execution_epoch'], operation['revision'],
+                                     self.clock())
+            return
+        if current['retry_at'] > self.clock():
             return
         if current['error_code'] == 'CONFLICT':
             return
@@ -140,11 +189,19 @@ class SnapshotJobRunner:
                 self._wait(context, operation, 'REGION_UNKNOWN')
                 return
             operation = self._record(context, operation, raw)
-            if raw.get('error_code'):
-                self._wait(context, operation)
-                return
             if raw['finalized']:
-                if not operation['snapshot_uid']:
+                if raw.get('cancelled'):
+                    evidence = cancelled_terminal_evidence(context, operation, raw)
+                    if evidence is not None:
+                        operation = self.journal.record_region_terminal(
+                            context, operation_id, self.owner, operation['execution_epoch'], operation['revision'], evidence,
+                            self.clock())
+                        self.journal.release(context, operation_id, self.owner, operation['execution_epoch'],
+                                             operation['revision'], self.clock())
+                    else:
+                        self._wait(context, operation)
+                    return
+                if raw.get('error_code') or not operation['snapshot_uid']:
                     self._wait(context, operation)
                     return
                 manifest = self.journal.read_manifest(context, operation['snapshot_uid'], operation['document_hash'])
@@ -158,11 +215,36 @@ class SnapshotJobRunner:
                 else:
                     self._wait(context, operation)
                 return
+            if raw.get('error_code') and raw.get('error_code') != 'vm_snapshot_native_failed':
+                self._wait(context, operation)
+                return
             if not raw['fence_owned'] or raw['fence_cleared']:
                 self._wait(context, operation)
                 return
             body = dict(operation_id=operation_id, core_hash=raw['core_hash'], request_id=operation_id)
-            if raw['ready_to_use']:
+            if raw.get('cancelled') and not operation['snapshot_uid']:
+                if raw.get('cleanup_complete', True) is not True or not raw['source_lock_clear']:
+                    self._wait(context, operation)
+                    return
+                ack_hash = snapshot_cancelled_ack_hash(operation_id, raw['core_hash'])
+                body = dict(operation_id=operation_id,
+                            request_id=operation_id,
+                            core_hash=raw['core_hash'],
+                            manifest_id=snapshot_prepare_body(operation)['manifest_id'],
+                            manifest_document_hash=ack_hash,
+                            ack_kind='cancelled')
+                want_running = raw['was_running'] and operation['request']['power_after'] == 'previous'
+                if want_running:
+                    action = 'finalize' if raw['source_running'] else 'resume' if raw['source_stopped'] else None
+                else:
+                    action = 'finalize' if raw['source_stopped'] else None
+                if action is None:
+                    self._wait(context, operation)
+                    return
+            elif (raw.get('error_code') == 'vm_snapshot_native_failed' or raw.get('phase') == 'cancelling') and not operation[
+                    'snapshot_uid']:
+                action = 'cancel'
+            elif raw['ready_to_use']:
                 store = SnapshotManifestService(self.journal)
                 capacities = self._capacities(context, raw)
                 if not operation['snapshot_uid']:
@@ -191,7 +273,12 @@ class SnapshotJobRunner:
             response, payload = self.client.command_vm_snapshot(*scope, operation['request']['name'], action, body)
             status, result = self._envelope(response, payload)
             if status != 202 or 'error' in result:
-                self._wait(context, operation, 'CONFLICT' if status in (400, 403, 404, 422) else 'REGION_UNKNOWN')
+                err_obj = result.get('error') if isinstance(result.get('error'), dict) else {}
+                err_code = str(err_obj.get('code') or '')
+                if status == 409 and err_code in ('vm_snapshot_pending', 'vm_restore_pending'):
+                    self._wait(context, operation, 'DEPENDENCY_PENDING')
+                else:
+                    self._wait(context, operation, 'CONFLICT' if status in (400, 403, 404, 422) else 'REGION_UNKNOWN')
                 return
             operation = self._record(context, operation, result)
             self._wait(context, operation)

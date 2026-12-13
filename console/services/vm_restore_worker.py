@@ -13,7 +13,8 @@ from django.db import close_old_connections
 from console.models.main import ComponentK8sAttributes
 from console.services import vm_job_health
 from console.services.vm_restore_journal import (JournalConflict, TrustedContext, VMRestoreJournal, VM_RESTORE_ACTIVE_OPERATION,
-                                                 TERMINAL)
+                                                 TERMINAL, is_terminal_operation)
+from console.utils.vm_restore_attributes import is_private_vm_attribute
 from www.apiclient.regionapi import RegionInvokeApi
 from www.models.main import TenantServiceInfo, Tenants
 
@@ -67,6 +68,7 @@ class VMJobRunner:
         self.snapshot_client = snapshot_client
         self.snapshot_factory = snapshot_factory
         self.explicit_driver = driver is not None
+        self._last_pk = 0
 
     def process(self, context, operation_id):
         current = self.journal.read_operation(context, operation_id)
@@ -80,7 +82,7 @@ class VMJobRunner:
             factory(self.journal, self.snapshot_client, self.owner, self.clock).process(context, operation_id)
             return
         now = self.clock()
-        if current['phase'] in TERMINAL or current['retry_at'] > now:
+        if is_terminal_operation(current) or current['retry_at'] > now:
             return
         op = self.journal.claim(context, operation_id, self.owner, current['revision'], now, 30)
         try:
@@ -108,10 +110,33 @@ class VMJobRunner:
                              retry_at=self.clock() + 30,
                              error_code=code)
 
+    @staticmethod
+    def _cleanup_orphan_attributes(tenant_id, component_id):
+        orphan_pks = [
+            row.pk
+            for row in ComponentK8sAttributes.objects.filter(tenant_id=tenant_id, component_id=component_id)
+            if is_private_vm_attribute(row.name)
+        ]
+        if orphan_pks:
+            ComponentK8sAttributes.objects.filter(pk__in=orphan_pks).delete()
+
+    @staticmethod
+    def _publish_heartbeat():
+        try:
+            vm_job_health.publish('ready')
+        except (OSError, ValueError):
+            logger.warning('vm_job_heartbeat_unavailable', exc_info=True)
+
     def run_once(self, limit=16):
-        pointers = ComponentK8sAttributes.objects.filter(name=VM_RESTORE_ACTIVE_OPERATION).exclude(
-            attribute_value__contains='"operation_id":""').order_by('pk')[:limit]
+        base = ComponentK8sAttributes.objects.filter(name=VM_RESTORE_ACTIVE_OPERATION).exclude(
+            attribute_value__contains='"operation_id":""').order_by('pk')
+        pointers = list(base.filter(pk__gt=self._last_pk)[:limit])
+        if not pointers and self._last_pk > 0:
+            self._last_pk = 0
+            pointers = list(base[:limit])
+        self._last_pk = pointers[-1].pk if len(pointers) == limit else 0
         seen = set()
+        processed = 0
         for pointer in pointers:
             key = (pointer.tenant_id, pointer.component_id)
             if key in seen:
@@ -122,8 +147,15 @@ class VMJobRunner:
                                                  service_id=pointer.component_id,
                                                  extend_method='vm'))
             if len(services) != 1:
-                logger.warning('vm_job_scope_conflict')
+                if not TenantServiceInfo.objects.filter(service_id=pointer.component_id).exists():
+                    self._cleanup_orphan_attributes(pointer.tenant_id, pointer.component_id)
+                    logger.warning('vm_job_orphan_cleaned component_id=%s', pointer.component_id)
+                else:
+                    logger.warning('vm_job_scope_conflict')
                 continue
+            if processed > 0:
+                self._publish_heartbeat()
+            processed += 1
             try:
                 context = TrustedContext(services[0])
                 operation_id = self.journal.active_operation(context)

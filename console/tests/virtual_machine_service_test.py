@@ -1524,6 +1524,45 @@ class VirtualMachineServiceTests(TestCase):
         ):
             self.assertEqual("10.42.0.16", vms.get_vm_current_pod_ip(tenant, service))
 
+    def test_get_vm_current_pod_ip_ignores_non_running_stopped_pods(self):
+        tenant = SimpleNamespace(
+            tenant_name="demo-team",
+            enterprise_id="eid-demo"
+        )
+        service = SimpleNamespace(
+            service_region="demo-region",
+            service_alias="service-a",
+            extend_method="vm"
+        )
+
+        with mock.patch(
+            "console.services.virtual_machine.region_api.get_service_pods",
+            return_value={
+                "bean": {
+                    "new_pods": [
+                        {
+                            "pod_name": "virt-launcher-demo-1",
+                            "pod_ip": "10.42.0.20",
+                            "pod_status": "Succeeded"
+                        },
+                        {
+                            "pod_name": "virt-launcher-demo-2",
+                            "pod_ip": "10.42.0.21",
+                            "pod_status": "Failed"
+                        }
+                    ],
+                    "old_pods": [
+                        {
+                            "pod_name": "virt-launcher-demo-old",
+                            "pod_ip": "10.42.0.19",
+                            "pod_status": "Pending"
+                        }
+                    ]
+                }
+            }
+        ):
+            self.assertEqual("", vms.get_vm_current_pod_ip(tenant, service))
+
     def test_validate_vm_runtime_config_ignores_removed_network_fields(self):
         vms.validate_vm_runtime_config({
             "network_mode": "fixed",
