@@ -237,8 +237,6 @@ class DeliveryGateway:
         user = Users.objects.get(user_id=task.actor_id)
         plugin = manifest.get("platform_plugin")
         if plugin:
-            from console.services.platform_plugin_compatibility import ensure_compatible
-            ensure_compatible(manifest, tenant.enterprise_id, region.region_name)
             from console.models.main import EnterpriseUserPerm
             if not EnterpriseUserPerm.objects.filter(enterprise_id=tenant.enterprise_id, user_id=user.user_id).exists():
                 raise DeliveryError("平台插件仅允许平台管理员安装")

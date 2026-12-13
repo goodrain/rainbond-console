@@ -148,8 +148,6 @@ class MarketAppService(object):
 
         app_template, market_app = self.get_app_template(app_model_key, install_from_cloud, market_name, region, tenant, user,
                                                          version)
-        from console.services.platform_plugin_compatibility import ensure_compatible
-        ensure_compatible(app_template, tenant.enterprise_id, region.region_name)
         self._ensure_vm_template_allowed(tenant, region.region_name, app_template)
         preflight = market_install_preflight_service.run(tenant, region, app_template, check_images=False)
         if preflight.get("should_block"):
@@ -1876,18 +1874,18 @@ class MarketAppService(object):
         app.save()
 
     def json_rainbond_app(self, name: str, scope: str, tag_names: Any, describe: str, logo: str) -> str:
-        return json.dumps(
-            {
-                "名称": name,
-                "发布范围": "当前企业" if scope == "enterprise" else "团队",
-                "分类标签": ",".join(tag_names),
-                "简介": describe,
-                "LOGO": logo
-            },
-            ensure_ascii=False)
+        return json.dumps({
+            "名称": name,
+            "发布范围": "当前企业" if scope == "enterprise" else "团队",
+            "分类标签": ",".join(tag_names),
+            "简介": describe,
+            "LOGO": logo
+        },
+                          ensure_ascii=False)
 
     @transaction.atomic
-    def create_rainbond_app(self, enterprise_id: str, app_info: dict, app_id: str) -> Optional[RainbondCenterApp]:
+    def create_rainbond_app(self, enterprise_id: str, app_info: dict,
+                            app_id: str) -> Optional[RainbondCenterApp]:
         scope = app_info.get("scope")
         duplicate_apps = RainbondCenterApp.objects.filter(
             app_name=app_info.get("app_name"),

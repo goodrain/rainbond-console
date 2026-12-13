@@ -4,7 +4,6 @@ import json
 import os
 import sys
 import typing
-from contextlib import nullcontext
 from types import ModuleType
 from unittest import TestCase, mock
 
@@ -582,11 +581,6 @@ class ShareServiceCheckServiceSourceTestCase(TestCase):
 
 class ShareServiceCreateSnapshotPublishTestCase(TestCase):
     def setUp(self):
-        if self._testMethodName.startswith("test_create_share_info"):
-            coordination = mock.patch("console.services.cleanup_coordination.protect_region_references",
-                                      return_value=nullcontext())
-            coordination.start()
-            self.addCleanup(coordination.stop)
         self.tenant = mock.Mock(enterprise_id="eid", tenant_name="demo-team")
         self.team = mock.Mock(tenant_name="demo-team", tenant_id=1, enterprise_id="eid")
         self.user = mock.Mock(user_id=7)

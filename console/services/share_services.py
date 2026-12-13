@@ -556,13 +556,7 @@ class ShareService(object):
     def _build_platform_plugin_config(share_version_info: dict) -> Optional[dict]:
         if not share_version_info.get("is_platform_plugin", False):
             return None
-        from console.utils.platform_version import normalize_minimum
-        try:
-            minimum = normalize_minimum(share_version_info.get("min_rainbond_version"))
-        except ValueError as error:
-            raise ServiceHandleException(msg="invalid minimum Rainbond version", msg_show=str(error), status_code=400) from error
         config = {
-            **({"min_rainbond_version": minimum} if minimum else {}),
             "is_platform_plugin": True,
             "plugin_id": share_version_info.get("plugin_id", ""),
             "plugin_name": share_version_info.get("plugin_name", ""),
@@ -1186,7 +1180,6 @@ class ShareService(object):
     @transaction.atomic
     def create_share_info(self, tenant: Any, region_name: str, share_record: Any, share_team: Any, share_user: Any,
                           share_info: dict, use_force: bool, user_id: str) -> Tuple[int, str, Optional[dict]]:
-        self._build_platform_plugin_config(share_info.get("app_version_info", {}))
         # 开启事务
         sid = transaction.savepoint()
         try:

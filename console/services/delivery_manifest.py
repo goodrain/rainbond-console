@@ -221,15 +221,6 @@ def prepare(source, payload, template_id):
         if not all(plugin.get(field) for field in ("plugin_id", "plugin_name", "plugin_type", "entry_path")):
             raise DeliveryError("请填写完整的平台插件配置")
         manifest["platform_plugin"] = {**copy.deepcopy(plugin), "is_platform_plugin": True}
-        from console.utils.platform_version import normalize_minimum
-        try:
-            minimum = normalize_minimum(plugin.get("min_rainbond_version"))
-        except ValueError as error:
-            raise DeliveryError(str(error)) from error
-        if minimum:
-            manifest["platform_plugin"]["min_rainbond_version"] = minimum
-        else:
-            manifest["platform_plugin"].pop("min_rainbond_version", None)
     return manifest
 
 

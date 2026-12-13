@@ -77,8 +77,6 @@ class AppUpgrade(MarketApp):
         """
         components_keys: component keys that the user select.
         """
-        from console.services.platform_plugin_compatibility import ensure_compatible
-        ensure_compatible(app_template, enterprise_id, getattr(region, "region_name", ""))
         self.enterprise_id = enterprise_id
         self.tenant = tenant
         self.tenant_id = tenant.tenant_id
