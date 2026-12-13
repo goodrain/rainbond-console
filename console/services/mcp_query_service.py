@@ -768,6 +768,12 @@ class MCPQueryService(object):
         team = self._get_team_context(user, self._require_string(arguments, "team_name"))
         region_name = self._require_string(arguments, "region_name")
         self._get_region_by_name_context(user, region_name)
+        if not isinstance(getattr(team, "enterprise_id", None), str) or not team.enterprise_id.strip():
+            raise ServiceHandleException(
+                msg="team enterprise id unavailable",
+                msg_show="团队企业归属信息缺失，无法创建应用",
+                status_code=400,
+            )
         app_name = self._require_string(arguments, "app_name")
         app_note = arguments.get("app_note", "") or ""
         k8s_app = arguments.get("k8s_app", "") or ""
@@ -778,6 +784,7 @@ class MCPQueryService(object):
             app_note=app_note,
             username=self._get_username(user),
             k8s_app=k8s_app,
+            eid=team.enterprise_id,
         )
 
     def get_component_detail(self, user: Any, arguments: dict) -> dict:
@@ -5201,7 +5208,9 @@ class MCPQueryService(object):
                                            app_name: str,
                                            app_note: str,
                                            username: str,
-                                           k8s_app: str = "") -> Any:
+                                           k8s_app: str = "",
+                                           eid: Optional[str] = None) -> Any:
+        create_kwargs = {} if eid is None else {"eid": eid}
         auto_generated = not k8s_app
         if auto_generated:
             k8s_app = self._generate_k8s_app(team, region_name, app_name)
@@ -5215,6 +5224,7 @@ class MCPQueryService(object):
                     app_note,
                     username,
                     k8s_app=k8s_app,
+                    **create_kwargs,
                 )
             except ServiceHandleException as exc:
                 details = self._build_create_app_error_details(exc, app_name, k8s_app)
