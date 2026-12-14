@@ -108,9 +108,34 @@ class FileOperateMTLSTests(SimpleTestCase):
                 upstream.assert_not_called()
                 bundle.assert_not_called()
 
-    def test_malformed_configured_token_does_not_fall_back_to_certificate(self):
-        self.region.token = "invalid"
+    def test_legacy_bare_region_token_uses_mtls_when_complete_certificates_exist(self):
+        self.region.token = "a" * 32
         response, upstream, bundle = self.proxy(self.request())
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(upstream.call_args.args[1],
+                         "https://region.internal:8443/v2/file-operate/list?path=%2Fdata&pod_name=pod-a")
+        bundle.assert_called_once()
+        self.assertEqual(upstream.call_args.kwargs["cert"], ("/cache/client.pem", "/cache/client.key.pem"))
+        self.assertNotIn("Authorization", upstream.call_args.kwargs["headers"])
+        response.close()
+
+    def test_malformed_configured_token_fails_closed_without_mtls_or_with_extra_parts(self):
+        self.region.token = "Token too many parts"
+        response, upstream, bundle = self.proxy(self.request())
+        self.assertEqual(response.status_code, 503)
+        upstream.assert_not_called()
+        bundle.assert_not_called()
+
+        self.region.token = "invalid"
+        with mock.patch.object(self.region, "cert_file", ""):
+            response, upstream, bundle = self.proxy(self.request())
+        self.assertEqual(response.status_code, 503)
+        upstream.assert_not_called()
+        bundle.assert_not_called()
+
+        self.region.token = ""
+        with mock.patch.dict("os.environ", {"REGION_TOKEN": "invalid"}):
+            response, upstream, bundle = self.proxy(self.request())
         self.assertEqual(response.status_code, 503)
         upstream.assert_not_called()
         bundle.assert_not_called()
