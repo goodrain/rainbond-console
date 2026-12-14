@@ -72,6 +72,7 @@ MUTABLE_TOOL_POLICY: Dict[str, ToolAuditSpec] = {
     "rainbond_manage_component_ports": _write("medium", "component"),
     "rainbond_manage_component_probe": _write("medium", "component"),
     "rainbond_manage_component_storage": _write("medium", "component"),
+    "rainbond_manage_gateway_rules": _write("medium", "app", "app_gateway"),
     "rainbond_operate_app": _write("medium", "component", "component_runtime"),
     "rainbond_publish_snapshot_to_store": _write("medium", "app"),
     "rainbond_replace_component_package": _write("medium", "component"),
@@ -115,6 +116,7 @@ READ_ONLY_TOOL_POLICY: Dict[str, ToolAuditSpec] = {
     "rainbond_list_kubeblocks_engines": _read("team", "kubeblocks_engine"),
     "rainbond_get_kubeblocks_connection": _read("component", "kubeblocks_cluster"),
     "rainbond_get_cnb_build_capabilities": _read("team", "cnb_build"),
+    "rainbond_get_app_topology": _read("app", "app_topology"),
     "rainbond_validate_app_topology_plan": _read("app", "app_topology"),
 }
 
@@ -184,6 +186,7 @@ _MIXED_TOOL_READ_OPERATIONS: Dict[str, FrozenSet[str]] = {
     }),
     "rainbond_manage_component_probe": frozenset({"summary", "list", "view", "get", "detail"}),
     "rainbond_manage_component_dependency": frozenset({"summary", "list", "view"}),
+    "rainbond_manage_gateway_rules": frozenset({"summary", "list", "list_http", "list_tcp", "list_certificates", "view"}),
 }
 
 _MIXED_TOOL_RESOURCES = {
@@ -194,6 +197,7 @@ _MIXED_TOOL_RESOURCES = {
     "rainbond_manage_component_autoscaler": "component_autoscaler",
     "rainbond_manage_component_probe": "component_probe",
     "rainbond_manage_component_dependency": "component_dependency",
+    "rainbond_manage_gateway_rules": "app_gateway",
 }
 
 
@@ -209,10 +213,11 @@ def classify_tool(tool_name: str,
     action = _operation(arguments)
     if tool_name in _MIXED_TOOL_READ_OPERATIONS:
         resource_type = _MIXED_TOOL_RESOURCES[tool_name]
+        policy = MUTABLE_TOOL_POLICY[tool_name]
         if action in _MIXED_TOOL_READ_OPERATIONS[tool_name]:
-            return replace(_read("component", resource_type), action=action)
+            return replace(_read(policy.scope, resource_type), action=action)
         return replace(
-            MUTABLE_TOOL_POLICY[tool_name],
+            policy,
             resource_type=resource_type,
             action=action,
         )

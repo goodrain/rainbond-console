@@ -64,6 +64,7 @@ from console.services.service_services import base_service
 from console.services.share_services import share_service
 from console.services.source_component_service import source_component_service
 from console.services.team_services import team_services
+from console.services.topological_services import topological_service
 from console.services.upgrade_services import upgrade_service
 from console.utils.source_build_state import (
     build_compile_env_payload,
@@ -272,6 +273,7 @@ class MCPQueryService(object):
             self._tool_get_current_user(),
             self._tool_get_app_detail(),
             self._tool_get_app_health_overview(),
+            self._tool_get_app_topology(),
             self._tool_create_app(),
             self._tool_get_component_summary(),
             self._tool_get_component_detail(),
@@ -364,6 +366,7 @@ class MCPQueryService(object):
             self._tool_query_app_monitor(),
             self._tool_query_app_monitor_range(),
             self._tool_create_gateway_rules(),
+            self._tool_manage_gateway_rules(),
             self._tool_check_helm_app(),
             self._tool_build_helm_app(),
             self._tool_query_teams(),
@@ -438,6 +441,8 @@ class MCPQueryService(object):
             return self.get_app_detail(user, arguments)
         if name == "rainbond_get_app_health_overview":
             return self.get_app_health_overview(user, arguments)
+        if name == "rainbond_get_app_topology":
+            return self.get_app_topology(user, arguments)
         if name == "rainbond_create_app":
             return self.create_app(user, arguments)
         if name == "rainbond_get_component_summary":
@@ -628,6 +633,8 @@ class MCPQueryService(object):
             return self.query_app_monitor_range(user, arguments)
         if name == "rainbond_create_gateway_rules":
             return self.create_gateway_rules(user, arguments)
+        if name == "rainbond_manage_gateway_rules":
+            return self.manage_gateway_rules(user, arguments)
         if name == "rainbond_check_helm_app":
             return self.check_helm_app(user, arguments)
         if name == "rainbond_build_helm_app":
@@ -4505,6 +4512,205 @@ class MCPQueryService(object):
                                                  tcpdomain.get("rule_extensions"), tcpdomain.get("default_ip"))
             return data
         raise ServiceHandleException(msg="error parameters: protocol", msg_show="错误参数: protocol", status_code=400)
+
+    def get_app_topology(self, user: Any, arguments: dict) -> dict:
+        team, app = self._get_team_app_context(
+            user,
+            self._require_string(arguments, "team_name"),
+            self._require_string(arguments, "region_name"),
+            self._require_int(arguments, "app_id"),
+        )
+        graph = topological_service.get_group_topological_graph(
+            str(app.ID), app.region_name, team.tenant_name, team.enterprise_id
+        )
+        json_data = graph.get("json_data") or {}
+        json_svg = graph.get("json_svg") or {}
+
+        nodes: List[dict] = []
+        gateway_edges: List[dict] = []
+        statuses: List[str] = []
+        for service_id, item in json_data.items():
+            if not isinstance(item, dict):
+                continue
+            status = item.get("cur_status") or item.get("status") or "Unknown"
+            statuses.append(status)
+            is_internet = bool(item.get("is_internet"))
+            access_infos: List[str] = []
+            if is_internet:
+                try:
+                    access_infos = domain_service.get_component_access_infos(app.region_name, service_id) or []
+                except Exception:
+                    access_infos = []
+                gateway_edges.append({"source": "gateway", "target": service_id})
+            nodes.append({
+                "service_id": service_id,
+                "service_cname": item.get("service_cname") or service_id,
+                "service_alias": item.get("service_alias") or "",
+                "service_source": item.get("service_source") or "",
+                "status": status,
+                "status_cn": item.get("status_cn") or status,
+                "is_internet": is_internet,
+                "node_num": item.get("node_num", 0),
+                "component_memory": item.get("component_memory", 0),
+                "app_id": item.get("app_id", app.ID),
+                "access_infos": access_infos,
+            })
+
+        edges: List[dict] = []
+        node_ids = set(json_data.keys())
+        for source_id, targets in json_svg.items():
+            if source_id not in node_ids or not isinstance(targets, list):
+                continue
+            for target_id in targets:
+                if target_id and target_id in node_ids and target_id != source_id:
+                    edges.append({"source": source_id, "target": target_id})
+
+        return {
+            "team_name": team.tenant_name,
+            "region_name": app.region_name,
+            "app_id": app.ID,
+            "app_name": getattr(app, "group_name", ""),
+            "app_status": topological_service.get_app_status(statuses),
+            "nodes": nodes,
+            "edges": edges,
+            "gateway_edges": gateway_edges,
+            "json_data": json_data,
+            "json_svg": json_svg,
+        }
+
+    def manage_gateway_rules(self, user: Any, arguments: dict) -> Any:
+        team, app = self._get_team_app_context(
+            user,
+            self._require_string(arguments, "team_name"),
+            self._require_string(arguments, "region_name"),
+            self._require_int(arguments, "app_id"),
+        )
+        operation = self._require_string(arguments, "operation").strip().lower()
+        app_services = group_service.get_group_services(app.ID)
+        app_service_ids = {s.service_id for s in app_services}
+
+        if operation in ("summary", "list", "view"):
+            http_rules = [self._serialize_model_item(r) for r in (domain_service.get_http_rules_by_app_id(app.ID) or [])]
+            tcp_rules = [
+                self._serialize_model_item(r)
+                for r in (domain_service.get_tcp_rules_by_app_id(app.region_name, app.ID) or [])
+            ]
+            certs, cert_total = domain_service.get_certificate(team, 1, 50, region_name=app.region_name)
+            return {
+                "app_id": app.ID,
+                "http_rules": http_rules,
+                "tcp_rules": tcp_rules,
+                "certificates": certs,
+                "http_total": len(http_rules),
+                "tcp_total": len(tcp_rules),
+                "certificate_total": cert_total,
+            }
+
+        if operation == "list_http":
+            http_rules = [self._serialize_model_item(r) for r in (domain_service.get_http_rules_by_app_id(app.ID) or [])]
+            return {"app_id": app.ID, "items": http_rules, "total": len(http_rules)}
+
+        if operation == "list_tcp":
+            tcp_rules = [
+                self._serialize_model_item(r)
+                for r in (domain_service.get_tcp_rules_by_app_id(app.region_name, app.ID) or [])
+            ]
+            return {"app_id": app.ID, "items": tcp_rules, "total": len(tcp_rules)}
+
+        if operation == "list_certificates":
+            page = self._parse_int_with_default(arguments.get("page"), 1)
+            page_size = self._parse_int_with_default(arguments.get("page_size"), 20)
+            certs, total = domain_service.get_certificate(team, page, page_size, region_name=app.region_name)
+            return {"app_id": app.ID, "items": certs, "total": total, "page": page, "page_size": page_size}
+
+        if operation == "create_http":
+            return self.create_gateway_rules(user, {
+                "team_name": team.tenant_name,
+                "region_name": app.region_name,
+                "app_id": app.ID,
+                "protocol": "http",
+                "http": arguments.get("http") or {},
+            })
+
+        if operation == "create_tcp":
+            return self.create_gateway_rules(user, {
+                "team_name": team.tenant_name,
+                "region_name": app.region_name,
+                "app_id": app.ID,
+                "protocol": "tcp",
+                "tcp": arguments.get("tcp") or {},
+            })
+
+        if operation == "update_http":
+            http_rule_id = self._require_string(arguments, "http_rule_id")
+            existing = domain_service.get_http_rule_by_id(team.tenant_id, http_rule_id)
+            if not existing or existing.service_id not in app_service_ids:
+                raise ServiceHandleException(msg="http rule not found", msg_show="HTTP 路由策略不存在", status_code=404)
+            patch = dict(arguments.get("http") or {})
+            target_service_id = patch.get("service_id") or existing.service_id
+            service = self._get_service_in_team_app(team, app, target_service_id)
+            update_data: Dict[str, Any] = {}
+            if "domain_name" in patch and patch["domain_name"]:
+                update_data["domain_name"] = str(patch["domain_name"]).strip()
+            if "domain_path" in patch and patch["domain_path"] is not None:
+                update_data["domain_path"] = str(patch["domain_path"]).strip() or "/"
+            if "container_port" in patch and patch["container_port"] is not None:
+                update_data["container_port"] = int(patch["container_port"])
+            if "certificate_id" in patch and patch["certificate_id"] is not None:
+                update_data["certificate_id"] = int(patch["certificate_id"])
+                update_data["protocol"] = "https" if update_data["certificate_id"] else "http"
+            if "domain_header" in patch:
+                update_data["domain_heander"] = patch["domain_header"]
+            if "rule_extensions" in patch:
+                update_data["rule_extensions"] = patch["rule_extensions"]
+            updated = domain_service.update_httpdomain(team, service, http_rule_id, update_data)
+            return self._serialize_model_item(updated)
+
+        if operation == "delete_http":
+            http_rule_id = self._require_string(arguments, "http_rule_id")
+            existing = domain_service.get_http_rule_by_id(team.tenant_id, http_rule_id)
+            if not existing or existing.service_id not in app_service_ids:
+                raise ServiceHandleException(msg="http rule not found", msg_show="HTTP 路由策略不存在", status_code=404)
+            domain_service.unbind_httpdomain(team, app.region_name, http_rule_id)
+            return {"deleted": True, "http_rule_id": http_rule_id}
+
+        if operation == "update_tcp":
+            tcp_rule_id = self._require_string(arguments, "tcp_rule_id")
+            tcp_rules = domain_service.get_tcp_rules_by_app_id(app.region_name, app.ID) or []
+            existing_tcp = next((r for r in tcp_rules if getattr(r, "tcp_rule_id", None) == tcp_rule_id), None)
+            if not existing_tcp or existing_tcp.service_id not in app_service_ids:
+                raise ServiceHandleException(msg="tcp rule not found", msg_show="TCP 路由策略不存在", status_code=404)
+            patch = dict(arguments.get("tcp") or {})
+            target_service_id = patch.get("service_id") or existing_tcp.service_id
+            service = self._get_service_in_team_app(team, app, target_service_id)
+            end_point = self._require_tcp_endpoint(
+                {"end_point": patch.get("end_point") or existing_tcp.end_point}, "end_point"
+            )
+            container_port = int(patch.get("container_port") or existing_tcp.container_port)
+            protocol = str(patch.get("protocol") or getattr(existing_tcp, "protocol", "tcp") or "tcp")
+            rule_type = int(patch.get("type") if patch.get("type") is not None else getattr(existing_tcp, "type", 0))
+            code, msg = domain_service.update_tcpdomain(
+                team, user, service, end_point, container_port, tcp_rule_id, protocol, rule_type,
+                patch.get("rule_extensions"), patch.get("default_ip"),
+            )
+            if code != 200:
+                raise ServiceHandleException(msg=msg, msg_show=msg, status_code=code)
+            return {"updated": True, "tcp_rule_id": tcp_rule_id, "end_point": end_point, "container_port": container_port}
+
+        if operation == "delete_tcp":
+            tcp_rule_id = self._require_string(arguments, "tcp_rule_id")
+            tcp_rules = domain_service.get_tcp_rules_by_app_id(app.region_name, app.ID) or []
+            existing_tcp = next((r for r in tcp_rules if getattr(r, "tcp_rule_id", None) == tcp_rule_id), None)
+            if not existing_tcp or existing_tcp.service_id not in app_service_ids:
+                raise ServiceHandleException(msg="tcp rule not found", msg_show="TCP 路由策略不存在", status_code=404)
+            domain_service.unbind_tcpdomain(team, app.region_name, tcp_rule_id)
+            return {"deleted": True, "tcp_rule_id": tcp_rule_id}
+
+        raise ServiceHandleException(
+            msg=f"unsupported gateway operation: {operation}",
+            msg_show=f"不支持的网关操作: {operation}",
+            status_code=400,
+        )
 
     def check_helm_app(self, user: Any, arguments: dict) -> Any:
         team = self._get_team_context(user, self._require_string(arguments, "team_name"))
@@ -9323,6 +9529,56 @@ class MCPQueryService(object):
                 },
                 "required": ["team_name", "region_name", "app_id", "start", "end"]
             }
+        }
+
+    def _tool_get_app_topology(self) -> dict:
+        return {
+            "name": "rainbond_get_app_topology",
+            "description": (
+                "Get the complete application topology graph in one call, including component nodes, "
+                "runtime status, dependency edges, internet-exposed gateway edges, and external access URLs."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "team_name": {"type": "string"},
+                    "region_name": {"type": "string"},
+                    "app_id": {"type": "integer", "minimum": 1},
+                },
+                "required": ["team_name", "region_name", "app_id"],
+            },
+        }
+
+    def _tool_manage_gateway_rules(self) -> dict:
+        return {
+            "name": "rainbond_manage_gateway_rules",
+            "description": (
+                "Manage application gateway rules and TLS certificates: list/summary, create, update, "
+                "or delete HTTP/HTTPS and TCP/UDP routing rules."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "team_name": {"type": "string"},
+                    "region_name": {"type": "string"},
+                    "app_id": {"type": "integer", "minimum": 1},
+                    "operation": {
+                        "type": "string",
+                        "enum": [
+                            "summary", "list", "list_http", "list_tcp", "list_certificates",
+                            "create_http", "update_http", "delete_http",
+                            "create_tcp", "update_tcp", "delete_tcp",
+                        ],
+                    },
+                    "http_rule_id": {"type": "string"},
+                    "tcp_rule_id": {"type": "string"},
+                    "http": {"type": "object"},
+                    "tcp": {"type": "object"},
+                    "page": {"type": "integer", "minimum": 1},
+                    "page_size": {"type": "integer", "minimum": 1, "maximum": 100},
+                },
+                "required": ["team_name", "region_name", "app_id", "operation"],
+            },
         }
 
     def _tool_create_gateway_rules(self) -> dict:
