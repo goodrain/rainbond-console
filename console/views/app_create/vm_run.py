@@ -52,7 +52,46 @@ PUBLIC_VM_IMAGES = {
         "os_name": "CentOS Stream 9 DVD1"
     }
 }
-PUBLIC_VM_IMAGE_NAMES = set(PUBLIC_VM_IMAGES.keys())
+PUBLIC_VM_IMAGES_ARM64 = {
+    "ubuntu-22.04.5-lts-arm64": {
+        "url": (
+            "https://cdimage.ubuntu.com/releases/22.04/release/"
+            "ubuntu-22.04.5-live-server-arm64.iso"
+        ),
+        "os_name": "Ubuntu 22.04.5 LTS (ARM64)"
+    },
+    "debian-13.8.0-arm64": {
+        "url": (
+            "https://mirrors.tuna.tsinghua.edu.cn/debian-cd/current/arm64/iso-cd/"
+            "debian-13.8.0-arm64-netinst.iso"
+        ),
+        "os_name": "Debian 13.8.0 (ARM64)"
+    },
+    "centos-stream-9-dvd1-arm64": {
+        "url": (
+            "https://mirrors.tuna.tsinghua.edu.cn/centos-stream/9-stream/BaseOS/aarch64/iso/"
+            "CentOS-Stream-9-latest-aarch64-dvd1.iso"
+        ),
+        "os_name": "CentOS Stream 9 DVD1 (ARM64)"
+    }
+}
+PUBLIC_VM_IMAGES_BY_ARCH = {
+    "amd64": PUBLIC_VM_IMAGES,
+    "arm64": {
+        **PUBLIC_VM_IMAGES_ARM64,
+        "ubuntu-22.04.5-lts": PUBLIC_VM_IMAGES_ARM64["ubuntu-22.04.5-lts-arm64"],
+        "debian-13.4.0-standard": PUBLIC_VM_IMAGES_ARM64["debian-13.8.0-arm64"],
+        "debian-13-arm64": PUBLIC_VM_IMAGES_ARM64["debian-13.8.0-arm64"],
+        "centos-stream-9-dvd1": PUBLIC_VM_IMAGES_ARM64["centos-stream-9-dvd1-arm64"],
+    },
+}
+PUBLIC_VM_IMAGE_NAMES = set(PUBLIC_VM_IMAGES.keys()) | set(PUBLIC_VM_IMAGES_ARM64.keys())
+
+
+def resolve_public_vm_image(image_name: str, arch: str) -> Optional[dict]:
+    normalized_arch = (arch or "").strip().lower()
+    catalog = PUBLIC_VM_IMAGES_BY_ARCH.get(normalized_arch, PUBLIC_VM_IMAGES)
+    return catalog.get(image_name) or PUBLIC_VM_IMAGES_ARM64.get(image_name) or PUBLIC_VM_IMAGES.get(image_name)
 
 
 class VMRunCreateView(RegionTenantHeaderView):
@@ -105,6 +144,9 @@ class VMRunCreateView(RegionTenantHeaderView):
         except ValueError:
             return Response(general_message(400, "invalid VM image format", "不支持的虚拟机镜像格式"), status=400)
         boot_mode = request.data.get("boot_mode", "")
+        if isinstance(arch, str) and arch.strip().lower() == "arm64":
+            if not boot_mode or str(boot_mode).strip().lower() in ("bios", "legacy"):
+                boot_mode = "uefi"
         requested_os_name = request.data.get("os_name", "")
         os_family = request.data.get("os_family", "")
         login_method = request.data.get("login_method")
@@ -147,7 +189,7 @@ class VMRunCreateView(RegionTenantHeaderView):
         }
         asset_created = False
         restore_plan = None
-        public_vm_meta = PUBLIC_VM_IMAGES.get(image_name)
+        public_vm_meta = resolve_public_vm_image(image_name, arch)
         if has_import_source and not is_valid_vm_runtime_image_name(image_name):
             return Response(
                 general_message(

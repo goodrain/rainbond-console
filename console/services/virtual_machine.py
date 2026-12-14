@@ -70,6 +70,14 @@ VM_UBUNTU_NOBLE_QCOW2_URL = (
     "https://plugins.tos-cn-beijing.volces.com/vm/"
     "ubuntu-24.04-minimal-cloudimg-amd64.img"
 )
+VM_UBUNTU_NOBLE_ARM64_QCOW2_URL = (
+    "https://mirrors.nju.edu.cn/ubuntu-cloud-images/minimal/releases/noble/release/"
+    "ubuntu-24.04-minimal-cloudimg-arm64.img"
+)
+VM_UBUNTU_NOBLE_QCOW2_URLS_BY_ARCH = {
+    "amd64": VM_UBUNTU_NOBLE_QCOW2_URL,
+    "arm64": VM_UBUNTU_NOBLE_ARM64_QCOW2_URL,
+}
 VM_LOGIN_PASSWORD_MIN_LENGTH = 12
 VM_LOGIN_PASSWORD_MAX_LENGTH = 128
 VM_LOGIN_PASSWORD_ROUNDS = 500000
@@ -181,11 +189,13 @@ class VirtualMachineService(object):
             raise ValueError("VM password bootstrap is unavailable")
         username = ssh_username.strip()
         os_label = os_name.strip().lower()
+        normalized_arch = arch.strip().lower()
+        expected_example_url = VM_UBUNTU_NOBLE_QCOW2_URLS_BY_ARCH.get(normalized_arch)
         if (not VM_SSH_USERNAME_RE.fullmatch(username) or username.lower() == "root" or
                 os_family.strip().lower() != "linux" or
                 not any(marker in os_label for marker in VM_LINUX_OS_MARKERS) or
-                source_type != "url" or vm_url != VM_UBUNTU_NOBLE_QCOW2_URL or
-                image_format.strip().lower() != "qcow2" or arch.strip().lower() != "amd64" or
+                source_type != "url" or not expected_example_url or vm_url != expected_example_url or
+                image_format.strip().lower() != "qcow2" or
                 boot_mode.strip().lower() != "uefi"):
             raise ValueError("password login is limited to the Ubuntu 24.04 QCOW2 example")
         return {
