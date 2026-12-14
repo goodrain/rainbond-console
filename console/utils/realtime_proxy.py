@@ -6,6 +6,7 @@ import time
 from urllib.parse import quote, unquote, urlsplit
 
 import requests
+import urllib3
 from django.conf import settings
 from django.http import HttpResponse, HttpResponseBadRequest, StreamingHttpResponse
 from django.http.request import UnreadablePostError
@@ -137,6 +138,10 @@ def build_region_file_proxy_url(region_name, proxy_path, query_string=""):
         return target_url + ("?" + query_string if query_string else "")
 
 
+def _region_ssl_verify_enabled():
+    return os.environ.get("REGION_SSL_VERIFY", "false").lower() == "true"
+
+
 def _file_proxy_connection(region_name, proxy_path, query_string):
     region = region_repo.get_region_by_region_name(region_name)
     token = getattr(region, "token", "") or os.environ.get("REGION_TOKEN", "")
@@ -162,7 +167,15 @@ def _file_proxy_connection(region_name, proxy_path, query_string):
     target_url = configured_url.rstrip("/") + normalize_proxy_path(proxy_path)
     if query_string:
         target_url += "?" + query_string
-    return target_url, "", {"verify": ca_cert, "cert": (cert_file, key_file)}
+    # Match RegionApiBaseHttpClient's REGION_SSL_VERIFY policy: existing
+    # Rainbond cluster server certs share the CA subject without AKI, which
+    # OpenSSL 3 rejects as self-signed when strict server verification is on.
+    if _region_ssl_verify_enabled():
+        verify = ca_cert
+    else:
+        verify = False
+        urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+    return target_url, "", {"verify": verify, "cert": (cert_file, key_file)}
 
 
 def build_region_status_probe_url(api_host, token):

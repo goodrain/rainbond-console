@@ -17,7 +17,7 @@ class FileOperateMTLSTests(SimpleTestCase):
                                       ssl_ca_cert="/configured/ca.pem",
                                       cert_file="/configured/client.pem",
                                       key_file="/configured/client.key.pem")
-        patcher = mock.patch.dict("os.environ", {"REGION_TOKEN": "", "REGION_WS_PROXY_TARGET": ""})
+        patcher = mock.patch.dict("os.environ", {"REGION_TOKEN": "", "REGION_WS_PROXY_TARGET": "", "REGION_SSL_VERIFY": ""})
         patcher.start()
         self.addCleanup(patcher.stop)
         self.scope = ("tenant-a", "service-a")
@@ -51,7 +51,7 @@ class FileOperateMTLSTests(SimpleTestCase):
                                                          file_actor=7)
         return response, upstream, bundle
 
-    def test_certificate_region_uses_https_api_and_verified_client_bundle(self):
+    def test_certificate_region_uses_https_api_and_respects_region_ssl_verify_default(self):
         response, upstream, bundle = self.proxy(self.request())
         self.assertEqual(response.status_code, 200)
         self.assertEqual(b"".join(response.streaming_content), b"file-response")
@@ -59,7 +59,7 @@ class FileOperateMTLSTests(SimpleTestCase):
                          "https://region.internal:8443/v2/file-operate/list?path=%2Fdata&pod_name=pod-a")
         bundle.assert_called_once()
         self.assertEqual(bundle.call_args.args[1:], (self.region.ssl_ca_cert, self.region.cert_file, self.region.key_file))
-        self.assertEqual(upstream.call_args.kwargs["verify"], "/cache/ca.pem")
+        self.assertIs(upstream.call_args.kwargs["verify"], False)
         self.assertEqual(upstream.call_args.kwargs["cert"], ("/cache/client.pem", "/cache/client.key.pem"))
         headers = upstream.call_args.kwargs["headers"]
         for key in ("authorization", "cookie", "x-original-authorization", "host"):
@@ -68,6 +68,15 @@ class FileOperateMTLSTests(SimpleTestCase):
         self.assertEqual(headers["X-Rainbond-File-Service"], self.scope[1])
         self.assertEqual(headers["X-Rainbond-File-Actor"], "7")
         self.assertFalse(upstream.call_args.kwargs["allow_redirects"])
+        response.close()
+
+    def test_certificate_region_uses_ca_bundle_when_region_ssl_verify_enabled(self):
+        with mock.patch.dict("os.environ", {"REGION_SSL_VERIFY": "true"}):
+            response, upstream, bundle = self.proxy(self.request())
+        self.assertEqual(response.status_code, 200)
+        bundle.assert_called_once()
+        self.assertEqual(upstream.call_args.kwargs["verify"], "/cache/ca.pem")
+        self.assertEqual(upstream.call_args.kwargs["cert"], ("/cache/client.pem", "/cache/client.key.pem"))
         response.close()
 
     def test_configured_token_keeps_websocket_upstream_and_hides_browser_credentials(self):
@@ -140,7 +149,8 @@ class FileOperateMTLSTests(SimpleTestCase):
         response.close()
 
     def test_certificate_validation_failure_never_retries_with_verification_disabled(self):
-        with mock.patch.object(realtime_proxy.region_repo, "get_region_by_region_name", return_value=self.region), \
+        with mock.patch.dict("os.environ", {"REGION_SSL_VERIFY": "true"}), \
+                mock.patch.object(realtime_proxy.region_repo, "get_region_by_region_name", return_value=self.region), \
                 mock.patch.object(realtime_proxy, "materialize_certificate_bundle",
                                   return_value=("/cache/ca.pem", "/cache/client.pem", "/cache/client.key.pem")), \
                 mock.patch.object(realtime_proxy.requests, "request",
