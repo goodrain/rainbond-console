@@ -142,15 +142,35 @@ def _region_ssl_verify_enabled():
     return os.environ.get("REGION_SSL_VERIFY", "false").lower() == "true"
 
 
+def _has_complete_mtls_credentials(region):
+    configured_url = getattr(region, "url", "") or ""
+    configured = urlsplit(configured_url)
+    if (configured.scheme != "https" or not configured.hostname or configured.username is not None
+            or configured.password is not None or configured.query or configured.fragment):
+        return False
+    materials = tuple(getattr(region, name, "") for name in ("ssl_ca_cert", "cert_file", "key_file"))
+    return all(materials)
+
+
 def _file_proxy_connection(region_name, proxy_path, query_string):
     region = region_repo.get_region_by_region_name(region_name)
-    token = getattr(region, "token", "") or os.environ.get("REGION_TOKEN", "")
-    if token:
-        # An explicitly configured token stays mandatory; a malformed token
-        # must not silently switch the deployment's authentication mode.
-        if len(token.split()) != 2:
+    region_token = (getattr(region, "token", "") or "").strip()
+    env_token = (os.environ.get("REGION_TOKEN", "") or "").strip()
+
+    if region_token:
+        parts = region_token.split()
+        if len(parts) == 2:
+            return build_region_file_proxy_url(region_name, proxy_path, query_string), region_token, {}
+        # Legacy Rainbond installs may store a bare 32-char token/UUID or
+        # placeholder in region_info.token even when the cluster authenticates
+        # via HTTPS mTLS client certificates. Use mTLS when complete cert
+        # credentials are configured; otherwise fail closed.
+        if len(parts) != 1 or not _has_complete_mtls_credentials(region):
             raise ValueError("file proxy credentials are not configured")
-        return build_region_file_proxy_url(region_name, proxy_path, query_string), token, {}
+    elif env_token:
+        if len(env_token.split()) != 2:
+            raise ValueError("file proxy credentials are not configured")
+        return build_region_file_proxy_url(region_name, proxy_path, query_string), env_token, {}
 
     # Client certificates are verified only by the main HTTPS API listener.
     # Neither a browser Host nor the websocket address may select this target.
