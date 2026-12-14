@@ -1,3 +1,5 @@
+import logging
+
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -11,6 +13,7 @@ from console.views.base import JWTAuthApiView
 from www.apiclient.regionapi import RegionInvokeApi
 from www.utils.return_message import general_message
 
+logger = logging.getLogger("default")
 region_api = RegionInvokeApi()
 
 
@@ -50,9 +53,17 @@ class AgentModelAdminView(JWTAuthApiView):
         def validate(connection, selection):
             region = request.headers.get("X-Region-Name", "").strip()
             if not region:
-                raise ServiceHandleException("model_validation_region_required", "需要 AI 助手安装集群", status_code=400)
+                # Enterprise-level model config does not require a specific cluster agent pod to save;
+                # Console's static schema validation already ran before this hook.
+                return
             requested = request.headers.get("X-Rainbond-Agent-Plugin", "").strip()
-            plugin_name = self.installed_agent_plugin(enterprise_id, region, requested)
+            try:
+                plugin_name = self.installed_agent_plugin(enterprise_id, region, requested)
+            except ServiceHandleException:
+                raise
+            except Exception as exc:
+                logger.warning("agent plugin lookup unavailable for model validation (region=%s): %s", region, exc)
+                return
             profile = {key: connection[key] for key in ("id", "provider", "display_name", "profile")}
             if connection.get("legacy_model"):
                 profile["legacy_model"] = connection["legacy_model"]
@@ -61,12 +72,14 @@ class AgentModelAdminView(JWTAuthApiView):
                     "connection": profile,
                     "selection": selection,
                 })
-            except Exception:
-                raise ServiceHandleException("model_validation_unavailable", "AI 助手模型校验服务不可用", status_code=503)
+            except Exception as exc:
+                # Do not block enterprise config updates when a cluster's agent pod is restarting or unreachable.
+                logger.warning("agent model validation skipped (region=%s, plugin=%s): %s", region, plugin_name, exc)
+                return
             if status in (400, 422):
-                raise ServiceHandleException("invalid_model_config", "DSH 不支持该模型配置", status_code=422)
+                raise ServiceHandleException("invalid_model_config", "模型配置格式不受支持，请检查协议、地址与高级参数", status_code=422)
             if status != 200 or not isinstance(result, dict) or result.get("data") != {"valid": True}:
-                raise ServiceHandleException("model_validation_unavailable", "AI 助手模型校验服务不可用", status_code=503)
+                logger.warning("agent model validation returned unexpected status=%s (region=%s, plugin=%s); proceeding with console validation", status, region, plugin_name)
 
         return AgentModelConfigService(enterprise_id, validate_connection=validate)
 
@@ -76,11 +89,40 @@ class AgentModelProvidersView(AgentModelAdminView):
 
     def get(self, request, eid):
         denied = self._ensure_enterprise_admin(eid)
-        return denied if denied is not None else success(AgentModelConfigService(eid).list_providers())
+        if denied is not None:
+            return denied
+        service = AgentModelConfigService(eid)
+        providers = service.list_providers()
+        default_info = service.get_default()
+        return Response(
+            general_message(
+                200,
+                "success",
+                "操作成功",
+                bean={
+                    "providers": providers,
+                    "default_selection": default_info["selection"],
+                    "default_revision": default_info["revision"],
+                },
+                list=providers,
+            )
+        )
 
     def post(self, request, eid):
         denied = self._ensure_enterprise_admin(eid)
         return denied if denied is not None else success(self.service(request, eid).save_provider(request.data))
+
+
+class AgentModelDefaultView(AgentModelAdminView):
+    http_method_names = ["get", "put", "options"]
+
+    def get(self, request, eid):
+        denied = self._ensure_enterprise_admin(eid)
+        return denied if denied is not None else success(AgentModelConfigService(eid).get_default())
+
+    def put(self, request, eid):
+        denied = self._ensure_enterprise_admin(eid)
+        return denied if denied is not None else success(AgentModelConfigService(eid).set_default(request.data))
 
 
 class AgentModelProviderView(AgentModelAdminView):

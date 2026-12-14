@@ -13,13 +13,14 @@ from console.services.agent_llm_config_service import agent_llm_config_service a
 
 PROVIDER_ID = re.compile(r"[a-z][a-z0-9_-]{0,63}\Z")
 CONNECTION_ID = re.compile(r"[a-f0-9]{32}\Z")
+REASONING_EFFORT_ID = re.compile(r"[a-zA-Z0-9._-]{1,32}\Z")
 PROTOCOLS = {"openai-completions", "openai-responses", "anthropic-messages"}
 PROFILE_FIELDS = {
     "api", "baseURL", "models", "modelOverrides", "defaultContextWindow", "defaultMaxTokens",
     "maxTokens", "defaultInput", "reasoning", "thinking", "reasoningEffort", "thinkingBudgets",
     "compat", "transport", "cacheRetention",
 }
-DEFAULT_STATE = '{"catalog_revision":0,"providers":{}}'
+DEFAULT_STATE = '{"catalog_revision":0,"providers":{},"default_selection":null,"default_revision":0}'
 
 
 def invalid(message):
@@ -93,30 +94,135 @@ class AgentModelConfigService:
         row.value = json.dumps(state, ensure_ascii=False)
         row.save(update_fields=["value"])
 
+    def _effective_api_key(self, provider, state=None, revision=None):
+        if state is not None and revision is not None:
+            if revision <= state.get("revoked_through", {}).get(provider.get("id"), 0):
+                return ""
+        decrypted = legacy._decrypt_api_key(provider.get("api_key", ""))
+        if provider.get("legacy_model") and not legacy.get_runtime_config()["OPENAI_API_KEY"]:
+            return ""
+        return decrypted
+
+    def _is_selection_valid_for_provider(self, selection, provider):
+        if not isinstance(selection, dict) or selection.get("connection_id") != provider.get("id"):
+            return False
+        if not self._effective_api_key(provider):
+            return False
+        model_id = selection.get("model_id")
+        if not isinstance(model_id, str) or not model_id.strip():
+            return False
+        profile = provider.get("profile") or {}
+        models = profile.get("models")
+        if provider.get("provider") == "custom" or isinstance(models, list):
+            ids = {item.get("id") for item in (models or []) if isinstance(item, dict)}
+            if model_id not in ids:
+                return False
+        return True
+
+    def _valid_default_selection(self, state, providers_by_id):
+        selection = state.get("default_selection")
+        if not isinstance(selection, dict):
+            return None
+        provider = providers_by_id.get(selection.get("connection_id"))
+        if not provider or not self._is_selection_valid_for_provider(selection, provider):
+            return None
+        return selection
+
     def _display(self, provider):
-        return {**{key: value for key, value in provider.items() if key != "api_key"},
-                "has_api_key": bool(legacy._decrypt_api_key(provider.get("api_key", "")))}
+        raw_key = provider.get("api_key", "")
+        decrypted = legacy._decrypt_api_key(raw_key)
+        legacy_cleared = bool(provider.get("legacy_model")) and not legacy.get_runtime_config()["OPENAI_API_KEY"]
+        has_api_key = bool(decrypted) and not legacy_cleared
+        api_key_invalid = bool(raw_key) and not decrypted and not legacy_cleared
+        result = {
+            **{key: value for key, value in provider.items() if key != "api_key"},
+            "has_api_key": has_api_key,
+        }
+        if api_key_invalid:
+            result["api_key_invalid"] = True
+        return result
 
     def list_providers(self):
         self.migrate_legacy()
         state = self._state()
         return [self._display(self._provider(key, rev)) for key, rev in state["providers"].items()]
 
+    def get_default(self):
+        self.migrate_legacy()
+        state = self._state()
+        providers_by_id = {key: self._provider(key, rev) for key, rev in state["providers"].items()}
+        return {
+            "selection": self._valid_default_selection(state, providers_by_id),
+            "revision": int(state.get("default_revision") or 0),
+        }
+
+    @transaction.atomic
+    def set_default(self, data):
+        if not isinstance(data, dict):
+            raise invalid("默认模型配置必须为对象")
+        row = self._state(write=True)
+        state = json.loads(row.value)
+        current_rev = int(state.get("default_revision") or 0)
+        check_revision(data.get("expected_revision"), current_rev)
+        raw_selection = data.get("selection")
+        if raw_selection is None:
+            next_selection = None
+        else:
+            if not isinstance(raw_selection, dict):
+                raise invalid("默认模型选择格式无效")
+            extra_keys = set(raw_selection.keys()) - {"connection_id", "model_id", "reasoning_effort"}
+            if extra_keys:
+                raise invalid("默认模型选择包含不支持的字段")
+            connection_id = raw_selection.get("connection_id")
+            model_id = raw_selection.get("model_id")
+            reasoning_effort = raw_selection.get("reasoning_effort")
+            if not isinstance(connection_id, str) or not CONNECTION_ID.fullmatch(connection_id):
+                raise invalid("模型供应商 ID 格式无效")
+            if not isinstance(model_id, str) or not model_id.strip() or len(model_id) > 200:
+                raise invalid("默认模型 ID 无效")
+            if reasoning_effort is not None and (
+                not isinstance(reasoning_effort, str) or not REASONING_EFFORT_ID.fullmatch(reasoning_effort)
+            ):
+                raise invalid("默认推理强度格式无效")
+            rev = state["providers"].get(connection_id)
+            if rev is None:
+                raise ServiceHandleException("model_provider_missing", "所选模型供应商不存在", status_code=404)
+            provider = self._provider(connection_id, rev)
+            next_selection = {
+                "connection_id": connection_id,
+                "model_id": model_id.strip(),
+                **({"reasoning_effort": reasoning_effort} if reasoning_effort else {}),
+            }
+            if not self._is_selection_valid_for_provider(next_selection, provider):
+                raise invalid("所选默认模型不可用或该供应商未配置有效 API Key")
+        state["default_selection"] = next_selection
+        state["default_revision"] = current_rev + 1
+        self._write_state(row, state)
+        return {
+            "selection": next_selection,
+            "revision": state["default_revision"],
+        }
+
     def runtime(self, provider_id=None, revision=None):
         self.migrate_legacy()
         state = self._state()
         if provider_id is not None:
             provider = self._provider(provider_id, revision)
-            revoked = revision <= state.get("revoked_through", {}).get(provider_id, 0)
-            key = "" if revoked else legacy._decrypt_api_key(provider["api_key"])
-            if provider.get("legacy_model") and not legacy.get_runtime_config()["OPENAI_API_KEY"]:
-                key = ""
+            key = self._effective_api_key(provider, state=state, revision=revision)
             return {**provider, "api_key": key}
-        providers = [self.runtime(key, rev) for key, rev in state["providers"].items()]
-        return {
+        raw_providers = {key: self._provider(key, rev) for key, rev in state["providers"].items()}
+        providers = [
+            {**provider, "api_key": self._effective_api_key(provider, state=state, revision=state["providers"][key])}
+            for key, provider in raw_providers.items()
+        ]
+        result = {
             "catalog_revision": state["catalog_revision"],
             "providers": providers,
         }
+        default_selection = self._valid_default_selection(state, raw_providers)
+        if default_selection is not None:
+            result["default_selection"] = default_selection
+        return result
 
     @transaction.atomic
     def save_provider(self, data, provider_id=None):
@@ -168,6 +274,14 @@ class AgentModelConfigService:
             key=self._key(provider_id, revision + 1), type="json",
             value=json.dumps(connection, ensure_ascii=False), enterprise_id=self.enterprise_id)
         providers[provider_id] = revision + 1
+        current_default = state.get("default_selection")
+        if (
+            isinstance(current_default, dict)
+            and current_default.get("connection_id") == provider_id
+            and not self._is_selection_valid_for_provider(current_default, connection)
+        ):
+            state["default_selection"] = None
+            state["default_revision"] = int(state.get("default_revision") or 0) + 1
         self._write_state(row, state)
         return self._display(connection)
 
@@ -218,4 +332,8 @@ class AgentModelConfigService:
         check_revision(expected_revision, revision)
         state.setdefault("revoked_through", {})[provider_id] = revision
         del state["providers"][provider_id]
+        current_default = state.get("default_selection")
+        if isinstance(current_default, dict) and current_default.get("connection_id") == provider_id:
+            state["default_selection"] = None
+            state["default_revision"] = int(state.get("default_revision") or 0) + 1
         self._write_state(row, state)

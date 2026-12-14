@@ -108,6 +108,33 @@ class AgentModelConfigServiceTest(TestCase):
         service.delete_provider(item["id"], 2)
         self.assertEqual(service.runtime()["providers"], [])
 
+    def test_explicit_default_model_lifecycle_and_legacy_display_sync(self):
+        from console.services.agent_llm_config_service import agent_llm_config_service as legacy
+
+        legacy.update_config({
+            "openai_api_key": "fixture-only", "openai_model": "legacy-model",
+            "openai_base_url": "http://127.0.0.1:1234/v1", "llm_provider": "deepseek",
+            "llm_thinking_enabled": True, "llm_reasoning_effort": "low",
+        })
+        service = AgentModelConfigService("enterprise-fixture")
+        self.assertTrue(service.list_providers()[0]["has_api_key"])
+        legacy.clear_config()
+        self.assertFalse(service.list_providers()[0]["has_api_key"])
+
+        profile = {"api": "openai-completions", "baseURL": "http://127.0.0.1:1234/v1",
+                   "models": [{"id": "first"}, {"id": "second"}]}
+        item = service.save_provider({"provider": "custom", "profile": profile, "api_key": "fixture"})
+        updated = service.set_default({
+            "expected_revision": 0,
+            "selection": {"connection_id": item["id"], "model_id": "second"},
+        })
+        self.assertEqual(updated["revision"], 1)
+        self.assertEqual(service.runtime()["default_selection"], {"connection_id": item["id"], "model_id": "second"})
+        self.assertEqual(service.get_default()["selection"], {"connection_id": item["id"], "model_id": "second"})
+        service.delete_provider(item["id"], 1)
+        self.assertNotIn("default_selection", service.runtime())
+        self.assertIsNone(service.get_default()["selection"])
+
 
 class AgentModelInstallationContractTest(TestCase):
     def test_admin_write_validates_against_the_exact_installed_agent_name(self):
@@ -158,3 +185,53 @@ class AgentModelInstallationContractTest(TestCase):
             with self.assertRaises(ServiceHandleException) as missing:
                 AgentModelAdminView.installed_agent_plugin("enterprise", "region", "rainbond-agent-ARM64")
             self.assertEqual(missing.exception.status_code, 404)
+
+    def test_empty_provider_list_returns_json_arrays_and_graceful_validation_degradation(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from rest_framework.test import APIRequestFactory, force_authenticate
+        from console.views.agent_model_config import AgentModelDefaultView, AgentModelProvidersView, region_api
+
+        user = SimpleNamespace(user_id=7, nick_name="Fixture", enterprise_id="enterprise-empty", is_authenticated=True)
+        get_request = APIRequestFactory().get("/console/enterprise/enterprise-empty/agent-model-providers")
+        force_authenticate(get_request, user=user)
+        with patch("console.views.base.TenantEnterprise.objects.filter"), \
+                patch("console.views.base.enterprise_user_perm_repo.is_admin", return_value=True), \
+                patch("console.views.base.user_services.list_roles", return_value=[]), \
+                patch("console.views.base.perms.list_enterprise_perm_codes_by_roles", return_value=[]):
+            empty_res = AgentModelProvidersView.as_view()(get_request, eid=user.enterprise_id)
+        self.assertEqual(empty_res.status_code, 200)
+        self.assertEqual(empty_res.data["data"]["list"], [])
+        self.assertEqual(empty_res.data["data"]["bean"]["providers"], [])
+        self.assertIsNone(empty_res.data["data"]["bean"]["default_selection"])
+
+        # Saving when agent validation endpoint is unreachable degrades gracefully to console static schema check.
+        post_request = APIRequestFactory().post(
+            "/console/enterprise/enterprise-empty/agent-model-providers",
+            {"provider": "deepseek-official", "api_key": "local-fixture-key"},
+            format="json", HTTP_X_REGION_NAME="region-fixture",
+        )
+        force_authenticate(post_request, user=user)
+        with patch("console.views.base.TenantEnterprise.objects.filter"), \
+                patch("console.views.base.enterprise_user_perm_repo.is_admin", return_value=True), \
+                patch("console.views.base.user_services.list_roles", return_value=[]), \
+                patch("console.views.base.perms.list_enterprise_perm_codes_by_roles", return_value=[]), \
+                patch.object(region_api, "list_plugins", return_value=({"status": 200}, {"list": [{"name": "rainbond-agent"}]})), \
+                patch.object(region_api, "validate_agent_model_config", side_effect=RuntimeError("pod restarting")):
+            post_res = AgentModelProvidersView.as_view()(post_request, eid=user.enterprise_id)
+        self.assertEqual(post_res.status_code, 200)
+        created_id = post_res.data["data"]["bean"]["id"]
+
+        put_default = APIRequestFactory().put(
+            "/console/enterprise/enterprise-empty/agent-model-default",
+            {"expected_revision": 0, "selection": {"connection_id": created_id, "model_id": "deepseek-flash"}},
+            format="json",
+        )
+        force_authenticate(put_default, user=user)
+        with patch("console.views.base.TenantEnterprise.objects.filter"), \
+                patch("console.views.base.enterprise_user_perm_repo.is_admin", return_value=True), \
+                patch("console.views.base.user_services.list_roles", return_value=[]), \
+                patch("console.views.base.perms.list_enterprise_perm_codes_by_roles", return_value=[]):
+            default_res = AgentModelDefaultView.as_view()(put_default, eid=user.enterprise_id)
+        self.assertEqual(default_res.status_code, 200)
+        self.assertEqual(default_res.data["data"]["bean"]["selection"]["model_id"], "deepseek-flash")

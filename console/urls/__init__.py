@@ -48,7 +48,7 @@ from console.views.agent_kubernetes import (
     AgentKubernetesEncryptionResetView,
 )
 from console.views.agent_model_config import (
-    AgentModelProviderView, AgentModelProvidersView, AgentModelRuntimeView,
+    AgentModelDefaultView, AgentModelProviderView, AgentModelProvidersView, AgentModelRuntimeView,
 )
 from console.views.agent_llm_config import (
     AgentLLMRuntimeConfigView,
@@ -730,6 +730,7 @@ urlpatterns = [
     re_path(r'^rainskills/access$', RainSkillsAccessView.as_view()),
     re_path(r'^enterprise/(?P<eid>[^/]+)/agent-model-providers$', AgentModelProvidersView.as_view()),
     re_path(r'^enterprise/(?P<eid>[^/]+)/agent-model-providers/(?P<connection_id>[a-f0-9]{32})$', AgentModelProviderView.as_view()),
+    re_path(r'^enterprise/(?P<eid>[^/]+)/agent-model-default$', AgentModelDefaultView.as_view()),
     re_path(r'^internal/agent-model-config/runtime$', AgentModelRuntimeView.as_view()),
     re_path(r'^internal/agent-llm-config/runtime$', AgentLLMRuntimeConfigView.as_view()),
     re_path(r'^internal/agent-mcp-credentials/runtime$', AgentMCPRuntimeCredentialsView.as_view()),
