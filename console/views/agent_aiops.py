@@ -157,17 +157,23 @@ def _check_enterprise_scope(request: Request, enterprise_id: str) -> Optional[Re
     return None
 
 
-def _ensure_region_encryption_key_best_effort(enterprise_id: str, region_name: str, user: Any) -> None:
-    """Best-effort check/persist of the Agent credential encryption key.
+def _ensure_region_encryption_key_best_effort(enterprise_id: str, region_name: str, user: Any) -> Optional[str]:
+    """Best-effort read/persist of the Agent credential encryption key.
 
-    Never raises and never logs key material.
+    Never raises and never logs key material. Returns the key string when
+    available so the internal auto-bootstrap endpoint can hot-load it into
+    Agent memory on first startup without requiring a manual restart.
     """
     try:
+        existing = platform_plugin_service.get_agent_credential_encryption_key_value(enterprise_id, region_name)
+        if existing:
+            return str(existing).strip()
         status = platform_plugin_service.get_agent_credential_encryption_key_status(enterprise_id, region_name)
         if isinstance(status, dict) and status.get("configured"):
-            return
+            return None
         key = secrets.token_hex(32)
         platform_plugin_service.store_agent_credential_encryption_key(enterprise_id, region_name, key, user)
+        return key
     except Exception as exc:
         logger.debug(
             "auto-bootstrap encryption key check skipped enterprise_id=%s region_name=%s error_type=%s",
@@ -175,6 +181,7 @@ def _ensure_region_encryption_key_best_effort(enterprise_id: str, region_name: s
             region_name,
             exc.__class__.__name__,
         )
+        return None
 
 
 def _format_iso_timestamp(value: Any) -> Optional[str]:
@@ -410,6 +417,7 @@ class AgentKubernetesAutoBootstrapView(APIView):
 
         items: List[Dict[str, Any]] = []
         errors: List[Dict[str, str]] = []
+        resolved_encryption_key: Optional[str] = None
 
         for region in target_regions:
             rname = str(getattr(region, "region_name", "") or "").strip()
@@ -418,7 +426,9 @@ class AgentKubernetesAutoBootstrapView(APIView):
                 continue
             context_id = "{}:readonly".format(rname) if credential_profile == READONLY_CREDENTIAL_PROFILE else rname
 
-            _ensure_region_encryption_key_best_effort(enterprise_id, rname, request.user)
+            region_key = _ensure_region_encryption_key_best_effort(enterprise_id, rname, request.user)
+            if region_key and not resolved_encryption_key:
+                resolved_encryption_key = region_key
 
             payload = {
                 "region_name": rname,
@@ -472,16 +482,20 @@ class AgentKubernetesAutoBootstrapView(APIView):
                 "kubeconfig": kubeconfig,
             })
 
+        response_bean: Dict[str, Any] = {
+            "enterprise_id": enterprise_id,
+            "items": items,
+            "errors": errors,
+        }
+        if resolved_encryption_key:
+            response_bean["encryption_key"] = resolved_encryption_key
+
         return Response(
             general_message(
                 200,
                 "success",
                 "获取成功",
-                bean={
-                    "enterprise_id": enterprise_id,
-                    "items": items,
-                    "errors": errors,
-                },
+                bean=response_bean,
             ),
             status=200,
         )
