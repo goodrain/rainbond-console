@@ -363,15 +363,16 @@ class AgentAIOpsViewsTests(SimpleTestCase):
                 is_outer_service=True,
             ),
         ]
-        deploy_dt = datetime.datetime(2026, 12, 10, 8, 30, 0)
+        deploy_start = datetime.datetime(2026, 12, 10, 8, 25, 0, tzinfo=datetime.timezone.utc)
+        deploy_end = datetime.datetime(2026, 12, 10, 8, 30, 0, tzinfo=datetime.timezone.utc)
         events = [
             SimpleNamespace(
                 ID=3, service_id="s-web", type="deploy", status="success", final_status="complete",
-                start_time=deploy_dt, end_time=deploy_dt,
+                start_time=deploy_start, end_time=deploy_end,
             ),
             SimpleNamespace(
                 ID=2, service_id="s-db", type="stop", status="success", final_status="complete",
-                start_time=deploy_dt, end_time=deploy_dt,
+                start_time=deploy_start, end_time=deploy_end,
             ),
         ]
 
@@ -401,7 +402,7 @@ class AgentAIOpsViewsTests(SimpleTestCase):
         self.assertEqual(by_sid["s-web"]["app_type_hint"], "web_api")
         self.assertEqual(by_sid["s-web"]["desired_status"], "running")
         self.assertEqual(by_sid["s-web"]["access_urls"], ["https://api.example.com/v1"])
-        self.assertEqual(by_sid["s-web"]["recent_deploy_at"], "2026-12-10T08:30:00")
+        self.assertEqual(by_sid["s-web"]["recent_deploy_at"], "2026-12-10T08:30:00Z")
         self.assertEqual(by_sid["s-web"]["app_id"], 101)
         self.assertEqual(by_sid["s-web"]["team_alias"], "演示团队")
         self.assertEqual(by_sid["s-web"]["namespace"], "custom-k8s-ns")
@@ -416,6 +417,41 @@ class AgentAIOpsViewsTests(SimpleTestCase):
         self.assertEqual(by_sid["s-ai"]["app_type_hint"], "ai_model")
         self.assertEqual(by_sid["s-ai"]["desired_status"], "deploying")
         self.assertEqual(by_sid["s-ai"]["app_id"], 102)
+
+    def test_deploy_event_timestamp_timezone_and_active_cap(self):
+        from console.views.agent_aiops import (
+            _derive_desired_status,
+            _format_iso_timestamp,
+            _is_deploy_event,
+        )
+
+        # Config/update events must be recognized as deploy/rollout events
+        for ev_type in ("callback-update", "vertical_upgrade", "modify_probe", "update_env", "scale"):
+            self.assertTrue(_is_deploy_event(SimpleNamespace(type=ev_type)))
+
+        # Naive CST timestamp must convert cleanly to UTC ISO-8601 ("Z")
+        cst_tz = datetime.timezone(datetime.timedelta(hours=8))
+        with mock.patch("console.views.agent_aiops._get_console_timezone", return_value=cst_tz):
+            self.assertEqual(_format_iso_timestamp("2026-12-15 18:35:00"), "2026-12-15T10:35:00Z")
+            self.assertEqual(
+                _format_iso_timestamp(datetime.datetime(2026, 12, 15, 18, 35, 0)),
+                "2026-12-15T10:35:00Z",
+            )
+
+        now_utc = datetime.datetime(2026, 12, 15, 10, 40, 0, tzinfo=datetime.timezone.utc)
+        svc = SimpleNamespace(create_status="complete", min_node=1)
+        # Fresh in-progress build (5m ago) -> deploying
+        fresh_build = SimpleNamespace(
+            type="build", status="", final_status="",
+            start_time=now_utc - datetime.timedelta(minutes=5),
+        )
+        self.assertEqual(_derive_desired_status(svc, None, fresh_build, now_utc), "deploying")
+        # Stale stuck event from 3 hours ago with empty final_status -> must NOT stay deploying forever
+        stuck_build = SimpleNamespace(
+            type="build", status="", final_status="",
+            start_time=now_utc - datetime.timedelta(hours=3),
+        )
+        self.assertEqual(_derive_desired_status(svc, None, stuck_build, now_utc), "running")
 
     def test_team_members_resolves_enterprise_admin_and_can_write_flags(self):
         request = self.factory.get("/console/internal/aiops/team-members?enterprise_id=eid-1&team_name=demo-team")

@@ -116,13 +116,18 @@ _DEPLOY_EVENT_TYPES = frozenset({
     "build",
     "upgrade",
     "callback",
+    "callback-update",
     "create",
     "restart",
     "start",
     "rollback",
     "market_sync",
     "app_upgrade",
+    "vertical_upgrade",
+    "horizontal_upgrade",
 })
+
+_ACTIVE_DEPLOY_EVENT_MAX_AGE_SECONDS = 20 * 60
 
 _STOP_EVENT_TYPES = frozenset({
     "stop",
@@ -186,11 +191,55 @@ def _ensure_region_encryption_key_best_effort(enterprise_id: str, region_name: s
         return None
 
 
+def _get_console_timezone() -> datetime.tzinfo:
+    try:
+        from django.utils import timezone as dj_timezone
+        tz = dj_timezone.get_default_timezone()
+        if tz is not None:
+            return tz
+    except Exception:
+        pass
+    return datetime.datetime.now().astimezone().tzinfo or datetime.timezone.utc
+
+
+def _parse_to_utc_datetime(value: Any) -> Optional[datetime.datetime]:
+    if value is None:
+        return None
+    dt: Optional[datetime.datetime] = None
+    if isinstance(value, datetime.datetime):
+        dt = value
+    else:
+        text = str(value).strip()
+        if not text:
+            return None
+        normalized = text[:-1] + "+00:00" if text.endswith(("Z", "z")) else text
+        try:
+            dt = datetime.datetime.fromisoformat(normalized)
+        except ValueError:
+            for fmt in ("%Y-%m-%d %H:%M:%S.%f", "%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S"):
+                try:
+                    dt = datetime.datetime.strptime(text, fmt)
+                    break
+                except ValueError:
+                    continue
+            if dt is None:
+                return None
+
+    if dt.tzinfo is None:
+        local_tz = _get_console_timezone()
+        if hasattr(local_tz, "localize"):
+            dt = local_tz.localize(dt)
+        else:
+            dt = dt.replace(tzinfo=local_tz)
+    return dt.astimezone(datetime.timezone.utc)
+
+
 def _format_iso_timestamp(value: Any) -> Optional[str]:
     if value is None:
         return None
-    if isinstance(value, datetime.datetime):
-        return value.isoformat()
+    dt = _parse_to_utc_datetime(value)
+    if dt is not None:
+        return dt.replace(microsecond=0).isoformat().replace("+00:00", "Z")
     text = str(value).strip()
     return text or None
 
@@ -201,7 +250,23 @@ def _is_deploy_event(event: Any) -> bool:
         return False
     if event_type in _DEPLOY_EVENT_TYPES:
         return True
-    return any(token in event_type for token in ("deploy", "build", "upgrade", "rollback", "start", "restart"))
+    return any(
+        token in event_type
+        for token in (
+            "deploy",
+            "build",
+            "upgrade",
+            "rollback",
+            "start",
+            "restart",
+            "update",
+            "scale",
+            "probe",
+            "port",
+            "env",
+            "volume",
+        )
+    )
 
 
 def _build_service_access_urls(domains: Iterable[Any]) -> List[str]:
@@ -292,10 +357,25 @@ def _infer_app_type_hint(
     return "web_api"
 
 
+def _is_event_actively_in_progress(event: Any, now_utc: Optional[datetime.datetime] = None) -> bool:
+    if event is None:
+        return False
+    final_status = str(getattr(event, "final_status", "") or "").strip()
+    if final_status:
+        return False
+    start_utc = _parse_to_utc_datetime(getattr(event, "start_time", None))
+    if start_utc is None:
+        return True
+    ref_now = now_utc or datetime.datetime.now(datetime.timezone.utc)
+    age_seconds = (ref_now - start_utc).total_seconds()
+    return -300 <= age_seconds <= _ACTIVE_DEPLOY_EVENT_MAX_AGE_SECONDS
+
+
 def _derive_desired_status(
     service: Any,
     tenant_region: Any,
     latest_event: Any,
+    now_utc: Optional[datetime.datetime] = None,
 ) -> str:
     create_status = str(getattr(service, "create_status", "") or "").strip().lower()
     if create_status == "creating":
@@ -304,8 +384,7 @@ def _derive_desired_status(
     if latest_event is not None:
         event_type = str(getattr(latest_event, "type", "") or "").strip().lower()
         event_status = str(getattr(latest_event, "status", "") or "").strip().lower()
-        final_status = str(getattr(latest_event, "final_status", "") or "").strip().lower()
-        if not final_status and _is_deploy_event(latest_event):
+        if _is_deploy_event(latest_event) and _is_event_actively_in_progress(latest_event, now_utc):
             return "deploying"
         if event_type in _STOP_EVENT_TYPES and event_status == "success":
             return "stopped"
@@ -624,6 +703,7 @@ class AgentAIOpsResourceMapView(APIView):
             pass
 
         items: List[Dict[str, Any]] = []
+        now_utc = datetime.datetime.now(datetime.timezone.utc)
         for svc in services:
             tenant = tenant_by_id.get(svc.tenant_id)
             if not tenant:
@@ -639,10 +719,13 @@ class AgentAIOpsResourceMapView(APIView):
 
             recent_deploy_at = None
             if latest_deploy_event is not None:
-                recent_deploy_at = _format_iso_timestamp(
-                    getattr(latest_deploy_event, "start_time", None)
-                    or getattr(latest_deploy_event, "end_time", None)
-                )
+                if _is_event_actively_in_progress(latest_deploy_event, now_utc):
+                    recent_deploy_at = _format_iso_timestamp(now_utc)
+                else:
+                    recent_deploy_at = _format_iso_timestamp(
+                        getattr(latest_deploy_event, "end_time", None)
+                        or getattr(latest_deploy_event, "start_time", None)
+                    )
 
             component_name = (
                 getattr(svc, "service_cname", "")
@@ -688,7 +771,7 @@ class AgentAIOpsResourceMapView(APIView):
                 "service_source": service_source,
                 "extend_method": extend_method,
                 "region_name": svc.service_region,
-                "desired_status": _derive_desired_status(svc, tenant_region, latest_event),
+                "desired_status": _derive_desired_status(svc, tenant_region, latest_event, now_utc),
                 "access_urls": access_urls,
                 "app_type_hint": _infer_app_type_hint(svc, app, svc_ports, access_urls),
                 "recent_deploy_at": recent_deploy_at,
