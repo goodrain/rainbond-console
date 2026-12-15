@@ -1,5 +1,6 @@
 """Template lifecycle. No snapshot APIs, models, IDs or browser-side state."""
 import copy
+import time
 import uuid
 from urllib.parse import quote
 from django.db import transaction
@@ -19,6 +20,8 @@ def scope_of(template):
 
 
 class DeliveryService:
+    sync_stale_timeout_seconds = 1800
+
     def __init__(self, models=None, gateway=None):
         self.repo = DeliveryRepository(models)
         self.m = self.repo.models
@@ -199,10 +202,14 @@ class DeliveryService:
                         task.result = self.gateway.publish_catalog(task)
             except DeliveryError as error:
                 task.status, task.error = "failed", error.message[:256]
-            except Exception:
-                # Upstream bodies may contain registry credentials. Only safe errors reach UI/audit.
-                task.status = "failed"
-                task.error = "任务执行失败，请检查组件事件或重试任务"
+            except Exception as error:
+                # Upstream bodies may contain registry credentials. Only safe UI errors reach UI/audit.
+                msg_show = getattr(error, "msg_show", "")
+                if isinstance(msg_show, str) and msg_show.strip() and getattr(error, "status_code", None):
+                    task.status, task.error = "failed", msg_show.strip()[:256]
+                else:
+                    task.status = "failed"
+                    task.error = "任务执行失败，请检查组件事件或重试任务"
             task.save(update_fields=["status", "payload", "result", "error", "updated_at"])
             if task.kind == "catalog_publish":
                 self.m.DeliveryListingRequest.objects.filter(publication_task=task).update(publication_status={
@@ -212,12 +219,15 @@ class DeliveryService:
 
     def _advance_sync(self, task):
         task.status = "running"
+        now = time.time()
         for item in task.items.order_by("key"):
             if item.status in ("success", "failed"):
                 continue
             try:
                 if item.status == "queued":
-                    item.result = self.gateway.dispatch(task, item)
+                    dispatched = dict(self.gateway.dispatch(task, item) or {})
+                    dispatched["dispatched_at"] = int(now)
+                    item.result = dispatched
                     item.remote_id = item.result["share_id"]
                     item.event_id = item.result.get("event_id", "")
                     item.status = "syncing"
@@ -225,6 +235,9 @@ class DeliveryService:
                     state = self.gateway.status(task, item).get("status", "")
                     if state in ("success", "failure", "failed", "timeout"):
                         item.status = "success" if state == "success" else "failed"
+                    elif not state and self._is_sync_item_stale(task, item, now):
+                        item.status = "failed"
+                        item.error = "组件产物同步超时，未收到构建节点状态反馈，请重试"
             except DeliveryError as error:
                 item.status, item.error = "failed", error.message[:256]
             except Exception:
@@ -235,6 +248,20 @@ class DeliveryService:
             task.status = "failed"
         elif states and all(state == "success" for state in states):
             task.status = "succeeded"
+
+    def _is_sync_item_stale(self, task, item, now):
+        timeout = getattr(self, "sync_stale_timeout_seconds", 1800)
+        if not timeout or timeout <= 0:
+            return False
+        started = None
+        if isinstance(item.result, dict) and item.result.get("dispatched_at") is not None:
+            try:
+                started = float(item.result["dispatched_at"])
+            except (TypeError, ValueError):
+                started = None
+        if started is None and getattr(task, "created_at", None):
+            started = task.created_at.timestamp()
+        return started is not None and (now - started) >= timeout
 
     def sync(self, scope, task_id):
         task = self.repo.task(scope, task_id)
