@@ -337,6 +337,11 @@ class RainbondPluginBackendView(JWTAuthApiView):
         path = _backend_plugin_path(plugin_name, file_path, request.META.get('QUERY_STRING', ''))
         return _allow_sameorigin_frame(region_api.stream_proxy(request, path, region_name))
 
+    def patch(self, request: Request, region_name: str, plugin_name: str, file_path: str, *args: Any,
+              **kwargs: Any) -> HttpResponse:
+        path = _backend_plugin_path(plugin_name, file_path, request.META.get('QUERY_STRING', ''))
+        return _allow_sameorigin_frame(region_api.stream_proxy(request, path, region_name))
+
 
 class RainbondPluginStatusView(EnterpriseAdminView):
     def post(self, request: Request, region_name: str, plugin_name: str, *args: Any, **kwargs: Any) -> Response:
