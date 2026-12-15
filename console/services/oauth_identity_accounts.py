@@ -13,7 +13,7 @@ from console.services.user_identity import check_login_identifiers_available
 from www.models.main import TenantEnterprise, Users
 
 IDENTITY_ERRORS = {
-    "binding_required": "请先登录 Rainbond 账号，在个人中心绑定此身份",
+    "binding_required": "请先登录已有 Rainbond 账号，在「我的工作区 → OAuth 账号绑定」中绑定此身份",
     "identity_conflict": "身份绑定存在冲突，请联系管理员处理",
     "identity_unavailable": "认证服务或关联账号不可用，请联系管理员",
     "invalid_flow": "认证流程已失效，请重新登录或绑定",
