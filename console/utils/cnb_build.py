@@ -720,6 +720,35 @@ def select_allowed_cnb_default_version(language, summary, requested="", source="
     return _pick(visible_eligible) or _pick(eligible)
 
 
+def _extract_cnb_major_version(version):
+    match = re.match(r"^(\d+)(?:\.|$)", str(version or "").strip())
+    return match.group(1) if match else ""
+
+
+def _select_same_major_cnb_version(definition, requested, runtime):
+    """Find an allowed+available replacement in the same major line for patch-pinned runtimes (e.g. Node 24.13 -> 24.23)."""
+    if not definition or definition.get("policy_key") != "nodejs":
+        return ""
+    major = _extract_cnb_major_version(requested)
+    if not major:
+        return ""
+    allowed = list(runtime.get("allowed_versions") or [])
+    available = list(runtime.get("available_versions", runtime.get("visible_versions", [])) or [])
+    visible = list(runtime.get("visible_versions") or [])
+    eligible = _sort_cnb_policy_versions([
+        version for version in allowed
+        if version in available and _extract_cnb_major_version(version) == major
+    ])
+    if not eligible:
+        return ""
+    visible_eligible = [version for version in eligible if version in visible]
+    pool = visible_eligible or eligible
+    admin_default = runtime.get("default_version", "")
+    if admin_default and admin_default in pool:
+        return admin_default
+    return pool[-1]
+
+
 def reconcile_cnb_runtime_envs(language, envs, summary, current_envs=None, validate=True, prefer_allowed_default=False):
     """Validate saved versions against the API's prepared environment inventory."""
     result = dict(envs or {})
@@ -767,7 +796,7 @@ def reconcile_cnb_runtime_envs(language, envs, summary, current_envs=None, valid
     normalized = _normalize_cnb_policy_version(definition, requested)
     if normalized and normalized in available:
         if validate and normalized not in allowed:
-            raise ValueError("所选版本已被管理员禁止，请刷新构建配置")
+            raise ValueError(f"所选版本 {normalized} 已被管理员禁止，请先前往构建源选择允许的版本并保存后再构建")
         if validate and not arch_ok:
             raise ValueError("当前构建环境不支持目标架构")
         if source == "default":
@@ -786,8 +815,20 @@ def reconcile_cnb_runtime_envs(language, envs, summary, current_envs=None, valid
         result["CNB_RUNTIME_VERSION_SOURCE"] = "default"
         if definition["policy_key"] == "nodejs":
             result["BUILD_NODE_VERSION_SOURCE"] = "default"
-    elif validate:
-        raise ValueError("当前构建环境不支持所选版本，请刷新构建配置")
+    else:
+        same_major_candidate = _select_same_major_cnb_version(definition, normalized, runtime)
+        if same_major_candidate:
+            if validate and not arch_ok:
+                raise ValueError("当前构建环境不支持目标架构")
+            if arch_ok:
+                for key in keys:
+                    if key == keys[0] or key in result:
+                        result[key] = same_major_candidate
+            return result
+        if validate:
+            if normalized:
+                raise ValueError(f"当前构建环境不支持所选版本 {normalized}，请先前往构建源选择可用版本并保存后再构建")
+            raise ValueError("当前构建环境不支持所选版本，请先前往构建源选择可用版本并保存后再构建")
     return result
 
 

@@ -256,3 +256,39 @@ class CNBDefaultConsistencyTests(TestCase):
         self.assertEqual(unchanged["CNB_NODE_VERSION"], "24.23.0")
         with self.assertRaisesRegex(ValueError, "已被管理员禁止"):
             reconcile_cnb_runtime_envs("Node.js", unchanged, zero_summary, validate=True)
+
+    def test_retired_nodejs_patch_smoothly_migrates_within_same_major(self):
+        rows = [
+            {"version": "22.22.0", "build_strategy": "cnb", "show": True, "is_allowed": True,
+             "first_choice": True, "is_available": True, "supported_architectures": ["amd64", "arm64"],
+             "cnb_runtime": {"state": "verified", "identity": "a" * 64}},
+            {"version": "24.23.0", "build_strategy": "cnb", "show": True, "is_allowed": True,
+             "first_choice": False, "is_available": True, "supported_architectures": ["amd64", "arm64"],
+             "cnb_runtime": {"state": "verified", "identity": "a" * 64}},
+        ]
+        summary = build_cnb_version_policy("Node.js", rows, [], target_architecture="arm64")
+        for source in ("user", ""):
+            with self.subTest(source=source):
+                envs = {"CNB_NODE_VERSION": "24.13.0", "BUILD_RUNTIMES": "24.13.0"}
+                if source:
+                    envs["CNB_RUNTIME_VERSION_SOURCE"] = source
+                result = reconcile_cnb_runtime_envs("Node.js", envs, summary, validate=True)
+                self.assertEqual(result["CNB_NODE_VERSION"], "24.23.0")
+                self.assertEqual(result["BUILD_RUNTIMES"], "24.23.0")
+
+    def test_retired_nodejs_cross_major_or_forbidden_same_major_still_rejects_with_clear_message(self):
+        rows = [
+            {"version": "22.22.0", "build_strategy": "cnb", "show": True, "is_allowed": True,
+             "first_choice": True, "is_available": True, "supported_architectures": ["amd64", "arm64"],
+             "cnb_runtime": {"state": "verified", "identity": "a" * 64}},
+            {"version": "24.23.0", "build_strategy": "cnb", "show": False, "is_allowed": False,
+             "first_choice": False, "is_available": True, "supported_architectures": ["amd64", "arm64"],
+             "cnb_runtime": {"state": "verified", "identity": "a" * 64}},
+        ]
+        summary = build_cnb_version_policy("Node.js", rows, [], target_architecture="arm64")
+        with self.assertRaisesRegex(ValueError, "18\\.20\\.0.*构建源"):
+            reconcile_cnb_runtime_envs(
+                "Node.js", {"CNB_NODE_VERSION": "18.20.0", "CNB_RUNTIME_VERSION_SOURCE": "user"}, summary, validate=True)
+        with self.assertRaisesRegex(ValueError, "24\\.13\\.0.*构建源"):
+            reconcile_cnb_runtime_envs(
+                "Node.js", {"CNB_NODE_VERSION": "24.13.0", "CNB_RUNTIME_VERSION_SOURCE": "user"}, summary, validate=True)
