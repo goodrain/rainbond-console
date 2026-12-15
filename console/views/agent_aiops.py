@@ -651,10 +651,14 @@ class AgentAIOpsResourceMapView(APIView):
                 or getattr(svc, "service_alias", "")
             )
             team_namespace = (
-                str(getattr(tenant_region, "namespace", "") or "").strip()
-                if tenant_region is not None
-                else ""
-            ) or tenant.tenant_id
+                str(getattr(tenant, "namespace", "") or "").strip()
+                or (
+                    str(getattr(tenant_region, "namespace", "") or "").strip()
+                    if tenant_region is not None
+                    else ""
+                )
+                or tenant.tenant_id
+            )
             service_source = str(getattr(svc, "service_source", "") or "").strip()
             extend_method = str(getattr(svc, "extend_method", "") or "").strip()
             k8s_component_name = str(getattr(svc, "k8s_component_name", "") or "").strip()

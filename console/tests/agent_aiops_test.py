@@ -281,7 +281,13 @@ class AgentAIOpsViewsTests(SimpleTestCase):
         force_authenticate(request, user=self._service_user("eid-1"), token="svc-token")
 
         tenant = SimpleNamespace(
-            ID=10, tenant_id="tid-1", tenant_name="demo-team", tenant_alias="演示团队", enterprise_id="eid-1", is_active=True
+            ID=10,
+            tenant_id="tid-1",
+            tenant_name="demo-team",
+            tenant_alias="演示团队",
+            namespace="custom-k8s-ns",
+            enterprise_id="eid-1",
+            is_active=True,
         )
         tr = SimpleNamespace(tenant_id="tid-1", region_name="rg-1", service_status=1)
         apps = [
@@ -398,6 +404,7 @@ class AgentAIOpsViewsTests(SimpleTestCase):
         self.assertEqual(by_sid["s-web"]["recent_deploy_at"], "2026-12-10T08:30:00")
         self.assertEqual(by_sid["s-web"]["app_id"], 101)
         self.assertEqual(by_sid["s-web"]["team_alias"], "演示团队")
+        self.assertEqual(by_sid["s-web"]["namespace"], "custom-k8s-ns")
         self.assertEqual(by_sid["s-web"]["has_probe"], True)
         self.assertEqual(by_sid["s-web"]["has_persistent_volume"], False)
         self.assertEqual(by_sid["s-db"]["has_persistent_volume"], True)
