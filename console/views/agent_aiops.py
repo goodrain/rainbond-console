@@ -36,11 +36,13 @@ from www.models.main import (
     ServiceEvent,
     ServiceGroup,
     ServiceGroupRelation,
+    ServiceProbe,
     TenantEnterprise,
     TenantRegionInfo,
     Tenants,
     TenantServiceInfo,
     TenantServicesPort,
+    TenantServiceVolume,
     Users,
 )
 from www.utils.return_message import general_message
@@ -604,6 +606,23 @@ class AgentAIOpsResourceMapView(APIView):
             if sid not in latest_deploy_event_by_service_id and _is_deploy_event(event):
                 latest_deploy_event_by_service_id[sid] = event
 
+        active_probe_service_ids: Set[str] = set()
+        try:
+            for probe in ServiceProbe.objects.filter(service_id__in=svc_ids):
+                if bool(getattr(probe, "is_used", False)):
+                    active_probe_service_ids.add(probe.service_id)
+        except Exception:
+            pass
+
+        persistent_volume_service_ids: Set[str] = set()
+        try:
+            for vol in TenantServiceVolume.objects.filter(service_id__in=svc_ids):
+                vtype = str(getattr(vol, "volume_type", "") or "").strip().lower()
+                if vtype not in ("config-file", "memoryfs"):
+                    persistent_volume_service_ids.add(vol.service_id)
+        except Exception:
+            pass
+
         items: List[Dict[str, Any]] = []
         for svc in services:
             tenant = tenant_by_id.get(svc.tenant_id)
@@ -631,6 +650,16 @@ class AgentAIOpsResourceMapView(APIView):
                 or getattr(svc, "service_name", "")
                 or getattr(svc, "service_alias", "")
             )
+            container_memory = int(getattr(svc, "min_memory", 0) or 0)
+            container_cpu = int(getattr(svc, "min_cpu", 0) or 0)
+            replicas = int(getattr(svc, "min_node", 1) if getattr(svc, "min_node", None) is not None else 1)
+            latest_event_type = str(getattr(latest_event, "type", "") or "").strip() if latest_event else ""
+            latest_event_status = str(getattr(latest_event, "status", "") or "").strip() if latest_event else ""
+            latest_event_final_status = (
+                str(getattr(latest_event, "final_status", "") or "").strip() if latest_event else ""
+            )
+            latest_event_message = str(getattr(latest_event, "message", "") or "").strip() if latest_event else ""
+
             items.append({
                 "team_id": tenant.tenant_id,
                 "team_name": tenant.tenant_name,
@@ -645,6 +674,15 @@ class AgentAIOpsResourceMapView(APIView):
                 "access_urls": access_urls,
                 "app_type_hint": _infer_app_type_hint(svc, app, svc_ports, access_urls),
                 "recent_deploy_at": recent_deploy_at,
+                "container_memory": container_memory,
+                "container_cpu": container_cpu,
+                "replicas": replicas,
+                "has_probe": svc.service_id in active_probe_service_ids,
+                "has_persistent_volume": svc.service_id in persistent_volume_service_ids,
+                "latest_event_type": latest_event_type,
+                "latest_event_status": latest_event_status,
+                "latest_event_final_status": latest_event_final_status,
+                "latest_event_message": latest_event_message,
             })
 
         return Response(

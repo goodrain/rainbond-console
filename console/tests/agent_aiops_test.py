@@ -378,7 +378,11 @@ class AgentAIOpsViewsTests(SimpleTestCase):
                 mock.patch("console.views.agent_aiops.ServiceGroup.objects.filter", return_value=_FakeQuerySet(apps)), \
                 mock.patch("console.views.agent_aiops.TenantServicesPort.objects.filter", return_value=_FakeQuerySet(ports)), \
                 mock.patch("console.views.agent_aiops.ServiceDomain.objects.filter", return_value=_FakeQuerySet(domains)), \
-                mock.patch("console.views.agent_aiops.ServiceEvent.objects.filter", return_value=_FakeQuerySet(events)):
+                mock.patch("console.views.agent_aiops.ServiceEvent.objects.filter", return_value=_FakeQuerySet(events)), \
+                mock.patch("console.views.agent_aiops.ServiceProbe.objects.filter",
+                           return_value=_FakeQuerySet([SimpleNamespace(service_id="s-web", is_used=True)])), \
+                mock.patch("console.views.agent_aiops.TenantServiceVolume.objects.filter",
+                           return_value=_FakeQuerySet([SimpleNamespace(service_id="s-db", volume_type="local")])):
             response = self.resource_map_view(request)
 
         self.assertEqual(response.status_code, 200)
@@ -394,6 +398,9 @@ class AgentAIOpsViewsTests(SimpleTestCase):
         self.assertEqual(by_sid["s-web"]["recent_deploy_at"], "2026-12-10T08:30:00")
         self.assertEqual(by_sid["s-web"]["app_id"], 101)
         self.assertEqual(by_sid["s-web"]["team_alias"], "演示团队")
+        self.assertEqual(by_sid["s-web"]["has_probe"], True)
+        self.assertEqual(by_sid["s-web"]["has_persistent_volume"], False)
+        self.assertEqual(by_sid["s-db"]["has_persistent_volume"], True)
 
         self.assertEqual(by_sid["s-db"]["app_type_hint"], "stateful_worker")
         self.assertEqual(by_sid["s-db"]["desired_status"], "stopped")
@@ -576,6 +583,85 @@ class AgentAIOpsMCPToolsTests(SimpleTestCase):
         self.assertEqual(result["upgrade_records"], [])
         self.assertTrue(any("component_logs:svc-bad" in gap for gap in result["coverage_gaps"]))
         self.assertTrue(any("app_upgrade_records" in gap for gap in result["coverage_gaps"]))
+        self.assertTrue(len(result["facts"]) >= 1)
+        self.assertEqual(result["component_config"]["service_id"], "svc-bad")
+        self.assertIn("build_diagnostics", result)
+        self.assertIn("gateway_diagnostics", result)
+
+    def test_get_app_evidence_bundle_extracts_real_probe_snapshot_and_build_failure(self):
+        user = self._user()
+        svc_bad = SimpleNamespace(
+            service_id="svc-bad",
+            service_cname="order-api",
+            k8s_component_name="order-api",
+            min_memory=2048,
+            min_cpu=1000,
+            min_node=2,
+        )
+        fake_probe = {
+            "probe_id": "prb-1",
+            "mode": "readiness",
+            "scheme": "http",
+            "path": "/healthz",
+            "port": 8080,
+            "initial_delay_second": 15,
+            "period_second": 5,
+            "timeout_second": 3,
+            "failure_threshold": 3,
+            "success_threshold": 1,
+            "is_used": True,
+        }
+        health = {
+            "team_name": "team-1",
+            "region_name": "rg-1",
+            "app_id": 42,
+            "app_status": "abnormal",
+            "components": [
+                {"service_id": "svc-bad", "name": "order-api", "status": "abnormal", "critical_blocker": "probe_failed"},
+            ],
+            "total": 1,
+        }
+        failed_events = {
+            "events": [{
+                "type": "build",
+                "status": "failure",
+                "message": "pull base image timeout",
+                "start_time": "2026-12-15T10:00:00",
+            }],
+        }
+        port_items = [
+            SimpleNamespace(container_port=8080, protocol="http", is_outer_service=True, is_inner_service=True),
+        ]
+        with mock.patch.object(mcp_query_service, "_get_team_app_context", return_value=(self._team(), self._app())), \
+                mock.patch.object(mcp_query_service, "_get_service_in_team_app", return_value=svc_bad), \
+                mock.patch.object(mcp_query_service, "get_app_health_overview", return_value=health), \
+                mock.patch.object(mcp_query_service, "get_component_pods", return_value={"items": []}), \
+                mock.patch.object(mcp_query_service, "get_component_logs", return_value={"items": ["Starting server..."]}), \
+                mock.patch.object(mcp_query_service, "get_component_events", return_value=failed_events), \
+                mock.patch.object(mcp_query_service, "query_app_upgrade_records", return_value={"items": []}), \
+                mock.patch("console.services.mcp_query_service.domain_service.get_component_access_infos",
+                           return_value=["https://order.example.com"]), \
+                mock.patch("console.services.mcp_query_service.probe_service.get_service_probe",
+                           return_value=(200, "ok", fake_probe)), \
+                mock.patch.object(mcp_query_service, "_serialize_model_item", side_effect=lambda x: x), \
+                mock.patch("console.services.mcp_query_service.port_service.get_service_ports",
+                           return_value=port_items), \
+                mock.patch("console.services.mcp_query_service.app_version_service.list_snapshot_versions",
+                           return_value=[{"version_id": 77, "version": "1.2.0"}]):
+            result = mcp_query_service.call_tool(
+                user,
+                "rainbond_get_app_evidence_bundle",
+                {"team_name": "team-1", "region_name": "rg-1", "app_id": 42, "service_id": "svc-bad"},
+            )
+
+        self.assertEqual(result["component_config"]["container_memory"], 2048)
+        self.assertEqual(result["component_config"]["probe"]["port"], 8080)
+        self.assertEqual(result["component_config"]["probe"]["initial_delay_second"], 15)
+        self.assertEqual(result["latest_snapshot_version_id"], 77)
+        self.assertEqual(result["latest_snapshot_version_name"], "1.2.0")
+        self.assertEqual(result["build_diagnostics"]["has_failed_event"], True)
+        self.assertIn("pull base image timeout", result["build_diagnostics"]["message"])
+        self.assertEqual(result["gateway_diagnostics"]["outer_ports_count"], 1)
 
     def test_get_app_observability_capabilities_detects_plugins_and_probe_urls(self):
         user = self._user()

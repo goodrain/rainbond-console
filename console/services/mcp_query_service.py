@@ -954,6 +954,201 @@ class MCPQueryService(object):
                 logger.warning("evidence_bundle: access_infos failed service_id=%s: %s", svc.service_id, exc)
                 coverage_gaps.append("access_urls:{}: {}".format(svc.service_id, self._format_gap_error(exc)))
 
+        # Normalized AIOps evidence synthesis (facts, logs, deployments, real component snapshot, build & gateway checks)
+        facts: List[str] = []
+        log_chunks: List[str] = []
+        k8s_events: List[Dict[str, Any]] = []
+        recent_deployments: List[Dict[str, Any]] = []
+        build_diagnostics: Dict[str, Any] = {"has_failed_event": False}
+
+        for comp in abnormal_components:
+            cname = comp.get("service_cname") or comp.get("name") or comp.get("service_id") or "组件"
+            cstatus = comp.get("status") or "abnormal"
+            blocker = comp.get("critical_blocker")
+            facts.append(
+                "组件 {} 当前状态为 {}{}".format(
+                    cname,
+                    cstatus,
+                    "（阻塞原因：{}）".format(blocker) if blocker else "",
+                )
+            )
+
+        for sid, pod_items in pods_by_service.items():
+            if not isinstance(pod_items, list):
+                continue
+            for pod in pod_items:
+                if not isinstance(pod, dict):
+                    continue
+                pname = pod.get("pod_name") or ""
+                pstatus = pod.get("pod_status") or ""
+                if pname and pstatus and str(pstatus).lower() not in ("running", "normal"):
+                    facts.append("实例 {} 状态：{}".format(pname, pstatus))
+                for ev in pod.get("events") or []:
+                    if isinstance(ev, dict) and (ev.get("reason") or ev.get("message")):
+                        k8s_events.append({
+                            "reason": str(ev.get("reason") or "Warning"),
+                            "message": str(ev.get("message") or ""),
+                            "count": int(ev.get("count") or 1),
+                            "lastTimestamp": str(ev.get("last_seen") or ev.get("lastTimestamp") or ""),
+                        })
+
+        for sid, log_items in logs_by_service.items():
+            if isinstance(log_items, str) and log_items.strip():
+                log_chunks.append(log_items.strip())
+            elif isinstance(log_items, list):
+                for entry in log_items:
+                    if isinstance(entry, str) and entry.strip():
+                        log_chunks.append(entry.strip())
+                    elif isinstance(entry, dict):
+                        line = entry.get("log") or entry.get("message") or entry.get("content") or entry.get("logs")
+                        if isinstance(line, list):
+                            log_chunks.extend(str(x) for x in line if x)
+                        elif line:
+                            log_chunks.append(str(line))
+
+        deploy_types = {"deploy", "build", "upgrade", "rollback", "create", "start", "restart", "app_upgrade"}
+        for sid, ev_list in events_by_service.items():
+            if not isinstance(ev_list, list):
+                continue
+            for ev in ev_list:
+                if not isinstance(ev, dict):
+                    continue
+                etype = str(ev.get("type") or ev.get("OptType") or "").strip().lower()
+                estatus = str(ev.get("status") or ev.get("Status") or "").strip().lower()
+                emsg = str(ev.get("message") or ev.get("Message") or "").strip()
+                eat = str(ev.get("start_time") or ev.get("StartTime") or ev.get("create_time") or "")
+                if etype in deploy_types or any(tok in etype for tok in ("deploy", "build", "upgrade", "rollback")):
+                    summary_parts = [etype or "变更"]
+                    if estatus:
+                        summary_parts.append(estatus)
+                    if emsg:
+                        summary_parts.append(emsg[:120])
+                    recent_deployments.append({
+                        "at": eat,
+                        "summary": " · ".join(summary_parts),
+                        "status": estatus,
+                        "event_type": etype,
+                        "service_id": sid,
+                    })
+                    if estatus in ("failure", "failed", "timeout", "aborted") and not build_diagnostics.get("has_failed_event"):
+                        build_diagnostics = {
+                            "has_failed_event": True,
+                            "service_id": sid,
+                            "event_type": etype,
+                            "status": estatus,
+                            "message": emsg or "构建或部署任务执行失败",
+                        }
+                        facts.append("检测到最近一次 {} 执行失败{}".format(etype, "：{}".format(emsg[:140]) if emsg else ""))
+
+        for upg in upgrade_records[:3]:
+            if isinstance(upg, dict):
+                u_ver = str(upg.get("version") or upg.get("upgrade_version") or "")
+                u_at = str(upg.get("update_time") or upg.get("create_time") or "")
+                u_status = str(upg.get("status") or "")
+                recent_deployments.append({
+                    "at": u_at,
+                    "summary": "应用升级记录{}{}".format(
+                        " v{}".format(u_ver) if u_ver else "",
+                        "（状态 {}）".format(u_status) if u_status else "",
+                    ),
+                    "version": u_ver or None,
+                    "status": u_status,
+                    "event_type": "app_upgrade",
+                })
+
+        # Target component real configuration snapshot (memory, replicas, active probe, outer ports)
+        primary_service = focused_service
+        if primary_service is None and access_services:
+            abnormal_sids = {c.get("service_id") for c in abnormal_components if c.get("service_id")}
+            for candidate in access_services:
+                if getattr(candidate, "service_id", None) in abnormal_sids:
+                    primary_service = candidate
+                    break
+            if primary_service is None:
+                primary_service = access_services[0]
+
+        component_config: Optional[Dict[str, Any]] = None
+        outer_ports_count = 0
+        inner_ports_count = 0
+        if primary_service is not None:
+            probe_snapshot: Optional[Dict[str, Any]] = None
+            try:
+                p_code, _, probe_obj = probe_service.get_service_probe(primary_service)
+                if p_code == 200 and probe_obj is not None:
+                    serialized_probe = self._serialize_model_item(probe_obj)
+                    if isinstance(serialized_probe, dict) and serialized_probe.get("port"):
+                        probe_snapshot = serialized_probe
+            except Exception:
+                probe_snapshot = None
+
+            outer_ports: List[Dict[str, Any]] = []
+            try:
+                svc_ports = port_service.get_service_ports(primary_service) or []
+                for p in svc_ports:
+                    is_outer = bool(getattr(p, "is_outer_service", False))
+                    is_inner = bool(getattr(p, "is_inner_service", False))
+                    if is_outer:
+                        outer_ports_count += 1
+                        outer_ports.append({
+                            "container_port": int(getattr(p, "container_port", 0) or 0),
+                            "protocol": str(getattr(p, "protocol", "") or ""),
+                        })
+                    if is_inner:
+                        inner_ports_count += 1
+            except Exception:
+                pass
+
+            component_config = {
+                "service_id": getattr(primary_service, "service_id", ""),
+                "component_name": (
+                    getattr(primary_service, "service_cname", "")
+                    or getattr(primary_service, "k8s_component_name", "")
+                    or getattr(primary_service, "service_id", "")
+                ),
+                "container_memory": int(getattr(primary_service, "min_memory", 0) or 0),
+                "container_cpu": int(getattr(primary_service, "min_cpu", 0) or 0),
+                "replicas": int(
+                    getattr(primary_service, "min_node", 1)
+                    if getattr(primary_service, "min_node", None) is not None
+                    else 1
+                ),
+                "probe": probe_snapshot,
+                "outer_ports": outer_ports,
+            }
+
+        latest_snapshot_version_id: Optional[int] = None
+        latest_snapshot_version_name: Optional[str] = None
+        try:
+            snapshots = app_version_service.list_snapshot_versions(app.ID) or []
+            if isinstance(snapshots, list) and snapshots:
+                first_snap = snapshots[0]
+                raw_vid = (
+                    first_snap.get("version_id") or first_snap.get("ID")
+                    if isinstance(first_snap, dict)
+                    else getattr(first_snap, "ID", None)
+                )
+                if raw_vid is not None and int(raw_vid) > 0:
+                    latest_snapshot_version_id = int(raw_vid)
+                    latest_snapshot_version_name = (
+                        str(first_snap.get("version") or first_snap.get("version_alias") or "")
+                        if isinstance(first_snap, dict)
+                        else str(getattr(first_snap, "version", "") or "")
+                    ) or None
+        except Exception:
+            latest_snapshot_version_id = None
+
+        http_urls = [u for u in access_urls if str(u).startswith(("http://", "https://"))]
+        gateway_diagnostics = {
+            "access_urls": http_urls,
+            "outer_ports_count": outer_ports_count,
+            "inner_ports_count": inner_ports_count,
+            "missing_outer_port": len(http_urls) == 0 and outer_ports_count == 0,
+        }
+
+        container_logs_str = "\n".join(log_chunks)[-4000:] if log_chunks else ""
+        if not container_logs_str and build_diagnostics.get("has_failed_event") and build_diagnostics.get("message"):
+            container_logs_str = str(build_diagnostics["message"])
+
         return {
             "team_name": team.tenant_name,
             "region_name": app.region_name,
@@ -968,6 +1163,15 @@ class MCPQueryService(object):
             "events": events_by_service,
             "upgrade_records": upgrade_records,
             "access_urls": access_urls,
+            "facts": facts,
+            "container_logs": container_logs_str,
+            "k8s_events": k8s_events,
+            "recent_deployments": recent_deployments,
+            "component_config": component_config,
+            "latest_snapshot_version_id": latest_snapshot_version_id,
+            "latest_snapshot_version_name": latest_snapshot_version_name,
+            "build_diagnostics": build_diagnostics,
+            "gateway_diagnostics": gateway_diagnostics,
             "coverage_gaps": coverage_gaps,
         }
 
