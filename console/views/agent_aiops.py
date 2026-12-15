@@ -1,0 +1,901 @@
+# -*- coding: utf-8 -*-
+import datetime
+import logging
+import re
+import secrets
+from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
+
+from rest_framework.permissions import IsAuthenticated
+from rest_framework.request import Request
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+from console.enum.enterprise_enum import EnterpriseRolesEnum
+from console.exception.main import ServiceHandleException
+from console.login.jwt_authentication import JSONWebTokenAuthentication
+from console.models.main import EnterpriseUserPerm, RoleInfo, RolePerms, UserRole
+from console.repositories.region_repo import region_repo
+from console.services.platform_plugin_service import platform_plugin_service
+from console.utils.perms import DEFAULT_TEAM_ROLE_PERMS
+from console.views.agent_kubernetes import (
+    OPS_CREDENTIAL_PROFILE,
+    OPS_SERVICE_ACCOUNT,
+    READONLY_CREDENTIAL_PROFILE,
+    READONLY_SERVICE_ACCOUNT,
+    SUPPORTED_CREDENTIAL_PROFILES,
+)
+from console.views.agent_llm_config import (
+    _decode_agent_service_token,
+    _positive_int,
+    _require_agent_service_token,
+)
+from www.apiclient.regionapi import RegionInvokeApi
+from www.models.main import (
+    PermRelTenant,
+    ServiceDomain,
+    ServiceEvent,
+    ServiceGroup,
+    ServiceGroupRelation,
+    TenantEnterprise,
+    TenantRegionInfo,
+    Tenants,
+    TenantServiceInfo,
+    TenantServicesPort,
+    Users,
+)
+from www.utils.return_message import general_message
+
+logger = logging.getLogger("default")
+region_api = RegionInvokeApi()
+
+_AI_MODEL_PREFIX_KEYWORDS = (
+    "ai-engine",
+    "ai_engine",
+    "vllm",
+    "ollama",
+    "sglang",
+    "xinference",
+    "triton",
+    "text-generation-inference",
+    "model-serving",
+    "comfyui",
+    "stable-diffusion",
+    "llama",
+    "qwen",
+    "deepseek",
+    "whisper",
+    "embedding",
+)
+
+_AI_MODEL_EXACT_TOKENS = (
+    "llm",
+    "gpu",
+)
+
+_STATEFUL_DB_PREFIX_KEYWORDS = (
+    "mysql",
+    "postgres",
+    "redis",
+    "mongo",
+    "mariadb",
+    "kafka",
+    "rabbitmq",
+    "zookeeper",
+    "elasticsearch",
+    "clickhouse",
+    "minio",
+    "memcached",
+    "pulsar",
+    "tidb",
+    "oracle",
+    "mssql",
+    "cassandra",
+    "influxdb",
+    "timescale",
+)
+
+_STATEFUL_DB_EXACT_TOKENS = (
+    "etcd",
+    "nats",
+)
+
+_WORKER_EXACT_TOKENS = (
+    "worker",
+    "celery",
+    "consumer",
+    "cron",
+    "scheduler",
+    "batch",
+    "queue",
+)
+
+_DEPLOY_EVENT_TYPES = frozenset({
+    "deploy",
+    "build",
+    "upgrade",
+    "callback",
+    "create",
+    "restart",
+    "start",
+    "rollback",
+    "market_sync",
+    "app_upgrade",
+})
+
+_STOP_EVENT_TYPES = frozenset({
+    "stop",
+    "close",
+    "shutdown",
+})
+
+_WRITE_TEAM_IDENTITIES = frozenset({
+    "owner",
+    "admin",
+    "developer",
+    "拥有者",
+    "管理员",
+    "开发者",
+})
+
+_WRITE_ROLE_NAMES = frozenset({
+    "管理员",
+    "开发者",
+    "拥有者",
+    "admin",
+    "developer",
+    "owner",
+})
+
+_READONLY_TEAM_PERM_CODES = frozenset(DEFAULT_TEAM_ROLE_PERMS.get("观察者", []))
+
+
+def _check_enterprise_scope(request: Request, enterprise_id: str) -> Optional[Response]:
+    is_global_admin = bool(getattr(request.user, "sys_admin", False))
+    caller_enterprise_id = str(_decode_agent_service_token(request).get("enterprise_id") or "")
+    if not is_global_admin and caller_enterprise_id and caller_enterprise_id != enterprise_id:
+        return Response(general_message(403, "forbidden", "企业范围不匹配"), status=403)
+    return None
+
+
+def _ensure_region_encryption_key_best_effort(enterprise_id: str, region_name: str, user: Any) -> None:
+    """Best-effort check/persist of the Agent credential encryption key.
+
+    Never raises and never logs key material.
+    """
+    try:
+        status = platform_plugin_service.get_agent_credential_encryption_key_status(enterprise_id, region_name)
+        if isinstance(status, dict) and status.get("configured"):
+            return
+        key = secrets.token_hex(32)
+        platform_plugin_service.store_agent_credential_encryption_key(enterprise_id, region_name, key, user)
+    except Exception as exc:
+        logger.debug(
+            "auto-bootstrap encryption key check skipped enterprise_id=%s region_name=%s error_type=%s",
+            enterprise_id,
+            region_name,
+            exc.__class__.__name__,
+        )
+
+
+def _format_iso_timestamp(value: Any) -> Optional[str]:
+    if value is None:
+        return None
+    if isinstance(value, datetime.datetime):
+        return value.isoformat()
+    text = str(value).strip()
+    return text or None
+
+
+def _is_deploy_event(event: Any) -> bool:
+    event_type = str(getattr(event, "type", "") or "").strip().lower()
+    if not event_type:
+        return False
+    if event_type in _DEPLOY_EVENT_TYPES:
+        return True
+    return any(token in event_type for token in ("deploy", "build", "upgrade", "rollback", "start", "restart"))
+
+
+def _build_service_access_urls(domains: Iterable[Any]) -> List[str]:
+    urls: List[str] = []
+    seen: Set[str] = set()
+    for domain in domains:
+        domain_name = str(getattr(domain, "domain_name", "") or "").strip()
+        if not domain_name:
+            continue
+        cert_id = getattr(domain, "certificate_id", 0) or 0
+        protocol = str(getattr(domain, "protocol", "") or "").strip().lower()
+        scheme = "https" if (cert_id or protocol == "https") else "http"
+        url = "{}://{}".format(scheme, domain_name)
+        domain_path = str(getattr(domain, "domain_path", "") or "").strip()
+        if domain_path and domain_path != "/":
+            if not domain_path.startswith("/"):
+                domain_path = "/" + domain_path
+            url += domain_path
+        if url not in seen:
+            seen.add(url)
+            urls.append(url)
+    return urls
+
+
+def _matches_keywords(
+    haystack: str,
+    prefix_keywords: Tuple[str, ...] = (),
+    exact_tokens: Tuple[str, ...] = (),
+) -> bool:
+    for keyword in prefix_keywords:
+        if re.search(r"(?:^|[^a-z0-9])" + re.escape(keyword), haystack):
+            return True
+    for token in exact_tokens:
+        if re.search(r"(?:^|[^a-z0-9])" + re.escape(token) + r"(?:$|[^a-z0-9])", haystack):
+            return True
+    return False
+
+
+def _infer_app_type_hint(
+    service: Any,
+    app: Any,
+    ports: List[Any],
+    access_urls: List[str],
+) -> str:
+    gpu_count = getattr(service, "container_gpu", 0) or 0
+    if isinstance(gpu_count, (int, float)) and gpu_count > 0:
+        return "ai_model"
+
+    text_parts = [
+        getattr(service, "service_cname", "") or "",
+        getattr(service, "service_name", "") or "",
+        getattr(service, "k8s_component_name", "") or "",
+        getattr(service, "image", "") or "",
+        getattr(service, "service_type", "") or "",
+        getattr(app, "group_name", "") if app else "",
+        getattr(app, "k8s_app", "") if app else "",
+        getattr(app, "app_template_name", "") if app else "",
+    ]
+    combined = " ".join(str(part).lower() for part in text_parts if part)
+    if _matches_keywords(combined, _AI_MODEL_PREFIX_KEYWORDS, _AI_MODEL_EXACT_TOKENS):
+        return "ai_model"
+
+    extend_method = str(getattr(service, "extend_method", "") or "").strip().lower()
+    category = str(getattr(service, "category", "") or "").strip().lower()
+    service_type = str(getattr(service, "service_type", "") or "").strip().lower()
+
+    is_stateful_method = (
+        extend_method.startswith("state_")
+        or extend_method in ("stateful", "kubeblocks_component", "job", "cronjob")
+    )
+    if is_stateful_method:
+        return "stateful_worker"
+    if category in ("cache", "store", "database", "middleware"):
+        return "stateful_worker"
+    if _matches_keywords(service_type, _STATEFUL_DB_PREFIX_KEYWORDS, _STATEFUL_DB_EXACT_TOKENS) or _matches_keywords(
+        combined, _STATEFUL_DB_PREFIX_KEYWORDS, _STATEFUL_DB_EXACT_TOKENS
+    ):
+        return "stateful_worker"
+
+    has_outer_web_port = any(
+        bool(getattr(port, "is_outer_service", False))
+        and str(getattr(port, "protocol", "") or "").strip().lower() in ("http", "https")
+        for port in ports
+    )
+    if not access_urls and not has_outer_web_port and _matches_keywords(combined, (), _WORKER_EXACT_TOKENS):
+        return "stateful_worker"
+
+    return "web_api"
+
+
+def _derive_desired_status(
+    service: Any,
+    tenant_region: Any,
+    latest_event: Any,
+) -> str:
+    create_status = str(getattr(service, "create_status", "") or "").strip().lower()
+    if create_status == "creating":
+        return "deploying"
+
+    if latest_event is not None:
+        event_type = str(getattr(latest_event, "type", "") or "").strip().lower()
+        event_status = str(getattr(latest_event, "status", "") or "").strip().lower()
+        final_status = str(getattr(latest_event, "final_status", "") or "").strip().lower()
+        if not final_status and _is_deploy_event(latest_event):
+            return "deploying"
+        if event_type in _STOP_EVENT_TYPES and event_status == "success":
+            return "stopped"
+        if _is_deploy_event(latest_event) and event_status == "success":
+            return "running"
+
+    min_node = getattr(service, "min_node", None)
+    if min_node is not None and min_node == 0:
+        return "stopped"
+
+    if tenant_region is not None:
+        region_service_status = getattr(tenant_region, "service_status", None)
+        if region_service_status in (0, 2):
+            return "stopped"
+
+    if create_status == "complete":
+        return "running"
+
+    return "unknown"
+
+
+def _is_enterprise_admin_identity(identity: Any) -> bool:
+    parts = [part.strip() for part in str(identity or "").split(",") if part.strip()]
+    return EnterpriseRolesEnum.admin.name in parts
+
+
+def _parse_service_ids_param(raw: Any) -> List[str]:
+    text = str(raw or "").strip()
+    if not text:
+        return []
+    result: List[str] = []
+    seen: Set[str] = set()
+    for part in text.split(","):
+        item = part.strip()
+        if item and item not in seen:
+            seen.add(item)
+            result.append(item)
+    return result
+
+
+class AgentKubernetesAutoBootstrapView(APIView):
+    """Auto-bootstrap ServiceAccount kubeconfigs across active regions for RainAgent AIOps."""
+
+    authentication_classes = (JSONWebTokenAuthentication, )
+    permission_classes = (IsAuthenticated, )
+
+    def post(self, request: Request, *args: Any, **kwargs: Any) -> Response:
+        denied = _require_agent_service_token(request)
+        if denied:
+            return denied
+
+        data = request.data if request.data is not None else {}
+        if not isinstance(data, dict):
+            return Response(general_message(400, "invalid_request", "请求体必须是 JSON 对象"), status=400)
+
+        credential_profile = data.get("credential_profile")
+        if credential_profile is None or credential_profile == "":
+            credential_profile = OPS_CREDENTIAL_PROFILE
+        if not isinstance(credential_profile, str) or credential_profile not in SUPPORTED_CREDENTIAL_PROFILES:
+            return Response(
+                general_message(400, "invalid_credential_profile", "不支持的 Kubernetes 凭据类型"),
+                status=400,
+            )
+
+        raw_enterprise_id = data.get("enterprise_id")
+        if raw_enterprise_id is not None and not isinstance(raw_enterprise_id, str):
+            return Response(general_message(400, "invalid_request", "enterprise_id 必须是字符串"), status=400)
+        enterprise_id = (raw_enterprise_id or "").strip()
+
+        raw_region_name = data.get("region_name")
+        if raw_region_name is not None and not isinstance(raw_region_name, str):
+            return Response(general_message(400, "invalid_request", "region_name 必须是字符串"), status=400)
+        region_name = (raw_region_name or "").strip()
+
+        caller_enterprise_id = str(_decode_agent_service_token(request).get("enterprise_id") or "")
+        is_global_admin = bool(getattr(request.user, "sys_admin", False))
+
+        if enterprise_id:
+            scope_denied = _check_enterprise_scope(request, enterprise_id)
+            if scope_denied:
+                return scope_denied
+            if not TenantEnterprise.objects.filter(enterprise_id=enterprise_id).exists():
+                return Response(general_message(404, "enterprise_not_found", "企业不存在"), status=404)
+        else:
+            enterprise = TenantEnterprise.objects.filter(is_active=1).first() or TenantEnterprise.objects.first()
+            if enterprise:
+                candidate_eid = str(getattr(enterprise, "enterprise_id", "") or "").strip()
+                if not is_global_admin and caller_enterprise_id and candidate_eid != caller_enterprise_id:
+                    scoped = TenantEnterprise.objects.filter(enterprise_id=caller_enterprise_id).first()
+                    if not scoped:
+                        return Response(general_message(403, "forbidden", "企业范围不匹配"), status=403)
+                    enterprise_id = caller_enterprise_id
+                else:
+                    enterprise_id = candidate_eid
+            elif caller_enterprise_id:
+                enterprise_id = caller_enterprise_id
+            if not enterprise_id:
+                return Response(general_message(404, "enterprise_not_found", "未找到可用企业"), status=404)
+
+        if region_name:
+            target_region = region_repo.get_enterprise_region_by_region_name(enterprise_id, region_name)
+            if not target_region:
+                return Response(general_message(404, "region_not_found", "集群不存在"), status=404)
+            target_regions = [target_region]
+        else:
+            target_regions = list(region_repo.get_usable_regions(enterprise_id))
+
+        service_account = (
+            READONLY_SERVICE_ACCOUNT if credential_profile == READONLY_CREDENTIAL_PROFILE else OPS_SERVICE_ACCOUNT
+        )
+
+        items: List[Dict[str, Any]] = []
+        errors: List[Dict[str, str]] = []
+
+        for region in target_regions:
+            rname = str(getattr(region, "region_name", "") or "").strip()
+            ralias = str(getattr(region, "region_alias", "") or "").strip() or rname
+            if not rname:
+                continue
+            context_id = "{}:readonly".format(rname) if credential_profile == READONLY_CREDENTIAL_PROFILE else rname
+
+            _ensure_region_encryption_key_best_effort(enterprise_id, rname, request.user)
+
+            payload = {
+                "region_name": rname,
+                "context_id": context_id,
+                "credential_profile": credential_profile,
+                "service_account": service_account,
+            }
+            try:
+                _, body = region_api.bootstrap_agent_kubeconfig(enterprise_id, rname, payload)
+            except ServiceHandleException as exc:
+                logger.warning(
+                    "auto-bootstrap kubeconfig failed enterprise_id=%s region_name=%s status=%s",
+                    enterprise_id,
+                    rname,
+                    exc.status_code,
+                )
+                errors.append({
+                    "region_name": rname,
+                    "message": str(exc.msg_show or exc.msg or "bootstrap failed"),
+                })
+                continue
+            except Exception as exc:
+                logger.warning(
+                    "auto-bootstrap kubeconfig error enterprise_id=%s region_name=%s error_type=%s",
+                    enterprise_id,
+                    rname,
+                    exc.__class__.__name__,
+                )
+                errors.append({
+                    "region_name": rname,
+                    "message": str(exc) or exc.__class__.__name__,
+                })
+                continue
+
+            bean = body.get("bean") if isinstance(body, dict) else body
+            kubeconfig = bean.get("kubeconfig") if isinstance(bean, dict) else None
+            if not isinstance(bean, dict) or not kubeconfig:
+                errors.append({
+                    "region_name": rname,
+                    "message": "目标集群未返回有效 kubeconfig",
+                })
+                continue
+
+            items.append({
+                "enterprise_id": enterprise_id,
+                "region_name": bean.get("region_name") or rname,
+                "region_alias": ralias,
+                "context_id": bean.get("context_id") or context_id,
+                "credential_profile": bean.get("credential_profile") or credential_profile,
+                "service_account": bean.get("service_account") or service_account,
+                "kubeconfig": kubeconfig,
+            })
+
+        return Response(
+            general_message(
+                200,
+                "success",
+                "获取成功",
+                bean={
+                    "enterprise_id": enterprise_id,
+                    "items": items,
+                    "errors": errors,
+                },
+            ),
+            status=200,
+        )
+
+
+class AgentAIOpsResourceMapView(APIView):
+    """Return Rainbond team -> app -> component resource topology map for AIOps correlation."""
+
+    authentication_classes = (JSONWebTokenAuthentication, )
+    permission_classes = (IsAuthenticated, )
+
+    def get(self, request: Request, *args: Any, **kwargs: Any) -> Response:
+        denied = _require_agent_service_token(request)
+        if denied:
+            return denied
+
+        enterprise_id = str(request.GET.get("enterprise_id") or "").strip()
+        if not enterprise_id:
+            return Response(general_message(400, "invalid_request", "enterprise_id 必填"), status=400)
+
+        scope_denied = _check_enterprise_scope(request, enterprise_id)
+        if scope_denied:
+            return scope_denied
+
+        region_name = str(request.GET.get("region_name") or "").strip()
+        service_id_filter = _parse_service_ids_param(request.GET.get("service_ids"))
+
+        tenants = list(Tenants.objects.filter(enterprise_id=enterprise_id, is_active=True))
+        if not tenants:
+            return Response(
+                general_message(
+                    200,
+                    "success",
+                    "获取成功",
+                    bean={
+                        "enterprise_id": enterprise_id,
+                        "region_name": region_name,
+                        "items": [],
+                    },
+                ),
+                status=200,
+            )
+
+        tenant_by_id = {tenant.tenant_id: tenant for tenant in tenants}
+        tenant_ids = list(tenant_by_id.keys())
+
+        tr_filters: Dict[str, Any] = {"tenant_id__in": tenant_ids}
+        if region_name:
+            tr_filters["region_name"] = region_name
+        tenant_regions = list(TenantRegionInfo.objects.filter(**tr_filters))
+        tenant_region_map = {(tr.tenant_id, tr.region_name): tr for tr in tenant_regions}
+
+        service_filters: Dict[str, Any] = {"tenant_id__in": tenant_ids}
+        if region_name:
+            service_filters["service_region"] = region_name
+        if service_id_filter:
+            service_filters["service_id__in"] = service_id_filter
+        services = list(TenantServiceInfo.objects.filter(**service_filters))
+        if not services:
+            return Response(
+                general_message(
+                    200,
+                    "success",
+                    "获取成功",
+                    bean={
+                        "enterprise_id": enterprise_id,
+                        "region_name": region_name,
+                        "items": [],
+                    },
+                ),
+                status=200,
+            )
+
+        svc_ids = [svc.service_id for svc in services]
+
+        relations = list(ServiceGroupRelation.objects.filter(service_id__in=svc_ids))
+        group_id_by_service_id: Dict[str, int] = {}
+        group_ids: List[int] = []
+        seen_group_ids: Set[int] = set()
+        for rel in relations:
+            group_id_by_service_id[rel.service_id] = rel.group_id
+            if rel.group_id and rel.group_id not in seen_group_ids:
+                seen_group_ids.add(rel.group_id)
+                group_ids.append(rel.group_id)
+
+        groups = list(ServiceGroup.objects.filter(ID__in=group_ids)) if group_ids else []
+        group_by_id = {group.ID: group for group in groups}
+
+        ports = list(TenantServicesPort.objects.filter(service_id__in=svc_ids))
+        ports_by_service_id: Dict[str, List[Any]] = {}
+        for port in ports:
+            ports_by_service_id.setdefault(port.service_id, []).append(port)
+
+        domains = list(ServiceDomain.objects.filter(service_id__in=svc_ids, is_outer_service=True))
+        domains_by_service_id: Dict[str, List[Any]] = {}
+        for domain in domains:
+            domains_by_service_id.setdefault(domain.service_id, []).append(domain)
+
+        events = list(ServiceEvent.objects.filter(service_id__in=svc_ids).order_by("-start_time", "-ID"))
+        latest_event_by_service_id: Dict[str, Any] = {}
+        latest_deploy_event_by_service_id: Dict[str, Any] = {}
+        for event in events:
+            sid = event.service_id
+            if sid not in latest_event_by_service_id:
+                latest_event_by_service_id[sid] = event
+            if sid not in latest_deploy_event_by_service_id and _is_deploy_event(event):
+                latest_deploy_event_by_service_id[sid] = event
+
+        items: List[Dict[str, Any]] = []
+        for svc in services:
+            tenant = tenant_by_id.get(svc.tenant_id)
+            if not tenant:
+                continue
+            group_id = group_id_by_service_id.get(svc.service_id)
+            app = group_by_id.get(group_id) if group_id else None
+            svc_ports = ports_by_service_id.get(svc.service_id, [])
+            svc_domains = domains_by_service_id.get(svc.service_id, [])
+            access_urls = _build_service_access_urls(svc_domains)
+            latest_event = latest_event_by_service_id.get(svc.service_id)
+            latest_deploy_event = latest_deploy_event_by_service_id.get(svc.service_id)
+            tenant_region = tenant_region_map.get((svc.tenant_id, svc.service_region))
+
+            recent_deploy_at = None
+            if latest_deploy_event is not None:
+                recent_deploy_at = _format_iso_timestamp(
+                    getattr(latest_deploy_event, "start_time", None)
+                    or getattr(latest_deploy_event, "end_time", None)
+                )
+
+            component_name = (
+                getattr(svc, "service_cname", "")
+                or getattr(svc, "k8s_component_name", "")
+                or getattr(svc, "service_name", "")
+                or getattr(svc, "service_alias", "")
+            )
+            items.append({
+                "team_id": tenant.tenant_id,
+                "team_name": tenant.tenant_name,
+                "team_alias": tenant.tenant_alias or tenant.tenant_name,
+                "app_id": app.ID if app else 0,
+                "app_name": app.group_name if app else "",
+                "service_id": svc.service_id,
+                "component_alias": svc.service_alias,
+                "component_name": component_name,
+                "region_name": svc.service_region,
+                "desired_status": _derive_desired_status(svc, tenant_region, latest_event),
+                "access_urls": access_urls,
+                "app_type_hint": _infer_app_type_hint(svc, app, svc_ports, access_urls),
+                "recent_deploy_at": recent_deploy_at,
+            })
+
+        return Response(
+            general_message(
+                200,
+                "success",
+                "获取成功",
+                bean={
+                    "enterprise_id": enterprise_id,
+                    "region_name": region_name,
+                    "items": items,
+                },
+            ),
+            status=200,
+        )
+
+
+class AgentAIOpsTeamMembersView(APIView):
+    """Resolve enterprise/team members and write capabilities for AIOps routing and approvals."""
+
+    authentication_classes = (JSONWebTokenAuthentication, )
+    permission_classes = (IsAuthenticated, )
+
+    def get(self, request: Request, *args: Any, **kwargs: Any) -> Response:
+        denied = _require_agent_service_token(request)
+        if denied:
+            return denied
+
+        enterprise_id = str(request.GET.get("enterprise_id") or "").strip()
+        if not enterprise_id:
+            return Response(general_message(400, "invalid_request", "enterprise_id 必填"), status=400)
+
+        scope_denied = _check_enterprise_scope(request, enterprise_id)
+        if scope_denied:
+            return scope_denied
+
+        team_name = str(request.GET.get("team_name") or "").strip()
+        raw_app_id = request.GET.get("app_id")
+        raw_user_id = request.GET.get("user_id")
+
+        app_id = 0
+        if raw_app_id is not None and str(raw_app_id).strip() != "":
+            app_id = _positive_int(raw_app_id)
+            if app_id <= 0:
+                return Response(general_message(400, "invalid_request", "app_id 必须是正整数"), status=400)
+
+        filter_user_id = 0
+        if raw_user_id is not None and str(raw_user_id).strip() != "":
+            filter_user_id = _positive_int(raw_user_id)
+            if filter_user_id <= 0:
+                return Response(general_message(400, "invalid_request", "user_id 必须是正整数"), status=400)
+
+        target_team: Optional[Tenants] = None
+        if team_name:
+            target_team = Tenants.objects.filter(enterprise_id=enterprise_id, tenant_name=team_name).first()
+            if not target_team:
+                return Response(general_message(404, "team_not_found", "团队不存在"), status=404)
+
+        if app_id > 0:
+            app = ServiceGroup.objects.filter(ID=app_id).first()
+            if not app:
+                return Response(general_message(404, "app_not_found", "应用不存在"), status=404)
+            app_team = Tenants.objects.filter(enterprise_id=enterprise_id, tenant_id=app.tenant_id).first()
+            if not app_team:
+                return Response(general_message(404, "app_not_found", "应用不属于该企业"), status=404)
+            if target_team and target_team.tenant_id != app_team.tenant_id:
+                return Response(general_message(404, "app_not_found", "应用不属于该团队"), status=404)
+            target_team = app_team
+
+        ent_perms = list(EnterpriseUserPerm.objects.filter(enterprise_id=enterprise_id))
+        admin_user_ids: Set[int] = {
+            int(perm.user_id)
+            for perm in ent_perms
+            if getattr(perm, "user_id", None) is not None and _is_enterprise_admin_identity(getattr(perm, "identity", ""))
+        }
+
+        if target_team is not None:
+            items = self._resolve_team_members(
+                enterprise_id=enterprise_id,
+                team=target_team,
+                app_id=app_id,
+                filter_user_id=filter_user_id,
+                admin_user_ids=admin_user_ids,
+            )
+            resolved_team_name = target_team.tenant_name
+        else:
+            items = self._resolve_enterprise_members(
+                enterprise_id=enterprise_id,
+                filter_user_id=filter_user_id,
+                admin_user_ids=admin_user_ids,
+            )
+            resolved_team_name = ""
+
+        return Response(
+            general_message(
+                200,
+                "success",
+                "获取成功",
+                bean={
+                    "enterprise_id": enterprise_id,
+                    "team_name": resolved_team_name,
+                    "items": items,
+                },
+            ),
+            status=200,
+        )
+
+    def _resolve_team_members(
+        self,
+        enterprise_id: str,
+        team: Tenants,
+        app_id: int,
+        filter_user_id: int,
+        admin_user_ids: Set[int],
+    ) -> List[Dict[str, Any]]:
+        perm_rows = list(PermRelTenant.objects.filter(tenant_id=team.ID))
+        identities_by_uid: Dict[int, Set[str]] = {}
+        candidate_user_ids: Set[int] = set()
+
+        for row in perm_rows:
+            uid = int(row.user_id)
+            candidate_user_ids.add(uid)
+            ident = str(getattr(row, "identity", "") or "").strip().lower()
+            if ident:
+                identities_by_uid.setdefault(uid, set()).add(ident)
+
+        creater_id = int(getattr(team, "creater", 0) or 0)
+        if creater_id > 0:
+            candidate_user_ids.add(creater_id)
+
+        if filter_user_id > 0:
+            if filter_user_id not in candidate_user_ids and filter_user_id not in admin_user_ids:
+                # Still check if the requested user is a sys_admin in this enterprise.
+                sys_admin_user = Users.objects.filter(
+                    user_id=filter_user_id,
+                    enterprise_id=enterprise_id,
+                    is_active=True,
+                    sys_admin=True,
+                ).first()
+                if not sys_admin_user:
+                    return []
+                candidate_user_ids = {filter_user_id}
+            else:
+                candidate_user_ids = {filter_user_id}
+
+        if not candidate_user_ids:
+            return []
+
+        users = list(
+            Users.objects.filter(
+                user_id__in=list(candidate_user_ids),
+                enterprise_id=enterprise_id,
+                is_active=True,
+            ).order_by("user_id")
+        )
+        if not users:
+            return []
+
+        rbac_write_uids = self._find_team_rbac_write_users(team, [u.user_id for u in users], app_id=app_id)
+
+        items: List[Dict[str, Any]] = []
+        for user in users:
+            uid = int(user.user_id)
+            is_ent_admin = bool(getattr(user, "sys_admin", False)) or uid in admin_user_ids
+            user_identities = identities_by_uid.get(uid, set())
+            can_write = (
+                is_ent_admin
+                or uid == creater_id
+                or bool(user_identities & _WRITE_TEAM_IDENTITIES)
+                or uid in rbac_write_uids
+            )
+            items.append(self._serialize_member(user, is_ent_admin, can_write))
+        return items
+
+    def _resolve_enterprise_members(
+        self,
+        enterprise_id: str,
+        filter_user_id: int,
+        admin_user_ids: Set[int],
+    ) -> List[Dict[str, Any]]:
+        user_filters: Dict[str, Any] = {
+            "enterprise_id": enterprise_id,
+            "is_active": True,
+        }
+        if filter_user_id > 0:
+            user_filters["user_id"] = filter_user_id
+
+        users = list(Users.objects.filter(**user_filters).order_by("user_id"))
+        if not users:
+            return []
+
+        user_ids = [int(u.user_id) for u in users]
+        teams = list(Tenants.objects.filter(enterprise_id=enterprise_id, is_active=True))
+        team_pks = [t.ID for t in teams]
+        creater_uids = {int(t.creater) for t in teams if getattr(t, "creater", 0)}
+
+        perm_write_uids: Set[int] = set()
+        if team_pks:
+            for row in PermRelTenant.objects.filter(tenant_id__in=team_pks, user_id__in=user_ids):
+                ident = str(getattr(row, "identity", "") or "").strip().lower()
+                if ident in _WRITE_TEAM_IDENTITIES:
+                    perm_write_uids.add(int(row.user_id))
+
+        rbac_write_uids: Set[int] = set()
+        for team in teams:
+            rbac_write_uids.update(self._find_team_rbac_write_users(team, user_ids, app_id=0))
+
+        items: List[Dict[str, Any]] = []
+        for user in users:
+            uid = int(user.user_id)
+            is_ent_admin = bool(getattr(user, "sys_admin", False)) or uid in admin_user_ids
+            can_write = (
+                is_ent_admin
+                or uid in creater_uids
+                or uid in perm_write_uids
+                or uid in rbac_write_uids
+            )
+            items.append(self._serialize_member(user, is_ent_admin, can_write))
+        return items
+
+    @staticmethod
+    def _find_team_rbac_write_users(team: Tenants, user_ids: List[int], app_id: int = 0) -> Set[int]:
+        if not user_ids:
+            return set()
+        roles = list(RoleInfo.objects.filter(kind="team", kind_id=team.tenant_id))
+        if not roles:
+            return set()
+
+        role_name_by_id = {str(role.ID): str(getattr(role, "name", "") or "").strip().lower() for role in roles}
+        role_id_strs = list(role_name_by_id.keys())
+        role_id_ints = [role.ID for role in roles]
+
+        user_id_strs = [str(uid) for uid in user_ids]
+        user_roles = list(UserRole.objects.filter(role_id__in=role_id_strs, user_id__in=user_id_strs))
+        if not user_roles:
+            return set()
+
+        role_perms_qs = RolePerms.objects.filter(role_id__in=role_id_ints)
+        write_role_ids: Set[str] = set()
+        for rp in role_perms_qs:
+            rp_app_id = getattr(rp, "app_id", -1)
+            if app_id > 0 and rp_app_id not in (-1, app_id):
+                continue
+            if getattr(rp, "perm_code", None) not in _READONLY_TEAM_PERM_CODES:
+                write_role_ids.add(str(rp.role_id))
+
+        write_uids: Set[int] = set()
+        for ur in user_roles:
+            rid = str(ur.role_id)
+            rname = role_name_by_id.get(rid, "")
+            if rid in write_role_ids or rname in _WRITE_ROLE_NAMES:
+                try:
+                    write_uids.add(int(ur.user_id))
+                except (TypeError, ValueError):
+                    continue
+        return write_uids
+
+    @staticmethod
+    def _serialize_member(user: Any, is_enterprise_admin: bool, can_write: bool) -> Dict[str, Any]:
+        nick_name = str(getattr(user, "nick_name", "") or "")
+        return {
+            "user_id": int(user.user_id),
+            "username": nick_name,
+            "nick_name": nick_name,
+            "email": str(getattr(user, "email", "") or ""),
+            "is_enterprise_admin": bool(is_enterprise_admin),
+            "can_write": bool(can_write),
+        }

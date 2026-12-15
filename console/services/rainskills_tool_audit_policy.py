@@ -117,6 +117,8 @@ READ_ONLY_TOOL_POLICY: Dict[str, ToolAuditSpec] = {
     "rainbond_get_kubeblocks_connection": _read("component", "kubeblocks_cluster"),
     "rainbond_get_cnb_build_capabilities": _read("team", "cnb_build"),
     "rainbond_get_app_topology": _read("app", "app_topology"),
+    "rainbond_get_app_evidence_bundle": _read("app", "app_evidence"),
+    "rainbond_get_app_observability_capabilities": _read("app", "app_observability"),
     "rainbond_validate_app_topology_plan": _read("app", "app_topology"),
 }
 

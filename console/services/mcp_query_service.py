@@ -58,6 +58,7 @@ from console.services.mcp_platform_capability_tools import mcp_platform_capabili
 from console.services.mcp_platform_plugin_tools import mcp_platform_plugin_tools
 from console.services.package_component_service import package_component_service
 from console.services.package_upload_tool_service import package_upload_tool_service
+from console.services.platform_plugin_service import platform_plugin_service
 from console.services.plugin import app_plugin_service
 from console.services.region_services import region_services
 from console.services.service_services import base_service
@@ -273,6 +274,8 @@ class MCPQueryService(object):
             self._tool_get_current_user(),
             self._tool_get_app_detail(),
             self._tool_get_app_health_overview(),
+            self._tool_get_app_evidence_bundle(),
+            self._tool_get_app_observability_capabilities(),
             self._tool_get_app_topology(),
             self._tool_create_app(),
             self._tool_get_component_summary(),
@@ -441,6 +444,10 @@ class MCPQueryService(object):
             return self.get_app_detail(user, arguments)
         if name == "rainbond_get_app_health_overview":
             return self.get_app_health_overview(user, arguments)
+        if name == "rainbond_get_app_evidence_bundle":
+            return self.get_app_evidence_bundle(user, arguments)
+        if name == "rainbond_get_app_observability_capabilities":
+            return self.get_app_observability_capabilities(user, arguments)
         if name == "rainbond_get_app_topology":
             return self.get_app_topology(user, arguments)
         if name == "rainbond_create_app":
@@ -769,6 +776,296 @@ class MCPQueryService(object):
         except Exception as e:
             logger.warning("health_overview: classify failed for %s: %s", service.service_id, e)
             return "unknown"
+
+    _OBSERVABILITY_PLUGIN_MATCHERS = {
+        "gateway_monitoring_plugin": (
+            "rainbond-observability",
+            "rainbond-gateway-monitoring",
+        ),
+        "centralized_logs_plugin": (
+            "rainbond-enterprise-logs",
+            "rainbond-logs",
+        ),
+        "monitor_alarm_plugin": (
+            "rainbond-enterprise-alarm",
+            "rainbond-monitor-alarm",
+            "rainbond-alarm",
+        ),
+        "ai_engine_plugin": (
+            "rainbond-ai-engine",
+        ),
+    }
+
+    @staticmethod
+    def _format_gap_error(exc: Exception) -> str:
+        if isinstance(exc, ServiceHandleException):
+            return str(exc.msg_show or exc.msg or exc.__class__.__name__)
+        return str(exc) or exc.__class__.__name__
+
+    @staticmethod
+    def _normalize_plugin_name(name: Any) -> str:
+        text = str(name or "").strip().lower()
+        for suffix in ("-amd64", "-arm64"):
+            if text.endswith(suffix):
+                return text[:-len(suffix)]
+        return text
+
+    def get_app_evidence_bundle(self, user: Any, arguments: dict) -> dict:
+        """Gather app health, abnormal pods/logs/events, upgrade records, and access URLs in one resilient call."""
+        team_name = self._require_string(arguments, "team_name")
+        region_name = self._require_string(arguments, "region_name")
+        app_id = self._require_int(arguments, "app_id")
+        raw_service_id = arguments.get("service_id")
+        target_service_id = raw_service_id.strip() if isinstance(raw_service_id, str) and raw_service_id.strip() else ""
+
+        log_lines = self._parse_int_with_default(arguments.get("log_lines"), 50)
+        log_lines = max(1, min(200, log_lines))
+        window_minutes = self._parse_int_with_default(arguments.get("window_minutes"), 60)
+        window_minutes = max(1, min(1440, window_minutes))
+
+        team, app = self._get_team_app_context(user, team_name, region_name, app_id)
+        focused_service = self._get_service_in_team_app(team, app, target_service_id) if target_service_id else None
+
+        coverage_gaps: List[str] = []
+        health_overview: Optional[dict] = None
+        try:
+            health_overview = self.get_app_health_overview(user, {
+                "team_name": team.tenant_name,
+                "region_name": app.region_name,
+                "app_id": app.ID,
+            })
+        except Exception as exc:
+            logger.warning("evidence_bundle: health_overview failed app_id=%s: %s", app.ID, exc)
+            coverage_gaps.append("app_health_overview: {}".format(self._format_gap_error(exc)))
+
+        overview_components = (health_overview or {}).get("components") or []
+        if target_service_id:
+            abnormal_components = [
+                comp for comp in overview_components
+                if comp.get("service_id") == target_service_id and comp.get("status") != "running"
+            ]
+            if not abnormal_components and health_overview is None and focused_service is not None:
+                abnormal_components = [{
+                    "service_id": focused_service.service_id,
+                    "name": (getattr(focused_service, "k8s_component_name", "")
+                             or getattr(focused_service, "service_cname", "")
+                             or focused_service.service_id),
+                    "service_cname": getattr(focused_service, "service_cname", ""),
+                    "status": "unknown",
+                    "critical_blocker": "unknown",
+                }]
+            deep_dive_service_ids = [target_service_id]
+        else:
+            abnormal_components = [comp for comp in overview_components if comp.get("status") != "running"]
+            max_deep_dive = 10
+            if len(abnormal_components) > max_deep_dive:
+                coverage_gaps.append(
+                    "abnormal_components_truncated: inspected {}/{} abnormal components".format(
+                        max_deep_dive, len(abnormal_components)
+                    )
+                )
+            deep_dive_service_ids = [
+                comp["service_id"] for comp in abnormal_components[:max_deep_dive] if comp.get("service_id")
+            ]
+
+        pods_by_service: Dict[str, Any] = {}
+        logs_by_service: Dict[str, Any] = {}
+        for sid in deep_dive_service_ids:
+            try:
+                pods_res = self.get_component_pods(user, {
+                    "team_name": team.tenant_name,
+                    "region_name": app.region_name,
+                    "app_id": app.ID,
+                    "service_id": sid,
+                })
+                pods_by_service[sid] = pods_res.get("items", []) if isinstance(pods_res, dict) else []
+            except Exception as exc:
+                logger.warning("evidence_bundle: get_component_pods failed service_id=%s: %s", sid, exc)
+                coverage_gaps.append("component_pods:{}: {}".format(sid, self._format_gap_error(exc)))
+
+            try:
+                logs_res = self.get_component_logs(user, {
+                    "team_name": team.tenant_name,
+                    "region_name": app.region_name,
+                    "app_id": app.ID,
+                    "service_id": sid,
+                    "lines": log_lines,
+                })
+                logs_by_service[sid] = logs_res.get("items", []) if isinstance(logs_res, dict) else []
+            except Exception as exc:
+                logger.warning("evidence_bundle: get_component_logs failed service_id=%s: %s", sid, exc)
+                coverage_gaps.append("component_logs:{}: {}".format(sid, self._format_gap_error(exc)))
+
+        event_service_ids = list(deep_dive_service_ids)
+        if not event_service_ids:
+            event_service_ids = [
+                comp["service_id"] for comp in overview_components[:5] if comp.get("service_id")
+            ]
+
+        events_by_service: Dict[str, Any] = {}
+        for sid in event_service_ids:
+            try:
+                events_res = self.get_component_events(user, {
+                    "team_name": team.tenant_name,
+                    "region_name": app.region_name,
+                    "app_id": app.ID,
+                    "service_id": sid,
+                    "page": 1,
+                    "page_size": 10,
+                })
+                events_by_service[sid] = events_res.get("events", []) if isinstance(events_res, dict) else []
+            except Exception as exc:
+                logger.warning("evidence_bundle: get_component_events failed service_id=%s: %s", sid, exc)
+                coverage_gaps.append("component_events:{}: {}".format(sid, self._format_gap_error(exc)))
+
+        upgrade_records: List[Any] = []
+        try:
+            upgrade_res = self.query_app_upgrade_records(user, {
+                "team_name": team.tenant_name,
+                "region_name": app.region_name,
+                "app_id": app.ID,
+                "page": 1,
+                "page_size": 10,
+            })
+            upgrade_records = upgrade_res.get("items", []) if isinstance(upgrade_res, dict) else []
+        except Exception as exc:
+            logger.warning("evidence_bundle: query_app_upgrade_records failed app_id=%s: %s", app.ID, exc)
+            coverage_gaps.append("app_upgrade_records: {}".format(self._format_gap_error(exc)))
+
+        access_urls: List[str] = []
+        seen_urls = set()
+        try:
+            access_services = (
+                [focused_service] if focused_service is not None else list(group_service.get_group_services(app.ID) or [])
+            )
+        except Exception as exc:
+            logger.warning("evidence_bundle: list app services failed app_id=%s: %s", app.ID, exc)
+            coverage_gaps.append("access_urls: {}".format(self._format_gap_error(exc)))
+            access_services = []
+
+        for svc in access_services:
+            try:
+                infos = domain_service.get_component_access_infos(app.region_name, svc.service_id) or []
+                for info in infos:
+                    if info and info not in seen_urls:
+                        seen_urls.add(info)
+                        access_urls.append(info)
+            except Exception as exc:
+                logger.warning("evidence_bundle: access_infos failed service_id=%s: %s", svc.service_id, exc)
+                coverage_gaps.append("access_urls:{}: {}".format(svc.service_id, self._format_gap_error(exc)))
+
+        return {
+            "team_name": team.tenant_name,
+            "region_name": app.region_name,
+            "app_id": app.ID,
+            "service_id": target_service_id or None,
+            "log_lines": log_lines,
+            "window_minutes": window_minutes,
+            "health_overview": health_overview,
+            "abnormal_components": abnormal_components,
+            "pods": pods_by_service,
+            "logs": logs_by_service,
+            "events": events_by_service,
+            "upgrade_records": upgrade_records,
+            "access_urls": access_urls,
+            "coverage_gaps": coverage_gaps,
+        }
+
+    def get_app_observability_capabilities(self, user: Any, arguments: dict) -> dict:
+        """Inspect installed observability platform plugins and app delivery probe URLs."""
+        team_name = self._require_string(arguments, "team_name")
+        region_name = self._require_string(arguments, "region_name")
+        raw_app_id = arguments.get("app_id")
+        app_id = self._parse_optional_positive_int(raw_app_id, "app_id") if raw_app_id not in (None, "") else None
+
+        if app_id is not None:
+            team, app = self._get_team_app_context(user, team_name, region_name, app_id)
+        else:
+            team = self._get_team_context(user, team_name)
+            self._get_region_by_name_context(user, region_name)
+            app = None
+
+        coverage_gaps: List[str] = []
+        plugin_flags = {
+            "gateway_monitoring_plugin": False,
+            "centralized_logs_plugin": False,
+            "monitor_alarm_plugin": False,
+            "ai_engine_plugin": False,
+        }
+        not_running_flags = set()
+        plugins_loaded = False
+
+        try:
+            installed_plugins = platform_plugin_service.list_installed_platform_plugins(
+                team.enterprise_id, region_name
+            ) or []
+            plugins_loaded = True
+            for plugin in installed_plugins:
+                if not isinstance(plugin, dict):
+                    continue
+                normalized_name = self._normalize_plugin_name(plugin.get("name") or plugin.get("plugin_id"))
+                status = str(plugin.get("status", "") or "").strip().upper()
+                is_running = (status == "" or status == "RUNNING")
+                for flag_name, aliases in self._OBSERVABILITY_PLUGIN_MATCHERS.items():
+                    if normalized_name in aliases:
+                        if is_running:
+                            plugin_flags[flag_name] = True
+                        elif not plugin_flags[flag_name]:
+                            not_running_flags.add(flag_name)
+                            coverage_gaps.append("{}_not_running:{}".format(flag_name, status))
+        except Exception as exc:
+            logger.warning("observability_capabilities: list plugins failed region=%s: %s", region_name, exc)
+            coverage_gaps.append("platform_plugins: {}".format(self._format_gap_error(exc)))
+
+        probe_urls: List[str] = []
+        seen_urls = set()
+        if app is not None:
+            try:
+                services = list(group_service.get_group_services(app.ID) or [])
+            except Exception as exc:
+                logger.warning("observability_capabilities: list services failed app_id=%s: %s", app.ID, exc)
+                coverage_gaps.append("app_services: {}".format(self._format_gap_error(exc)))
+                services = []
+            for svc in services:
+                try:
+                    infos = domain_service.get_component_access_infos(app.region_name, svc.service_id) or []
+                    for info in infos:
+                        url = str(info or "").strip()
+                        if (url.startswith("http://") or url.startswith("https://")) and url not in seen_urls:
+                            seen_urls.add(url)
+                            probe_urls.append(url)
+                except Exception as exc:
+                    logger.warning("observability_capabilities: access_infos failed service_id=%s: %s", svc.service_id, exc)
+                    coverage_gaps.append("access_urls:{}: {}".format(svc.service_id, self._format_gap_error(exc)))
+
+        delivery_url_probe = bool(probe_urls)
+        coverage_items: List[str] = ["kube_watch", "container_logs"]
+        if delivery_url_probe:
+            coverage_items.append("delivery_url_probe")
+        elif app is not None:
+            coverage_gaps.append("delivery_url_probe_unavailable")
+
+        for flag_name, enabled in plugin_flags.items():
+            if enabled:
+                coverage_items.append(flag_name)
+            elif plugins_loaded and flag_name != "ai_engine_plugin" and flag_name not in not_running_flags:
+                coverage_gaps.append("{}_not_installed".format(flag_name))
+
+        return {
+            "team_name": team.tenant_name,
+            "region_name": region_name,
+            "app_id": app.ID if app is not None else None,
+            "kube_watch": True,
+            "container_logs": True,
+            "delivery_url_probe": delivery_url_probe,
+            "probe_urls": probe_urls,
+            "gateway_monitoring_plugin": plugin_flags["gateway_monitoring_plugin"],
+            "centralized_logs_plugin": plugin_flags["centralized_logs_plugin"],
+            "monitor_alarm_plugin": plugin_flags["monitor_alarm_plugin"],
+            "ai_engine_plugin": plugin_flags["ai_engine_plugin"],
+            "coverage_items": coverage_items,
+            "coverage_gaps": coverage_gaps,
+        }
 
     def create_app(self, user: Any, arguments: dict) -> dict:
         team = self._get_team_context(user, self._require_string(arguments, "team_name"))
@@ -6522,6 +6819,77 @@ class MCPQueryService(object):
                     },
                 },
                 "required": ["team_name", "region_name", "app_id"],
+            },
+        }
+
+    def _tool_get_app_evidence_bundle(self) -> dict:
+        return {
+            "name": "rainbond_get_app_evidence_bundle",
+            "description": ("一次性聚合应用故障排查证据包（只读）：包含应用健康总览、异常组件列表及其 Pod、"
+                            "最近 N 行容器日志、组件近期事件、近期升级/部署记录、外部访问地址以及缺失数据源说明（coverage_gaps）。"
+                            "单个数据源异常会降级记录到 coverage_gaps，不会导致整体失败。"),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "team_name": {
+                        "type": "string",
+                        "description": "团队名称",
+                    },
+                    "region_name": {
+                        "type": "string",
+                        "description": "集群名称",
+                    },
+                    "app_id": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "应用 ID",
+                    },
+                    "service_id": {
+                        "type": "string",
+                        "description": "可选，指定聚焦排查的单个组件 service_id",
+                    },
+                    "log_lines": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 200,
+                        "default": 50,
+                        "description": "可选，异常组件拉取的容器日志行数（默认 50，最大 200）",
+                    },
+                    "window_minutes": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 1440,
+                        "default": 60,
+                        "description": "可选，排查关注的时间窗口分钟数（默认 60）",
+                    },
+                },
+                "required": ["team_name", "region_name", "app_id"],
+            },
+        }
+
+    def _tool_get_app_observability_capabilities(self) -> dict:
+        return {
+            "name": "rainbond_get_app_observability_capabilities",
+            "description": ("查询目标集群及应用当前可用的可观测性能力矩阵（只读）：包括集群事件监听、容器日志、"
+                            "交付外部访问 URL 探测以及已安装的网关监控、集中日志、监控告警、AI Engine 平台插件状态与能力缺口。"),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "team_name": {
+                        "type": "string",
+                        "description": "团队名称",
+                    },
+                    "region_name": {
+                        "type": "string",
+                        "description": "集群名称",
+                    },
+                    "app_id": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "可选，指定应用 ID 以检测外部访问探测 URL",
+                    },
+                },
+                "required": ["team_name", "region_name"],
             },
         }
 

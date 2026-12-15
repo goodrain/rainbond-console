@@ -42,6 +42,11 @@ from console.views.adaptor import (
 )
 from console.views.api_gateway import AppApiGatewayView, AppApiGatewayConvertView
 from console.views.agent_access import AgentAccessView
+from console.views.agent_aiops import (
+    AgentAIOpsResourceMapView,
+    AgentAIOpsTeamMembersView,
+    AgentKubernetesAutoBootstrapView,
+)
 from console.views.agent_kubernetes import (
     AgentKubernetesBootstrapView,
     AgentKubernetesEncryptionKeyView,
@@ -739,6 +744,9 @@ urlpatterns = [
     re_path(r'^internal/agent-mcp-credentials/user-delegated$', AgentMCPUserDelegatedCredentialsView.as_view()),
     re_path(r'^internal/agent-mcp-credentials/group-delegated$', AgentMCPGroupDelegatedCredentialsView.as_view()),
     re_path(r'^internal/agent-feishu/identity$', AgentFeishuRuntimeIdentityView.as_view()),
+    re_path(r'^internal/agent-kubernetes/auto-bootstrap$', AgentKubernetesAutoBootstrapView.as_view()),
+    re_path(r'^internal/aiops/resource-map$', AgentAIOpsResourceMapView.as_view()),
+    re_path(r'^internal/aiops/team-members$', AgentAIOpsTeamMembersView.as_view()),
     re_path(r'^internal/agent-rainskills-audit/events$', InternalRainSkillsAuditEventsView.as_view()),
     re_path(
         r'^internal/agent-rainskills-audit/skill-snapshots/(?P<content_sha256>[a-f0-9]{64})$',
