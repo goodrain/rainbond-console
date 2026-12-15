@@ -1,7 +1,11 @@
 import json
+import logging
+import math
 import os
 import re
-from typing import Any, Tuple, Optional, List
+import threading
+import time
+from typing import Any, Dict, List, Optional, Tuple
 
 import requests
 from django.http import JsonResponse
@@ -18,9 +22,30 @@ from rest_framework.exceptions import PermissionDenied
 from rest_framework.request import Request
 from rest_framework.response import Response
 
+logger = logging.getLogger("default")
 region_api = RegionInvokeApi()
-VERSION_INFO_TIMEOUT = 2
+VERSION_INFO_TIMEOUT = 10
+VERSION_INFO_CACHE_TTL = 300
+VERSION_INFO_STALE_TTL = 3600
 VERSION_NUMBER_PATTERN = re.compile(r"\d+")
+_VERSION_INFO_CACHE_LOCK = threading.Lock()
+_VERSION_INFO_CACHE: Dict[str, Tuple[float, Any]] = {}
+
+
+def clear_version_info_cache() -> None:
+    with _VERSION_INFO_CACHE_LOCK:
+        _VERSION_INFO_CACHE.clear()
+
+
+def _version_info_timeout() -> float:
+    raw = os.getenv("VERSION_INFO_TIMEOUT", "").strip()
+    if not raw:
+        return VERSION_INFO_TIMEOUT
+    try:
+        parsed = float(raw)
+    except ValueError:
+        return VERSION_INFO_TIMEOUT
+    return parsed if math.isfinite(parsed) and parsed > 0 else VERSION_INFO_TIMEOUT
 
 
 def upgrade_version_sort_key(version: str) -> Tuple[Tuple[int, ...], str]:
@@ -221,11 +246,26 @@ def fetch_json_data() -> Any:
         return None
 
     JSON_URL = configured_url or "https://get.rainbond.com/upgrade-versions.json"
+    now = time.monotonic()
+    cached: Optional[Tuple[float, Any]] = None
+    with _VERSION_INFO_CACHE_LOCK:
+        cached = _VERSION_INFO_CACHE.get(JSON_URL)
+        if cached is not None and (now - cached[0]) < VERSION_INFO_CACHE_TTL:
+            return cached[1]
+
     try:
-        response = requests.get(JSON_URL, timeout=VERSION_INFO_TIMEOUT)
+        response = requests.get(JSON_URL, timeout=_version_info_timeout())
         response.raise_for_status()
-        return response.json()
-    except Exception:
+        payload = response.json()
+        if not isinstance(payload, list):
+            raise ValueError("upgrade version feed must be a JSON list")
+        with _VERSION_INFO_CACHE_LOCK:
+            _VERSION_INFO_CACHE[JSON_URL] = (time.monotonic(), payload)
+        return payload
+    except Exception as exc:
+        logger.warning("failed to fetch upgrade version feed: %s", type(exc).__name__)
+        if cached is not None and (now - cached[0]) < VERSION_INFO_STALE_TTL:
+            return cached[1]
         return None
 
 
