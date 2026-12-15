@@ -116,6 +116,12 @@ def _json_response_data(response):
 
 
 class UpgradeVersionViewTests(TestCase):
+    def setUp(self):
+        upgrade_view.clear_version_info_cache()
+
+    def tearDown(self):
+        upgrade_view.clear_version_info_cache()
+
     def test_fetch_json_data_skips_external_request_when_default_market_disabled(self):
         with mock.patch.dict(os.environ, {
             "DISABLE_DEFAULT_APP_MARKET": "true",
@@ -127,7 +133,7 @@ class UpgradeVersionViewTests(TestCase):
         self.assertIsNone(data)
         requests_get.assert_not_called()
 
-    def test_fetch_json_data_uses_short_timeout(self):
+    def test_fetch_json_data_uses_default_timeout(self):
         response = mock.Mock()
         response.json.return_value = [{"version": "v1"}]
 
@@ -135,13 +141,111 @@ class UpgradeVersionViewTests(TestCase):
             "DISABLE_DEFAULT_APP_MARKET": "",
             "DISABLE_CLOUD_MARKET": "",
             "VERSION_INFO_URL": "https://example.com/upgrade-versions.json",
+            "VERSION_INFO_TIMEOUT": "",
         }, clear=False), \
                 mock.patch("console.views.upgrade.requests.get", return_value=response) as requests_get:
             data = upgrade_view.fetch_json_data()
 
         self.assertEqual([{"version": "v1"}], data)
         response.raise_for_status.assert_called_once_with()
-        requests_get.assert_called_once_with("https://example.com/upgrade-versions.json", timeout=2)
+        requests_get.assert_called_once_with("https://example.com/upgrade-versions.json", timeout=10)
+
+    def test_fetch_json_data_supports_timeout_env_override_and_ignores_invalid_values(self):
+        response = mock.Mock()
+        response.json.return_value = [{"version": "v1"}]
+
+        with mock.patch.dict(os.environ, {
+            "DISABLE_DEFAULT_APP_MARKET": "",
+            "DISABLE_CLOUD_MARKET": "",
+            "VERSION_INFO_URL": "https://example.com/custom-timeout.json",
+            "VERSION_INFO_TIMEOUT": "15.5",
+        }, clear=False), \
+                mock.patch("console.views.upgrade.requests.get", return_value=response) as requests_get:
+            upgrade_view.fetch_json_data()
+
+        requests_get.assert_called_once_with("https://example.com/custom-timeout.json", timeout=15.5)
+
+        upgrade_view.clear_version_info_cache()
+        for invalid in ("0", "-3", "abc", "nan", "inf"):
+            upgrade_view.clear_version_info_cache()
+            with mock.patch.dict(os.environ, {
+                "DISABLE_DEFAULT_APP_MARKET": "",
+                "DISABLE_CLOUD_MARKET": "",
+                "VERSION_INFO_URL": "https://example.com/invalid-timeout.json",
+                "VERSION_INFO_TIMEOUT": invalid,
+            }, clear=False), \
+                    mock.patch("console.views.upgrade.requests.get", return_value=response) as requests_get:
+                upgrade_view.fetch_json_data()
+            requests_get.assert_called_once_with("https://example.com/invalid-timeout.json", timeout=10)
+
+    def test_fetch_json_data_caches_fresh_response_and_falls_back_to_stale_on_error(self):
+        first_response = mock.Mock()
+        first_response.json.return_value = [{"version": "v6.13.1-release"}]
+        env = {
+            "DISABLE_DEFAULT_APP_MARKET": "",
+            "DISABLE_CLOUD_MARKET": "",
+            "VERSION_INFO_URL": "https://example.com/cached.json",
+            "VERSION_INFO_TIMEOUT": "",
+        }
+
+        with mock.patch.dict(os.environ, env, clear=False), \
+                mock.patch("console.views.upgrade.time.monotonic", side_effect=[100.0, 100.5, 200.0]), \
+                mock.patch("console.views.upgrade.requests.get", return_value=first_response) as requests_get:
+            first = upgrade_view.fetch_json_data()
+            second = upgrade_view.fetch_json_data()
+
+        self.assertEqual(first, [{"version": "v6.13.1-release"}])
+        self.assertEqual(second, [{"version": "v6.13.1-release"}])
+        self.assertEqual(requests_get.call_count, 1)
+
+        with mock.patch.dict(os.environ, env, clear=False), \
+                mock.patch("console.views.upgrade.time.monotonic", return_value=500.0), \
+                mock.patch("console.views.upgrade.requests.get", side_effect=RuntimeError("timeout")) as requests_get:
+            stale = upgrade_view.fetch_json_data()
+
+        self.assertEqual(stale, [{"version": "v6.13.1-release"}])
+        self.assertEqual(requests_get.call_count, 1)
+
+        with mock.patch.dict(os.environ, env, clear=False), \
+                mock.patch("console.views.upgrade.time.monotonic", return_value=5000.0), \
+                mock.patch("console.views.upgrade.requests.get", side_effect=RuntimeError("timeout")) as requests_get:
+            expired = upgrade_view.fetch_json_data()
+
+        self.assertIsNone(expired)
+        self.assertEqual(requests_get.call_count, 1)
+
+    def test_fetch_json_data_does_not_serve_cached_public_feed_when_cloud_market_disabled(self):
+        response = mock.Mock()
+        response.json.return_value = [{"version": "v6.13.1-release"}]
+
+        with mock.patch.dict(os.environ, {
+            "DISABLE_DEFAULT_APP_MARKET": "",
+            "DISABLE_CLOUD_MARKET": "",
+            "VERSION_INFO_URL": "",
+        }, clear=False), \
+                mock.patch("console.views.upgrade.requests.get", return_value=response):
+            self.assertEqual(upgrade_view.fetch_json_data(), [{"version": "v6.13.1-release"}])
+
+        with mock.patch.dict(os.environ, {
+            "DISABLE_DEFAULT_APP_MARKET": "true",
+            "DISABLE_CLOUD_MARKET": "",
+            "VERSION_INFO_URL": "",
+        }, clear=False), \
+                mock.patch("console.views.upgrade.requests.get") as requests_get:
+            self.assertIsNone(upgrade_view.fetch_json_data())
+        requests_get.assert_not_called()
+
+    def test_fetch_json_data_rejects_non_list_payload(self):
+        response = mock.Mock()
+        response.json.return_value = {"unexpected": True}
+
+        with mock.patch.dict(os.environ, {
+            "DISABLE_DEFAULT_APP_MARKET": "",
+            "DISABLE_CLOUD_MARKET": "",
+            "VERSION_INFO_URL": "https://example.com/bad.json",
+        }, clear=False), \
+                mock.patch("console.views.upgrade.requests.get", return_value=response):
+            self.assertIsNone(upgrade_view.fetch_json_data())
 
     def test_upgrade_versions_are_sorted_by_semantic_version_desc(self):
         data = [

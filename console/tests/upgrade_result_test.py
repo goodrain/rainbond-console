@@ -290,15 +290,21 @@ class UpgradeRegionProtocolTests(TestCase):
 
 # capability_id: console.upgrade.internal-version-feed
 class UpgradeInternalFeedTests(TestCase):
+    def setUp(self):
+        upgrade_view.clear_version_info_cache()
+
+    def tearDown(self):
+        upgrade_view.clear_version_info_cache()
+
     def test_explicit_feed_is_used_when_cloud_market_disabled(self):
         response = mock.Mock()
         response.json.return_value = [{"version": "v6.13"}]
-        with mock.patch.dict(os.environ, {"VERSION_INFO_URL": "http://versions.internal/feed.json"}), \
+        with mock.patch.dict(os.environ, {"VERSION_INFO_URL": "http://versions.internal/feed.json", "VERSION_INFO_TIMEOUT": ""}), \
                 mock.patch.object(upgrade_view, "is_cloud_market_disabled", return_value=True), \
                 mock.patch.object(upgrade_view.requests, "get", return_value=response) as get:
             result = upgrade_view.fetch_json_data()
         self.assertEqual(result, [{"version": "v6.13"}])
-        get.assert_called_once_with("http://versions.internal/feed.json", timeout=2)
+        get.assert_called_once_with("http://versions.internal/feed.json", timeout=upgrade_view.VERSION_INFO_TIMEOUT)
 
     def test_blank_feed_does_not_fall_back_to_public_cloud_when_disabled(self):
         with mock.patch.dict(os.environ, {"VERSION_INFO_URL": "  "}), \
