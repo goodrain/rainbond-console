@@ -650,6 +650,15 @@ class AgentAIOpsResourceMapView(APIView):
                 or getattr(svc, "service_name", "")
                 or getattr(svc, "service_alias", "")
             )
+            team_namespace = (
+                str(getattr(tenant_region, "namespace", "") or "").strip()
+                if tenant_region is not None
+                else ""
+            ) or tenant.tenant_id
+            service_source = str(getattr(svc, "service_source", "") or "").strip()
+            extend_method = str(getattr(svc, "extend_method", "") or "").strip()
+            k8s_component_name = str(getattr(svc, "k8s_component_name", "") or "").strip()
+            k8s_app = str(getattr(app, "k8s_app", "") or "").strip() if app else ""
             container_memory = int(getattr(svc, "min_memory", 0) or 0)
             container_cpu = int(getattr(svc, "min_cpu", 0) or 0)
             replicas = int(getattr(svc, "min_node", 1) if getattr(svc, "min_node", None) is not None else 1)
@@ -664,11 +673,16 @@ class AgentAIOpsResourceMapView(APIView):
                 "team_id": tenant.tenant_id,
                 "team_name": tenant.tenant_name,
                 "team_alias": tenant.tenant_alias or tenant.tenant_name,
+                "namespace": team_namespace,
                 "app_id": app.ID if app else 0,
                 "app_name": app.group_name if app else "",
+                "k8s_app": k8s_app,
                 "service_id": svc.service_id,
                 "component_alias": svc.service_alias,
                 "component_name": component_name,
+                "k8s_component_name": k8s_component_name,
+                "service_source": service_source,
+                "extend_method": extend_method,
                 "region_name": svc.service_region,
                 "desired_status": _derive_desired_status(svc, tenant_region, latest_event),
                 "access_urls": access_urls,

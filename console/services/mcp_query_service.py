@@ -315,6 +315,7 @@ class MCPQueryService(object):
             self._tool_rewrite_snapshot_images(),
             self._tool_publish_snapshot_to_store(),
             self._tool_rollback_app_version_snapshot(),
+            self._tool_rollback_component_version(),
             self._tool_list_app_version_rollback_records(),
             self._tool_get_app_version_rollback_record_detail(),
             self._tool_delete_app_version_rollback_record(),
@@ -532,6 +533,8 @@ class MCPQueryService(object):
             return self.publish_snapshot_to_store(user, arguments)
         if name == "rainbond_rollback_app_version_snapshot":
             return self.rollback_app_version_snapshot(user, arguments)
+        if name == "rainbond_rollback_component_version":
+            return self.rollback_component_version(user, arguments)
         if name == "rainbond_list_app_version_rollback_records":
             return self.list_app_version_rollback_records(user, arguments)
         if name == "rainbond_get_app_version_rollback_record_detail":
@@ -1105,6 +1108,8 @@ class MCPQueryService(object):
                     or getattr(primary_service, "k8s_component_name", "")
                     or getattr(primary_service, "service_id", "")
                 ),
+                "extend_method": str(getattr(primary_service, "extend_method", "") or ""),
+                "service_source": str(getattr(primary_service, "service_source", "") or ""),
                 "container_memory": int(getattr(primary_service, "min_memory", 0) or 0),
                 "container_cpu": int(getattr(primary_service, "min_cpu", 0) or 0),
                 "replicas": int(
@@ -1115,6 +1120,31 @@ class MCPQueryService(object):
                 "probe": probe_snapshot,
                 "outer_ports": outer_ports,
             }
+
+        previous_build_version: Optional[str] = None
+        if primary_service is not None and getattr(primary_service, "service_source", "") != "third_party":
+            try:
+                versions_body = region_api.get_service_build_versions(
+                    app.region_name, team.tenant_name, primary_service.service_alias
+                )
+                version_items = (
+                    versions_body.get("list")
+                    if isinstance(versions_body, dict) and isinstance(versions_body.get("list"), list)
+                    else []
+                )
+                current_dv = str(getattr(primary_service, "deploy_version", "") or "").strip()
+                for item in version_items:
+                    if not isinstance(item, dict):
+                        continue
+                    bv = str(item.get("build_version") or "").strip()
+                    status = str(item.get("status") or "").strip().lower()
+                    if bv and bv != current_dv and status in ("success", ""):
+                        previous_build_version = bv
+                        break
+            except Exception:
+                previous_build_version = None
+
+        app_component_count = max(len(overview_components), len(access_services))
 
         latest_snapshot_version_id: Optional[int] = None
         latest_snapshot_version_name: Optional[str] = None
@@ -1168,6 +1198,8 @@ class MCPQueryService(object):
             "k8s_events": k8s_events,
             "recent_deployments": recent_deployments,
             "component_config": component_config,
+            "app_component_count": app_component_count,
+            "previous_build_version": previous_build_version,
             "latest_snapshot_version_id": latest_snapshot_version_id,
             "latest_snapshot_version_name": latest_snapshot_version_name,
             "build_diagnostics": build_diagnostics,
@@ -3504,6 +3536,26 @@ class MCPQueryService(object):
             "rollback_record": detail or record,
             "event_ids": deployment_fields["event_ids"],
             "service_ids": deployment_fields["service_ids"],
+        }
+
+    def rollback_component_version(self, user: Any, arguments: dict) -> dict:
+        team, app, service = self._get_team_app_service_context(
+            user,
+            self._require_string(arguments, "team_name"),
+            self._require_string(arguments, "region_name"),
+            self._require_int(arguments, "app_id"),
+            self._require_string(arguments, "service_id"),
+        )
+        deploy_version = self._require_string(arguments, "deploy_version")
+        code, msg = app_manage_service.roll_back(team, service, user, deploy_version, "rollback")
+        if code != 200:
+            raise ServiceHandleException(msg="component rollback error", msg_show=msg, status_code=code)
+        return {
+            "rolled_back": True,
+            "app_id": app.ID,
+            "service_id": service.service_id,
+            "deploy_version": deploy_version,
+            "message": msg,
         }
 
     def list_app_version_rollback_records(self, user: Any, arguments: dict) -> dict:
@@ -8333,6 +8385,23 @@ class MCPQueryService(object):
                 },
                 "required": ["team_name", "region_name", "app_id", "version_id"]
             }
+        }
+
+    def _tool_rollback_component_version(self) -> dict:
+        return {
+            "name": "rainbond_rollback_component_version",
+            "description": "Rollback a single Rainbond component to a previous build version without affecting other components in the same app.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "team_name": {"type": "string"},
+                    "region_name": {"type": "string"},
+                    "app_id": {"type": "integer", "minimum": 1},
+                    "service_id": {"type": "string"},
+                    "deploy_version": {"type": "string"},
+                },
+                "required": ["team_name", "region_name", "app_id", "service_id", "deploy_version"],
+            },
         }
 
     def _tool_list_app_version_rollback_records(self) -> dict:
