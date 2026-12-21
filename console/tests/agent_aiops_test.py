@@ -417,6 +417,55 @@ class AgentAIOpsViewsTests(SimpleTestCase):
         self.assertEqual(by_sid["s-ai"]["app_type_hint"], "ai_model")
         self.assertEqual(by_sid["s-ai"]["desired_status"], "deploying")
         self.assertEqual(by_sid["s-ai"]["app_id"], 102)
+        self.assertEqual({a["app_id"] for a in bean["apps"]}, {101, 102})
+
+    def test_resource_map_returns_zero_component_apps_and_principal_user_ids(self):
+        request = self.factory.get("/console/internal/aiops/resource-map?enterprise_id=eid-1&region_name=rg-1")
+        force_authenticate(request, user=self._service_user("eid-1"), token="svc-token")
+
+        tenant = SimpleNamespace(
+            ID=10,
+            tenant_id="tid-1",
+            tenant_name="demo-team",
+            tenant_alias="演示团队",
+            namespace="custom-k8s-ns",
+            enterprise_id="eid-1",
+            creater=2,
+            is_active=True,
+        )
+        tr = SimpleNamespace(tenant_id="tid-1", region_name="rg-1", service_status=1)
+        empty_app = SimpleNamespace(
+            ID=301,
+            tenant_id="tid-1",
+            region_name="rg-1",
+            group_name="新建空应用",
+            k8s_app="empty-app",
+            username="alice",
+            is_default=False,
+        )
+        users = [
+            SimpleNamespace(user_id=88, nick_name="alice", real_name="Alice", enterprise_id="eid-1", is_active=True),
+            SimpleNamespace(user_id=2, nick_name="team-owner", real_name="团队创建者", enterprise_id="eid-1", is_active=True),
+        ]
+
+        with self._service_token_patch("eid-1"), \
+                mock.patch("console.views.agent_aiops.Tenants.objects.filter", return_value=_FakeQuerySet([tenant])), \
+                mock.patch("console.views.agent_aiops.TenantRegionInfo.objects.filter", return_value=_FakeQuerySet([tr])), \
+                mock.patch("console.views.agent_aiops.TenantServiceInfo.objects.filter", return_value=_FakeQuerySet([])), \
+                mock.patch("console.views.agent_aiops.ServiceGroup.objects.filter", return_value=_FakeQuerySet([empty_app])), \
+                mock.patch("console.views.agent_aiops.Users.objects.filter", return_value=_FakeQuerySet(users)):
+            response = self.resource_map_view(request)
+
+        self.assertEqual(response.status_code, 200)
+        bean = response.data["data"]["bean"]
+        self.assertEqual(bean["items"], [])
+        self.assertEqual(len(bean["apps"]), 1)
+        self.assertEqual(bean["apps"][0]["app_id"], 301)
+        self.assertEqual(bean["apps"][0]["app_name"], "新建空应用")
+        self.assertEqual(bean["apps"][0]["principal_user_id"], "88")
+        self.assertEqual(bean["apps"][0]["principal_name"], "Alice")
+        self.assertEqual(bean["apps"][0]["team_creator_user_id"], "2")
+        self.assertEqual(bean["apps"][0]["component_count"], 0)
 
     def test_deploy_event_timestamp_timezone_and_active_cap(self):
         from console.views.agent_aiops import (

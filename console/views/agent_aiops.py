@@ -615,6 +615,7 @@ class AgentAIOpsResourceMapView(APIView):
                         "enterprise_id": enterprise_id,
                         "region_name": region_name,
                         "items": [],
+                        "apps": [],
                     },
                 ),
                 status=200,
@@ -635,6 +636,137 @@ class AgentAIOpsResourceMapView(APIView):
         if service_id_filter:
             service_filters["service_id__in"] = service_id_filter
         services = list(TenantServiceInfo.objects.filter(**service_filters))
+        svc_by_id = {svc.service_id: svc for svc in services}
+        svc_ids = list(svc_by_id.keys())
+
+        relations = list(ServiceGroupRelation.objects.filter(service_id__in=svc_ids)) if svc_ids else []
+        group_id_by_service_id: Dict[str, int] = {}
+        group_ids: List[int] = []
+        seen_group_ids: Set[int] = set()
+        component_count_by_group_id: Dict[int, int] = {}
+        inferred_tenant_by_group_id: Dict[int, str] = {}
+        inferred_region_by_group_id: Dict[int, str] = {}
+        for rel in relations:
+            group_id_by_service_id[rel.service_id] = rel.group_id
+            if rel.group_id:
+                component_count_by_group_id[rel.group_id] = component_count_by_group_id.get(rel.group_id, 0) + 1
+                rel_svc = svc_by_id.get(rel.service_id)
+                if rel_svc is not None:
+                    if rel.group_id not in inferred_tenant_by_group_id and getattr(rel_svc, "tenant_id", ""):
+                        inferred_tenant_by_group_id[rel.group_id] = rel_svc.tenant_id
+                    if rel.group_id not in inferred_region_by_group_id and getattr(rel_svc, "service_region", ""):
+                        inferred_region_by_group_id[rel.group_id] = rel_svc.service_region
+                if rel.group_id not in seen_group_ids:
+                    seen_group_ids.add(rel.group_id)
+                    group_ids.append(rel.group_id)
+
+        group_by_id: Dict[int, Any] = {}
+        if service_id_filter:
+            if group_ids:
+                for grp in ServiceGroup.objects.filter(ID__in=group_ids):
+                    group_by_id[grp.ID] = grp
+        else:
+            all_group_filters: Dict[str, Any] = {"tenant_id__in": tenant_ids}
+            if region_name:
+                all_group_filters["region_name"] = region_name
+            for grp in ServiceGroup.objects.filter(**all_group_filters):
+                group_by_id[grp.ID] = grp
+            missing_group_ids = [gid for gid in group_ids if gid not in group_by_id]
+            if missing_group_ids:
+                for grp in ServiceGroup.objects.filter(ID__in=missing_group_ids):
+                    group_by_id[grp.ID] = grp
+
+        principal_usernames: Set[str] = set()
+        creator_user_ids: Set[int] = set()
+        for grp in group_by_id.values():
+            uname = str(getattr(grp, "username", "") or "").strip()
+            if uname:
+                principal_usernames.add(uname)
+        for tenant in tenants:
+            cid = int(getattr(tenant, "creater", 0) or 0)
+            if cid > 0:
+                creator_user_ids.add(cid)
+
+        user_by_nick: Dict[str, Any] = {}
+        user_by_id: Dict[int, Any] = {}
+        if principal_usernames:
+            try:
+                for usr in Users.objects.filter(
+                    enterprise_id=enterprise_id, is_active=True, nick_name__in=list(principal_usernames)
+                ):
+                    nick = str(getattr(usr, "nick_name", "") or "").strip()
+                    if nick:
+                        user_by_nick[nick] = usr
+                    uid_val = int(getattr(usr, "user_id", 0) or 0)
+                    if uid_val > 0:
+                        user_by_id[uid_val] = usr
+            except Exception:
+                pass
+        missing_creator_ids = [cid for cid in creator_user_ids if cid not in user_by_id]
+        if missing_creator_ids:
+            try:
+                for usr in Users.objects.filter(
+                    enterprise_id=enterprise_id, is_active=True, user_id__in=missing_creator_ids
+                ):
+                    uid_val = int(getattr(usr, "user_id", 0) or 0)
+                    if uid_val > 0:
+                        user_by_id[uid_val] = usr
+            except Exception:
+                pass
+
+        app_items: List[Dict[str, Any]] = []
+        for grp in group_by_id.values():
+            grp_tid = str(getattr(grp, "tenant_id", "") or "").strip() or inferred_tenant_by_group_id.get(grp.ID, "")
+            app_tenant = tenant_by_id.get(grp_tid)
+            if not app_tenant:
+                continue
+            app_region = (
+                str(getattr(grp, "region_name", "") or "").strip()
+                or inferred_region_by_group_id.get(grp.ID, "")
+                or region_name
+            )
+            if region_name and app_region and app_region != region_name:
+                continue
+            app_tr = tenant_region_map.get((app_tenant.tenant_id, app_region))
+            app_namespace = (
+                str(getattr(app_tenant, "namespace", "") or "").strip()
+                or (
+                    str(getattr(app_tr, "namespace", "") or "").strip()
+                    if app_tr is not None
+                    else ""
+                )
+                or app_tenant.tenant_id
+            )
+            principal_uname = str(getattr(grp, "username", "") or "").strip()
+            principal_user = user_by_nick.get(principal_uname) if principal_uname else None
+            creater_uid = int(getattr(app_tenant, "creater", 0) or 0)
+            creator_user = user_by_id.get(creater_uid) if creater_uid > 0 else None
+            app_items.append({
+                "team_id": app_tenant.tenant_id,
+                "team_name": app_tenant.tenant_name,
+                "team_alias": getattr(app_tenant, "tenant_alias", "") or app_tenant.tenant_name,
+                "namespace": app_namespace,
+                "region_name": app_region,
+                "app_id": grp.ID,
+                "app_name": getattr(grp, "group_name", "") or "",
+                "k8s_app": str(getattr(grp, "k8s_app", "") or "").strip(),
+                "is_default": bool(getattr(grp, "is_default", False)),
+                "principal_username": principal_uname,
+                "principal_user_id": str(principal_user.user_id) if principal_user else "",
+                "principal_name": (
+                    getattr(principal_user, "real_name", "") or getattr(principal_user, "nick_name", "")
+                    if principal_user
+                    else principal_uname
+                ),
+                "team_creator_user_id": str(creater_uid) if creater_uid > 0 else "",
+                "team_creator_name": (
+                    getattr(creator_user, "real_name", "") or getattr(creator_user, "nick_name", "")
+                    if creator_user
+                    else ""
+                ),
+                "component_count": component_count_by_group_id.get(grp.ID, 0),
+            })
+
         if not services:
             return Response(
                 general_message(
@@ -645,25 +777,11 @@ class AgentAIOpsResourceMapView(APIView):
                         "enterprise_id": enterprise_id,
                         "region_name": region_name,
                         "items": [],
+                        "apps": app_items,
                     },
                 ),
                 status=200,
             )
-
-        svc_ids = [svc.service_id for svc in services]
-
-        relations = list(ServiceGroupRelation.objects.filter(service_id__in=svc_ids))
-        group_id_by_service_id: Dict[str, int] = {}
-        group_ids: List[int] = []
-        seen_group_ids: Set[int] = set()
-        for rel in relations:
-            group_id_by_service_id[rel.service_id] = rel.group_id
-            if rel.group_id and rel.group_id not in seen_group_ids:
-                seen_group_ids.add(rel.group_id)
-                group_ids.append(rel.group_id)
-
-        groups = list(ServiceGroup.objects.filter(ID__in=group_ids)) if group_ids else []
-        group_by_id = {group.ID: group for group in groups}
 
         ports = list(TenantServicesPort.objects.filter(service_id__in=svc_ids))
         ports_by_service_id: Dict[str, List[Any]] = {}
@@ -795,6 +913,7 @@ class AgentAIOpsResourceMapView(APIView):
                     "enterprise_id": enterprise_id,
                     "region_name": region_name,
                     "items": items,
+                    "apps": app_items,
                 },
             ),
             status=200,
