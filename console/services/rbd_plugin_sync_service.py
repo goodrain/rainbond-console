@@ -324,6 +324,7 @@ class RBDPluginSyncService(object):
             )
 
         components_by_id = {component.service_id: component for component in components}
+        dependency_ports = []
         candidates = []
         for dependency in dependencies:
             component = components_by_id.get(dependency.dep_service_id)
@@ -336,10 +337,11 @@ class RBDPluginSyncService(object):
                 app_id,
                 plugin_id,
             )
+            dependency_ports.append((component, ports))
             http_ports = self._http_ports(ports)
             if not http_ports:
                 continue
-            port = self._select_http_port(
+            port = self._select_candidate_port(
                 http_ports,
                 self._template_component(app_template, component.service_cname),
                 "resolve_backend_http_port",
@@ -348,6 +350,21 @@ class RBDPluginSyncService(object):
                 component.service_cname,
             )
             candidates.append((component, port))
+
+        if not candidates:
+            for component, ports in dependency_ports:
+                tcp_ports = self._inner_tcp_ports(ports)
+                if not tcp_ports:
+                    continue
+                port = self._select_candidate_port(
+                    tcp_ports,
+                    self._template_component(app_template, component.service_cname),
+                    "resolve_backend_http_port",
+                    app_id,
+                    plugin_id,
+                    component.service_cname,
+                )
+                candidates.append((component, port))
 
         if not candidates:
             self._fail(
@@ -369,10 +386,20 @@ class RBDPluginSyncService(object):
 
     def _select_http_port(self, ports: Any, template_component: Optional[dict], phase: str, app_id: Any, plugin_id: str,
                           component_name: str) -> Any:
-        http_ports = self._http_ports(ports)
-        if len(http_ports) == 1:
-            return http_ports[0]
-        if not http_ports:
+        return self._select_candidate_port(
+            self._http_ports(ports),
+            template_component,
+            phase,
+            app_id,
+            plugin_id,
+            component_name,
+        )
+
+    def _select_candidate_port(self, candidate_ports: List[Any], template_component: Optional[dict], phase: str, app_id: Any,
+                               plugin_id: str, component_name: str) -> Any:
+        if len(candidate_ports) == 1:
+            return candidate_ports[0]
+        if not candidate_ports:
             self._fail(
                 phase,
                 app_id,
@@ -394,7 +421,7 @@ class RBDPluginSyncService(object):
                 except (TypeError, ValueError):
                     continue
         matches = []
-        for port in http_ports:
+        for port in candidate_ports:
             try:
                 container_port = int(port.container_port)
             except (TypeError, ValueError):
@@ -409,7 +436,7 @@ class RBDPluginSyncService(object):
             plugin_id,
             safe_context={
                 "target_component": component_name,
-                "http_port_count": len(http_ports)
+                "http_port_count": len(candidate_ports)
             },
         )
 
@@ -427,6 +454,14 @@ class RBDPluginSyncService(object):
     def _http_ports(ports: Any) -> List[Any]:
         return [
             port for port in list(ports) if str(getattr(port, "protocol", "")).lower() == "http"
+            and bool(getattr(port, "is_inner_service", False)) and bool(getattr(port, "k8s_service_name", ""))
+            and bool(getattr(port, "container_port", None))
+        ]
+
+    @staticmethod
+    def _inner_tcp_ports(ports: Any) -> List[Any]:
+        return [
+            port for port in list(ports) if str(getattr(port, "protocol", "")).lower() == "tcp"
             and bool(getattr(port, "is_inner_service", False)) and bool(getattr(port, "k8s_service_name", ""))
             and bool(getattr(port, "container_port", None))
         ]

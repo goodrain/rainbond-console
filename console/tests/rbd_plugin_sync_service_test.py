@@ -623,3 +623,81 @@ class RBDPluginSyncServiceTests(TestCase):
         second_payload = region_apply.call_args_list[1].args[2]
         self.assertEqual(first_payload, second_payload)
         self.assertEqual("rainbond-agent", first_payload["plugin_id"])
+
+    def test_backend_falls_back_to_unique_inner_tcp_port_when_no_http_dependency_exists(self):
+        pipeline_api_tcp = Obj(
+            protocol="tcp",
+            container_port=8080,
+            k8s_service_name="pipeline-api-svc",
+            is_inner_service=True,
+        )
+        template = dict(self.template)
+        template["apps"] = [
+            self.template["apps"][0],
+            {
+                "service_cname": "api",
+                "port_map_list": [{
+                    "container_port": 8080,
+                    "protocol": "tcp",
+                }],
+            },
+        ]
+        template["platform_plugin"] = dict(
+            self.template["platform_plugin"],
+            plugin_id="rainbond-enterprise-pipeline",
+            plugin_name="流水线",
+        )
+        patches = self._patch_desired_state(ports={
+            "svc-ui": [self.ui_http],
+            "svc-api": [pipeline_api_tcp],
+        })
+
+        with patches[0] as relation_filter, patches[1], patches[2], patches[3], patches[4], patches[5] as region_apply:
+            relation_filter.return_value.values_list.return_value = ["svc-ui", "svc-api"]
+            result = self.service.reconcile(self.tenant, self.region, template, 23)
+
+        self.assertEqual("reconciled", result["status"])
+        payload = region_apply.call_args.args[2]
+        self.assertEqual("pipeline-api-svc.rbd-plugins.svc.cluster.local:8080", payload["backend_service"])
+
+    def test_backend_tcp_fallback_rejects_ambiguous_tcp_dependencies(self):
+        redis = Obj(service_id="svc-redis", service_cname="redis")
+        api_tcp = Obj(protocol="tcp", container_port=8080, k8s_service_name="api-service", is_inner_service=True)
+        redis_tcp = Obj(protocol="tcp", container_port=6379, k8s_service_name="redis-service", is_inner_service=True)
+        patches = self._patch_desired_state(
+            components=[self.ui, self.api, redis],
+            ports={
+                "svc-ui": [self.ui_http],
+                "svc-api": [api_tcp],
+                "svc-redis": [redis_tcp],
+            },
+            dependencies=[Obj(dep_service_id="svc-api"), Obj(dep_service_id="svc-redis")],
+        )
+
+        with patches[0] as relation_filter, patches[1], patches[2], patches[3], patches[4], patches[5] as region_apply:
+            relation_filter.return_value.values_list.return_value = ["svc-ui", "svc-api", "svc-redis"]
+            with self.assertRaises(ServiceHandleException) as context:
+                self.service.reconcile(self.tenant, self.region, self.template, 23)
+
+        self.assertEqual("resolve_backend_component", context.exception.bean["phase"])
+        region_apply.assert_not_called()
+
+    def test_backend_tcp_fallback_ignores_disabled_inner_service_ports(self):
+        disabled_tcp = Obj(
+            protocol="tcp",
+            container_port=8080,
+            k8s_service_name="api-service",
+            is_inner_service=False,
+        )
+        patches = self._patch_desired_state(ports={
+            "svc-ui": [self.ui_http],
+            "svc-api": [disabled_tcp],
+        })
+
+        with patches[0] as relation_filter, patches[1], patches[2], patches[3], patches[4], patches[5] as region_apply:
+            relation_filter.return_value.values_list.return_value = ["svc-ui", "svc-api"]
+            with self.assertRaises(ServiceHandleException) as context:
+                self.service.reconcile(self.tenant, self.region, self.template, 23)
+
+        self.assertEqual("resolve_backend_http_port", context.exception.bean["phase"])
+        region_apply.assert_not_called()

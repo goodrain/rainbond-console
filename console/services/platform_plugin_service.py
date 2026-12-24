@@ -785,19 +785,27 @@ class PlatformPluginService(object):
         if app is None:
             raise ServiceHandleException(msg="plugin app not found", msg_show="插件应用创建失败")
 
-        # 7. Create component group and install
-        component_group = market_app_service._create_tenant_service_group(
-            region_name,
-            tenant.tenant_id,
-            app.ID,  # type: ignore[arg-type]
-            market_app.
-            # NOTE: app is Optional[ServiceGroup]; _ensure_plugin_app only returns None when get_group_by_id returns None
-            # (pk lookup, should not happen post-create); app.ID is int but _create_tenant_service_group expects str (pre-
-            # existing callers pass int)
-            app_id,  # type: ignore[union-attr, arg-type]
-            latest_version,
-            market_app.app_name,
-            external_template=app_template)
+        # 7. Reuse existing component group on retry or create a new one, then install
+        component_group = None
+        if getattr(app, "_reused_existing_app", None) is True:
+            component_group = self._find_existing_plugin_component_group(
+                app.ID,  # type: ignore[union-attr]
+                market_app.app_id,  # type: ignore[union-attr]
+                latest_version,
+            )
+        if component_group is None:
+            component_group = market_app_service._create_tenant_service_group(
+                region_name,
+                tenant.tenant_id,
+                app.ID,  # type: ignore[arg-type]
+                market_app.
+                # NOTE: app is Optional[ServiceGroup]; _ensure_plugin_app only returns None when get_group_by_id returns None
+                # (pk lookup, should not happen post-create); app.ID is int but _create_tenant_service_group expects str (pre-
+                # existing callers pass int)
+                app_id,  # type: ignore[union-attr, arg-type]
+                latest_version,
+                market_app.app_name,
+                external_template=app_template)
 
         app_upgrade = AppUpgrade(
             enterprise_id,
@@ -1254,9 +1262,24 @@ class PlatformPluginService(object):
         apps = group_repo.get_tenant_region_groups(tenant.tenant_id, region_name)
         for app in apps:
             if app.group_name == plugin_name:
+                setattr(app, "_reused_existing_app", True)
                 return app
         result = group_service.create_app(tenant, region_name, plugin_name, eid=eid, k8s_app=plugin_id)
         return group_repo.get_group_by_id(result["app_id"])
+
+    @staticmethod
+    def _find_existing_plugin_component_group(app_id: Any, app_key: str, latest_version: str) -> Optional[Any]:
+        groups = list(tenant_service_group_repo.get_group_by_app_id(str(app_id)))
+        matched = None
+        for group in groups:
+            if getattr(group, "group_key", "") == app_key:
+                matched = group
+        if matched is None and len(groups) == 1:
+            matched = groups[0]
+        if matched is not None and latest_version and getattr(matched, "group_version", "") != latest_version:
+            matched.group_version = latest_version
+            matched.save()
+        return matched
 
 
 platform_plugin_service = PlatformPluginService()

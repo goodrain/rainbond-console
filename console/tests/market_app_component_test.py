@@ -222,3 +222,33 @@ class MarketAppUpgradePortTests(TestCase):
 
         self.assertIs(component.ports[0].is_inner_service, False)
         self.assertIs(component.ports[0].is_outer_service, False)
+
+    def test_platform_plugin_k8s_resources_skip_static_rbdplugin_manifest(self):
+        from console.services.market_app.app_upgrade import AppUpgrade
+
+        upgrader = AppUpgrade.__new__(AppUpgrade)
+        upgrader.app_id = 4
+        upgrader.app_template = {
+            "platform_plugin": {
+                "is_platform_plugin": True,
+                "plugin_id": "rainbond-enterprise-pipeline",
+            },
+            "k8s_resources": [
+                {
+                    "name": "workflows.workflow.rainbond.io",
+                    "kind": "CustomResourceDefinition",
+                    "content": "kind: CustomResourceDefinition",
+                },
+                {
+                    "name": "rainbond-enterprise-pipeline",
+                    "kind": "RBDPlugin",
+                    "content": "kind: RBDPlugin",
+                },
+            ],
+        }
+
+        with patch("console.services.market_app.app_upgrade.k8s_resources_repo.list_by_app_id", return_value=[]):
+            resources = upgrader._k8s_resources()
+
+        self.assertEqual(["CustomResourceDefinition"], [item.kind for item in resources])
+        self.assertEqual(["workflows.workflow.rainbond.io"], [item.name for item in resources])
