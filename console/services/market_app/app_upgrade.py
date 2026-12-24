@@ -1014,8 +1014,12 @@ class AppUpgrade(MarketApp):
         k8s_resources = list(k8s_resources_repo.list_by_app_id(self.app_id))
         k8s_resource_names = [r.name + r.kind for r in k8s_resources]
         finall_k8s_resources: List[K8sResource] = list()
+        platform_plugin = self.app_template.get("platform_plugin") if isinstance(self.app_template, dict) else None
+        is_platform_plugin = isinstance(platform_plugin, dict) and bool(platform_plugin.get("is_platform_plugin"))
         tmpl_k8s: List[Any] = self.app_template.get("k8s_resources") or []
         for rs in tmpl_k8s:
+            if is_platform_plugin and str(rs.get("kind", "")).strip() == "RBDPlugin":
+                continue
             if rs["name"] + rs["kind"] in k8s_resource_names:
                 continue
             resource = K8sResource(

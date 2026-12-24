@@ -1114,3 +1114,58 @@ class PlatformPluginInstallViewTests(TestCase):
                 platform_plugin_service.install_platform_plugin(
                     "eid", "rainbond", "rainbond-agent", mock.Mock())
         self.assertIn("arm64", ctx.exception.msg_show)
+
+    def test_reinstall_platform_plugin_reuses_existing_component_group_for_existing_app(self):
+        market_plugins = [{
+            "plugin_id": "rainbond-enterprise-pipeline",
+            "plugin_name": "流水线",
+            "app_level": "enterprise",
+            "appKeyID": "pipeline-app-key",
+            "latest_version": "3.0.8",
+        }]
+        license_bean = {
+            "valid": True,
+            "plugin_mapping": {"rainbond-enterprise-pipeline": "pipeline-app-key"},
+            "access_key": "license-ak",
+        }
+        tenant = mock.Mock(tenant_id="team-1", tenant_name="rbd-plugins")
+        region_info = mock.Mock(region_name="rainbond")
+        existing_app = mock.Mock(ID=4, group_name="流水线")
+        existing_component_group = mock.Mock(
+            ID=4,
+            group_key="pipeline-app-key",
+            group_version="3.0.7",
+            service_group_id=4,
+        )
+
+        with mock.patch.object(platform_plugin_service, "_get_license_bean", return_value=license_bean), \
+                mock.patch.object(platform_plugin_service, "_get_region_arches", return_value={"amd64"}), \
+                mock.patch.object(platform_plugin_service, "_get_market_platform_plugins",
+                                  return_value=(mock.Mock(), market_plugins)), \
+                mock.patch.object(platform_plugin_service, "_ensure_plugin_team", return_value=tenant), \
+                mock.patch("console.services.platform_plugin_service.group_repo.get_tenant_region_groups",
+                           return_value=[existing_app]), \
+                mock.patch("console.services.platform_plugin_service.tenant_service_group_repo.get_group_by_app_id",
+                           return_value=[existing_component_group]), \
+                mock.patch("console.services.platform_plugin_service.region_repo.get_enterprise_region_by_region_name",
+                           return_value=region_info), \
+                mock.patch("console.services.platform_plugin_service.app_market_service.cloud_app_model_to_db_model",
+                           return_value=(
+                               mock.Mock(app_id="pipeline-app-key", app_name="流水线"),
+                               mock.Mock(app_template="{}", update_time="", arch="amd64"),
+                           )), \
+                mock.patch("console.services.platform_plugin_service.market_install_preflight_service",
+                           mock.Mock(run=mock.Mock(return_value={"should_block": False})), create=True), \
+                mock.patch("console.services.platform_plugin_service.market_app_service._create_tenant_service_group") \
+                as create_group, \
+                mock.patch("console.services.platform_plugin_service.AppUpgrade") as app_upgrade_cls, \
+                mock.patch("console.services.platform_plugin_service.market_app_service._create_rbdplugin_if_needed"):
+            app_upgrade_cls.return_value.install.return_value = []
+            app_upgrade_cls.return_value.new_app.components.return_value = []
+            platform_plugin_service.install_platform_plugin(
+                "eid", "rainbond", "rainbond-enterprise-pipeline", mock.Mock())
+
+        create_group.assert_not_called()
+        self.assertIs(existing_component_group, app_upgrade_cls.call_args.args[6])
+        self.assertEqual("3.0.8", existing_component_group.group_version)
+        existing_component_group.save.assert_called_once()
