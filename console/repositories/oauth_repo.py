@@ -115,6 +115,30 @@ class OAuthRepo(object):
             queryset = queryset.exclude(ID=exclude_id)
         return queryset.get(name=name, name_scope=scope)
 
+    @staticmethod
+    def _resolve_oauth_endpoints(instance: Any, value: dict[str, Any],
+                                 old_service: Optional[OAuthServices] = None) -> Tuple[str, str, str]:
+        home_url = value["home_url"]
+        oauth_type = value.get("oauth_type") or (old_service.oauth_type if old_service is not None else "")
+        if oauth_type == "custom":
+            auth_input = (value.get("auth_path") or value.get("auth_url")
+                          or (old_service.auth_url if old_service is not None and old_service.home_url == home_url else ""))
+            token_input = (value.get("access_token_path") or value.get("access_token_url")
+                           or (old_service.access_token_url
+                               if old_service is not None and old_service.home_url == home_url else ""))
+            api_input = (value.get("api_path") or value.get("api_url")
+                         or (old_service.api_url if old_service is not None and old_service.home_url == home_url else ""))
+            return (
+                instance.get_auth_url(home_url=home_url, auth_path=auth_input),
+                instance.get_access_token_url(home_url=home_url, access_token_path=token_input),
+                instance.get_user_url(home_url=home_url, api_path=api_input),
+            )
+        return (
+            instance.get_auth_url(home_url=home_url),
+            instance.get_access_token_url(home_url=home_url),
+            instance.get_user_url(home_url=home_url),
+        )
+
     @oauth_name_transaction
     def create_or_update_oauth_services(self, values: Any, eid: Optional[str] = None,
                                         user_id: str = "") -> "QuerySet[OAuthServices]":
@@ -128,9 +152,7 @@ class OAuthRepo(object):
                 continue
             instance = get_oauth_instance(value["oauth_type"])
             value["home_url"] = value["home_url"].strip().strip("/")
-            auth_url = instance.get_auth_url(home_url=value["home_url"])
-            access_token_url = instance.get_access_token_url(home_url=value["home_url"])
-            api_url = instance.get_user_url(home_url=value["home_url"])
+            auth_url, access_token_url, api_url = self._resolve_oauth_endpoints(instance, value, existing)
             is_git = instance.is_git_oauth()
             if value.get("service_id") is None:
                 if not value.get("is_deleted", False):
@@ -184,11 +206,13 @@ class OAuthRepo(object):
                     OAuthServices.objects.filter(ID=value["service_id"]).update(
                         name=value["name"],
                         eid=old_service.eid,
+                        client_id=value.get("client_id") or old_service.client_id,
+                        client_secret=value.get("client_secret") or old_service.client_secret,
                         redirect_uri=value["redirect_uri"],
                         home_url=value["home_url"],
                         auth_url=auth_url,
-                        access_token_url=auth_url,
-                        api_url=auth_url,
+                        access_token_url=access_token_url,
+                        api_url=api_url,
                         enable=value["enable"],
                         is_auto_login=value["is_auto_login"],
                         is_console=value["is_console"],
@@ -237,9 +261,8 @@ class OAuthRepo(object):
                 return OAuthServices.objects.filter(eid=eid, is_console=True, system=True)
             if value["oauth_type"] in list(support_oauth_type.keys()):
                 instance = get_oauth_instance(value["oauth_type"])
-                auth_url = instance.get_auth_url(home_url=value["home_url"])
-                access_token_url = instance.get_access_token_url(home_url=value["home_url"])
-                api_url = instance.get_user_url(home_url=value["home_url"])
+                value["home_url"] = value["home_url"].strip().strip("/")
+                auth_url, access_token_url, api_url = self._resolve_oauth_endpoints(instance, value, old_oauth_service)
                 is_git = instance.is_git_oauth()
                 if value.get("service_id") is None and old_oauth_service is None:
                     try:

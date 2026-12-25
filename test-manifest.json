@@ -10411,6 +10411,44 @@
       "status": "active"
     },
     {
+      "id": "console.oauth.custom-oauth2",
+      "title": "Custom OAuth 2.0 configurable service base URL and endpoint paths",
+      "title_zh": "自定义 OAuth 2.0 服务地址与自定义路径授权登录",
+      "interface_type": "service_method",
+      "interface": "console.utils.oauth.custom_api.CustomOAuth2Api.get_user_info",
+      "code_paths": [
+        "console/utils/oauth/custom_api.py",
+        "console/utils/oauth/oauth_types.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/utils/custom_oauth_api_test.py",
+          "selector": "CustomOAuth2ApiTests"
+        }
+      ],
+      "test_type": "unit",
+      "status": "active"
+    },
+    {
+      "id": "console.oauth.custom-oauth2-repo",
+      "title": "Persist and update custom OAuth endpoint paths across edits and toggles",
+      "title_zh": "自定义 OAuth 端点路径在创建、编辑与启停操作中的持久化保持",
+      "interface_type": "dao_method",
+      "interface": "console.repositories.oauth_repo.OAuthRepo.create_or_update_oauth_services",
+      "code_paths": [
+        "console/repositories/oauth_repo.py",
+        "console/utils/oauth/custom_api.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/utils/custom_oauth_api_test.py",
+          "selector": "CustomOAuthRepoPersistenceTests"
+        }
+      ],
+      "test_type": "integration",
+      "status": "active"
+    },
+    {
       "id": "console.oauth.gitlab-auto-provisioning",
       "title": "Provision ordinary users on trusted GitLab OAuth first login",
       "title_zh": "可信 GitLab OAuth 首次登录自动创建普通用户",

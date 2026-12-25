@@ -172,7 +172,7 @@
 | console.app.copy | 复制应用组件到目标应用 | active | regression | console.services.mcp_query_service.call_tool[rainbond_copy_app] | console/tests/mcp_query_service_test.py::MCPQueryServiceApplicationToolTests.test_copy_app_returns_target_app_and_gateway_rules |
 | console.app.copy-info | 获取应用复制信息 | active | regression | console.services.mcp_query_service.call_tool[rainbond_get_copy_app_info] | console/tests/mcp_query_service_test.py::MCPQueryServiceApplicationToolTests.test_get_copy_app_info_returns_services |
 | console.app.copy-services-guard | 应用复制时拦截无效的 services 参数 | active | regression | console.services.mcp_query_service.copy_app | console/tests/mcp_query_service_test.py::MCPQueryServiceApplicationToolTests.test_copy_app_rejects_non_list_services |
-| console.app.create | 创建应用 | active | regression | console.services.mcp_query_service.call_tool[rainbond_create_app] | console/tests/mcp_query_service_test.py::MCPQueryServiceApplicationToolTests.test_create_app_calls_group_service |
+| console.app.create | 创建应用 | active | regression | console.services.mcp_query_service.call_tool[rainbond_create_app] | console/tests/mcp_query_service_test.py::MCPQueryServiceApplicationToolTests.test_create_app_calls_group_service<br>console/tests/mcp_create_app_enterprise_test.py::MCPCreateAppEnterpriseTests |
 | console.app.create-from-yaml | 从 YAML 创建应用 | active | regression | console.services.mcp_query_service.call_tool[rainbond_create_app_from_yaml] | console/tests/mcp_query_service_test.py::MCPQueryServiceApplicationToolTests.test_create_app_from_yaml_creates_compose_record |
 | console.app.create-k8s-name-autogen | 创建应用时自动生成 k8s_app 名称 | active | regression | console.services.mcp_query_service.call_tool[console.app.create-k8s-name-autogen] | console/tests/mcp_query_service_test.py::MCPQueryServiceApplicationToolTests.test_create_app_generates_k8s_app_when_empty<br>console/tests/mcp_query_service_test.py::MCPQueryServiceApplicationToolTests.test_create_app_generates_k8s_app_for_non_ascii_app_name<br>console/tests/mcp_query_service_test.py::MCPQueryServiceApplicationToolTests.test_create_app_normalizes_mixed_case_app_name<br>console/tests/mcp_query_service_test.py::MCPQueryServiceApplicationToolTests.test_create_app_appends_suffix_when_generated_name_taken_in_console<br>console/tests/mcp_query_service_test.py::MCPQueryServiceApplicationToolTests.test_create_app_retries_with_suffix_on_region_side_duplicate<br>console/tests/mcp_query_service_test.py::MCPQueryServiceApplicationToolTests.test_create_app_does_not_retry_explicit_k8s_app_on_duplicate |
 | console.app.create-k8s-name-duplicate | App Create K8s Name Duplicate | active | regression | console.services.mcp_query_service.call_tool[console.app.create-k8s-name-duplicate] | console/tests/mcp_query_service_test.py::MCPQueryServiceApplicationToolTests.test_create_app_exposes_structured_k8s_app_duplicate_error |
@@ -537,6 +537,8 @@
 | console.ns-resource.update | 通过 YAML 更新命名空间资源 | active | regression | console.views.team_resources.NsResourceDetailView.put | console/tests/team_resources_test.py::NsResourceDetailViewTestCase.test_put_accepts_yaml_media_type_and_forwards_raw_body<br>console/tests/team_resources_test.py::RegionInvokeApiNsResourceTestCase.test_put_tenant_ns_resource_preserves_custom_content_type |
 | console.oauth.auth0-console-integration | Auth0 控制台登录集成 | active | integration | console.views.oauth_identity.OAuthIdentityLogin | console/tests/utils/auth0_api_test.py::Auth0ConsoleIntegrationTests |
 | console.oauth.auth0-oidc | 验证 Auth0 OIDC 身份与令牌 | active | unit | console.utils.oauth.auth0_api.Auth0Api.exchange_identity | console/tests/utils/auth0_api_test.py::Auth0ApiTests |
+| console.oauth.custom-oauth2 | 自定义 OAuth 2.0 服务地址与自定义路径授权登录 | active | unit | console.utils.oauth.custom_api.CustomOAuth2Api.get_user_info | console/tests/utils/custom_oauth_api_test.py::CustomOAuth2ApiTests |
+| console.oauth.custom-oauth2-repo | 自定义 OAuth 端点路径在创建、编辑与启停操作中的持久化保持 | active | integration | console.repositories.oauth_repo.OAuthRepo.create_or_update_oauth_services | console/tests/utils/custom_oauth_api_test.py::CustomOAuthRepoPersistenceTests |
 | console.oauth.feishu-console-integration | 飞书控制台登录绑定及可信企业邮箱建号 | active | integration | console.views.oauth_identity.OAuthIdentityComplete.post | console/tests/utils/feishu_api_test.py::FeishuConsoleIntegrationTests |
 | console.oauth.feishu-oauth | 飞书固定端点认证和企业身份校验 | active | integration | console.utils.oauth.feishu_api.FeishuApi.exchange_identity | console/tests/utils/feishu_api_test.py::FeishuApiTests |
 | console.oauth.gitlab-auto-provisioning | 可信 GitLab OAuth 首次登录自动创建普通用户 | active | regression | console.services.oauth_user_provisioning.provision_gitlab_user | console/tests/oauth_auto_provisioning_test.py<br>console/tests/oauth_compound_migration_test.py::OAuthCompoundMigrationTests |
@@ -2554,7 +2556,7 @@
 - 接口类型: `workflow`
 - 业务入口: `console.services.mcp_query_service.call_tool[rainbond_create_app]`
 - 代码路径: `console/services/mcp_query_service.py`, `console/services/group_service.py`
-- 测试路径: `console/tests/mcp_query_service_test.py::MCPQueryServiceApplicationToolTests.test_create_app_calls_group_service`
+- 测试路径: `console/tests/mcp_query_service_test.py::MCPQueryServiceApplicationToolTests.test_create_app_calls_group_service`, `console/tests/mcp_create_app_enterprise_test.py::MCPCreateAppEnterpriseTests`
 
 ### 从 YAML 创建应用
 
@@ -6195,6 +6197,26 @@
 - 业务入口: `console.utils.oauth.auth0_api.Auth0Api.exchange_identity`
 - 代码路径: `console/utils/oauth/auth0_api.py`, `console/utils/oauth/oauth_types.py`
 - 测试路径: `console/tests/utils/auth0_api_test.py::Auth0ApiTests`
+
+### 自定义 OAuth 2.0 服务地址与自定义路径授权登录
+
+- Capability ID: `console.oauth.custom-oauth2`
+- 状态: `active`
+- 测试类型: `unit`
+- 接口类型: `service_method`
+- 业务入口: `console.utils.oauth.custom_api.CustomOAuth2Api.get_user_info`
+- 代码路径: `console/utils/oauth/custom_api.py`, `console/utils/oauth/oauth_types.py`
+- 测试路径: `console/tests/utils/custom_oauth_api_test.py::CustomOAuth2ApiTests`
+
+### 自定义 OAuth 端点路径在创建、编辑与启停操作中的持久化保持
+
+- Capability ID: `console.oauth.custom-oauth2-repo`
+- 状态: `active`
+- 测试类型: `integration`
+- 接口类型: `dao_method`
+- 业务入口: `console.repositories.oauth_repo.OAuthRepo.create_or_update_oauth_services`
+- 代码路径: `console/repositories/oauth_repo.py`, `console/utils/oauth/custom_api.py`
+- 测试路径: `console/tests/utils/custom_oauth_api_test.py::CustomOAuthRepoPersistenceTests`
 
 ### 飞书控制台登录绑定及可信企业邮箱建号
 
