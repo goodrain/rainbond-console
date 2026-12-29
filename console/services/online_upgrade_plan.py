@@ -70,7 +70,12 @@ def plan_region_targets(response: Any, original_targets: Dict[str, str]) -> Dict
     return {"targets": targets, "omitted_components": omitted, "namespace": namespace}
 
 
-def collect_region_upgrade_plans(region_names: List[str], targets: Dict[str, str], client: Any) -> List[Dict[str, Any]]:
+def collect_region_upgrade_plans(
+    region_names: List[str],
+    targets: Dict[str, str],
+    client: Any,
+    raw_observations: Optional[Dict[str, Any]] = None,
+) -> List[Dict[str, Any]]:
     """Observe every snapshotted region before validating or allowing any write."""
     observations: List[Tuple[str, Any, bool]] = []
     for name in region_names:
@@ -78,7 +83,10 @@ def collect_region_upgrade_plans(region_names: List[str], targets: Dict[str, str
             observations.append((name, None, False))
             continue
         try:
-            observations.append((name, client.list_upgrade_status(name, targets=targets, planning=True), False))
+            observed = client.list_upgrade_status(name, targets=targets, planning=True)
+            observations.append((name, observed, False))
+            if raw_observations is not None:
+                raw_observations[name] = observed
         except Exception as error:
             # Only retain a numeric status; exception text may embed credentials.
             status = getattr(error, "status", None)

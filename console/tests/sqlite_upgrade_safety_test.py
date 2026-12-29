@@ -476,3 +476,89 @@ class SQLCompatScannerTests(TestCase):
                 encoding="utf-8",
             )
             self.assertEqual(scan_file(good), [])
+
+
+class UpgradeRecordStoreTests(TestCase):
+    def test_pre_upgrade_snapshot_immutable_across_partial_failure_retries_and_blocks_duplicates(self):
+        from console.services.online_upgrade_record import UpgradeRecordStore
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.dict("os.environ", {"PLATFORM_UPGRADE_RECORD_DIR": tmp}, clear=False):
+                store = UpgradeRecordStore()
+                targets = {"rbd-api": "reg/rbd-api:v6.13.2", "rbd-worker": "reg/rbd-worker:v6.13.2"}
+                plans = [{
+                    "region_name": "region-a",
+                    "namespace": "rbd-system",
+                    "targets": targets,
+                    "omitted_components": [],
+                }]
+
+                # 1. Capture original v6.13.1 images BEFORE first write.
+                rec = store.begin_submission(
+                    enterprise_id="ent-rec-1",
+                    version="v6.13.2",
+                    original_targets=targets,
+                    expected_regions=["region-a"],
+                    plans=plans,
+                    observed_by_region={"region-a": {"rbd-api": "reg/rbd-api:v6.13.1", "rbd-worker": "reg/rbd-worker:v6.13.1"}},
+                    operator="admin",
+                )
+                self.assertEqual(rec["status"], "submitting")
+
+                # Concurrent duplicate while submitting MUST be rejected.
+                is_dup, existing, _ = store.detect_duplicate_submission("ent-rec-1", targets)
+                self.assertTrue(is_dup)
+                self.assertEqual(existing["record_id"], rec["record_id"])
+
+                # Immutable pre-upgrade JSON file must be written on disk.
+                snap_files = list(Path(tmp).glob("platform-upgrade-pre-*.json"))
+                self.assertEqual(len(snap_files), 1)
+
+                # 2. Simulate partial failure: rbd-api upgraded, rbd-worker failed.
+                results = [{
+                    "region_name": "region-a",
+                    "targets": targets,
+                    "previous_targets": {"rbd-api": "reg/rbd-api:v6.13.1"},
+                    "namespace": "rbd-system",
+                    "omitted_components": [],
+                    "phase": "submit",
+                    "success": False,
+                    "components": [],
+                    "error": "rbd-worker patch failed",
+                    "http_status": 502,
+                    "preflight_code": "",
+                }]
+                saved = store.finish_submission("ent-rec-1", rec, False, 502, "partial failed", results)
+                self.assertEqual(saved["status"], "partial_failed")
+                # Backfilled both previous_targets from pre_upgrade_snapshot!
+                self.assertEqual(
+                    results[0]["previous_targets"],
+                    {"rbd-api": "reg/rbd-api:v6.13.1", "rbd-worker": "reg/rbd-worker:v6.13.1"},
+                )
+
+                # 3. Retry after partial failure: now rbd-api is already running v6.13.2,
+                #    so observed_by_region sees v6.13.2 for rbd-api — snapshot MUST NOT overwrite v6.13.1!
+                retry_rec = store.begin_submission(
+                    enterprise_id="ent-rec-1",
+                    version="v6.13.2",
+                    original_targets=targets,
+                    expected_regions=["region-a"],
+                    plans=plans,
+                    observed_by_region={"region-a": {"rbd-api": "reg/rbd-api:v6.13.2", "rbd-worker": "reg/rbd-worker:v6.13.1"}},
+                    operator="admin",
+                )
+                self.assertEqual(retry_rec["record_id"], rec["record_id"])
+                self.assertEqual(
+                    retry_rec["pre_upgrade_snapshot"]["regions"]["region-a"],
+                    {"rbd-api": "reg/rbd-api:v6.13.1", "rbd-worker": "reg/rbd-worker:v6.13.1"},
+                )
+
+                # 4. Finish retry cleanly -> upgrading blocks live duplicate submit -> complete clears active record.
+                results[0]["success"] = True
+                results[0]["http_status"] = 200
+                store.finish_submission("ent-rec-1", retry_rec, True, 200, "accepted", results)
+                is_dup2, _, _ = store.detect_duplicate_submission("ent-rec-1", targets, live_rollout_active=True)
+                self.assertTrue(is_dup2)
+
+                store.mark_status("ent-rec-1", "complete", record_id=rec["record_id"])
+                self.assertIsNone(store.get_active_record("ent-rec-1"))

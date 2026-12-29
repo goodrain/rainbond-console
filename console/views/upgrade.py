@@ -13,6 +13,8 @@ from console.utils.cache_decorators import never_cache
 
 from console.services.online_upgrade_plan import (PLANNING_COMPONENTS, UpgradePlanningError, collect_region_upgrade_plans,
                                                   validate_planning_metadata)
+from console.services.online_upgrade_record import (extract_observed_current_images, response_has_active_rollout,
+                                                    upgrade_record_store)
 from console.utils.offline import is_cloud_market_disabled
 from console.views.base import JWTAuthApiView
 from www.apiclient.regionapi import RegionInvokeApi
@@ -146,57 +148,145 @@ class UpgradeView(UpgradeAdminView):
         if not valid_online_upgrade_targets(request.data):
             return Response(general_message(400, "invalid upgrade targets", "请提供支持的非空平台组件镜像集合", success=False), status=400)
         original_targets = dict(request.data)
-        region_names = [region.region_name for region in region_repo.get_regions_by_enterprise_id(enterprise_id)]
-        plans = collect_region_upgrade_plans(region_names, original_targets, region_api)
-        if not plans or any(not plan["success"] for plan in plans):
-            return upgrade_plan_response(region_names, plans)
-        body = {}
-        results = []
-        for plan in plans:
-            region_name = plan["region_name"]
-            http_status = None
-            preflight_code = ""
-            try:
-                response = region_api.upgrade_region(region_name, plan["targets"])
-                success, components, error = upgrade_region_result(response, plan["targets"])
-                if isinstance(response, dict):
-                    http_status = response.get("http_status", 200)
-                    bean = response.get("bean")
-                    if isinstance(bean, dict) and isinstance(bean.get("preflight_code"), str):
-                        preflight_code = bean["preflight_code"]
-                body[region_name] = response
-            except Exception:
-                # Transport exceptions may contain server URLs or authentication headers.
-                success, components, error = False, [], "无法获取集群升级结果，请检查集群连接"
-                body[region_name] = {"msg": error}
-            results.append({
-                "region_name": region_name,
-                "targets": plan["targets"],
-                "previous_targets": extract_previous_targets(components, plan["targets"]),
-                "namespace": plan["namespace"],
-                "omitted_components": plan["omitted_components"],
-                "phase": "submit",
-                "success": success,
-                "components": components,
-                "error": error,
-                "http_status": http_status,
-                "preflight_code": preflight_code
-            })
-        success = bool(results) and all(item["success"] for item in results)
-        invalid_input = (bool(results) and all(item["http_status"] == 400 for item in results) and
-                         not any(component.get("status") == "Accepted" for item in results for component in item["components"]))
-        status = 200 if success else 400 if invalid_input else 502
-        message = "升级请求已接受，请查看滚动状态" if success else "目标组件镜像无效" if invalid_input else "部分或全部集群升级请求失败"
-        result = general_message(
-            status,
-            "success" if success else "invalid upgrade targets" if invalid_input else "upgrade request failed",
-            message,
-            bean=body,
-            success=success,
-            plan_version=1,
-            expected_regions=region_names,
-            regions=results)
-        return Response(result, status=status)
+        meta = getattr(request, "META", None)
+        query_params = getattr(request, "query_params", None)
+        target_version = ""
+        idempotency_key = ""
+        if isinstance(meta, dict):
+            raw_ver = meta.get("HTTP_X_UPGRADE_VERSION", "")
+            if isinstance(raw_ver, str):
+                target_version = raw_ver.strip()[:64]
+            raw_key = meta.get("HTTP_X_UPGRADE_IDEMPOTENCY_KEY", "")
+            if isinstance(raw_key, str):
+                idempotency_key = raw_key.strip()[:128]
+        if not target_version and isinstance(query_params, dict):
+            raw_qver = query_params.get("version", "")
+            if isinstance(raw_qver, str):
+                target_version = raw_qver.strip()[:64]
+
+        if not upgrade_record_store.acquire_lock(enterprise_id, blocking=False):
+            active = upgrade_record_store.get_active_record(enterprise_id)
+            return Response(
+                general_message(
+                    409,
+                    "upgrade already in progress",
+                    "已有升级请求正在提交中，请勿重复点击，稍后刷新查看进度",
+                    bean={"preflight_code": "UPGRADE_ALREADY_IN_PROGRESS", "upgrade_record": active},
+                    success=False,
+                    preflight_code="UPGRADE_ALREADY_IN_PROGRESS",
+                    upgrade_record=active,
+                ),
+                status=409,
+            )
+        try:
+            region_names = [region.region_name for region in region_repo.get_regions_by_enterprise_id(enterprise_id)]
+            raw_observations: Dict[str, Any] = {}
+            plans = collect_region_upgrade_plans(region_names, original_targets, region_api, raw_observations=raw_observations)
+            if not plans or any(not plan["success"] for plan in plans):
+                return upgrade_plan_response(region_names, plans)
+
+            live_rollout_active = any(
+                response_has_active_rollout(raw_observations.get(plan["region_name"]), plan["targets"])
+                for plan in plans
+            )
+            is_dup, existing_record, dup_msg = upgrade_record_store.detect_duplicate_submission(
+                enterprise_id,
+                original_targets,
+                live_rollout_active=live_rollout_active,
+                idempotency_key=idempotency_key,
+            )
+            if is_dup:
+                return Response(
+                    general_message(
+                        409,
+                        "upgrade already in progress",
+                        dup_msg,
+                        bean={"preflight_code": "UPGRADE_ALREADY_IN_PROGRESS", "upgrade_record": existing_record},
+                        success=False,
+                        plan_version=1,
+                        expected_regions=region_names,
+                        preflight_code="UPGRADE_ALREADY_IN_PROGRESS",
+                        upgrade_record=existing_record,
+                    ),
+                    status=409,
+                )
+
+            observed_by_region: Dict[str, Dict[str, str]] = {
+                plan["region_name"]: extract_observed_current_images(
+                    raw_observations.get(plan["region_name"]), plan["targets"]
+                )
+                for plan in plans
+            }
+            operator = str(getattr(self.user, "nick_name", "") or getattr(self.user, "username", "") or "")
+            record = upgrade_record_store.begin_submission(
+                enterprise_id=enterprise_id,
+                version=target_version,
+                original_targets=original_targets,
+                expected_regions=region_names,
+                plans=plans,
+                observed_by_region=observed_by_region,
+                operator=operator,
+                idempotency_key=idempotency_key,
+            )
+
+            body = {}
+            results = []
+            for plan in plans:
+                region_name = plan["region_name"]
+                http_status = None
+                preflight_code = ""
+                try:
+                    response = region_api.upgrade_region(region_name, plan["targets"])
+                    success, components, error = upgrade_region_result(response, plan["targets"])
+                    if isinstance(response, dict):
+                        http_status = response.get("http_status", 200)
+                        bean = response.get("bean")
+                        if isinstance(bean, dict) and isinstance(bean.get("preflight_code"), str):
+                            preflight_code = bean["preflight_code"]
+                    body[region_name] = response
+                except Exception:
+                    # Transport exceptions may contain server URLs or authentication headers.
+                    success, components, error = False, [], "无法获取集群升级结果，请检查集群连接"
+                    body[region_name] = {"msg": error}
+                results.append({
+                    "region_name": region_name,
+                    "targets": plan["targets"],
+                    "previous_targets": extract_previous_targets(components, plan["targets"]),
+                    "namespace": plan["namespace"],
+                    "omitted_components": plan["omitted_components"],
+                    "phase": "submit",
+                    "success": success,
+                    "components": components,
+                    "error": error,
+                    "http_status": http_status,
+                    "preflight_code": preflight_code
+                })
+            success = bool(results) and all(item["success"] for item in results)
+            invalid_input = (bool(results) and all(item["http_status"] == 400 for item in results) and
+                             not any(component.get("status") == "Accepted" for item in results for component in item["components"]))
+            status = 200 if success else 400 if invalid_input else 502
+            message = "升级请求已接受，请查看滚动状态" if success else "目标组件镜像无效" if invalid_input else "部分或全部集群升级请求失败"
+            saved_record = upgrade_record_store.finish_submission(
+                enterprise_id=enterprise_id,
+                record=record,
+                success=success,
+                http_status=status,
+                message=message,
+                results=results,
+            )
+            result = general_message(
+                status,
+                "success" if success else "invalid upgrade targets" if invalid_input else "upgrade request failed",
+                message,
+                bean=body,
+                success=success,
+                plan_version=1,
+                expected_regions=region_names,
+                regions=results,
+                upgrade_record=saved_record)
+            return Response(result, status=status)
+        finally:
+            upgrade_record_store.release_lock(enterprise_id)
 
     def get(self, request: Request, region_name: Optional[str] = None, *args: Any, **kwargs: Any) -> Response:
         enterprise_id = self.user.enterprise_id
@@ -302,6 +392,29 @@ class UpgradeVersionRView(UpgradeAdminView):
             return JsonResponse({}, status=200, safe=False)
         version_detail = next((item["detail"] for item in data if item["version"] == version), None)
         return JsonResponse(version_detail or {}, status=200, safe=False)
+
+
+class UpgradeRecordView(UpgradeAdminView):
+    @never_cache
+    def get(self, request: Request, *args: Any, **kwargs: Any) -> Response:
+        enterprise_id = self.user.enterprise_id
+        if not enterprise_id:
+            raise PermissionDenied("enterprise context required")
+        record = upgrade_record_store.get_active_record(enterprise_id)
+        return Response(general_message(200, "success", "查询成功", bean=record, record=record), status=200)
+
+    @never_cache
+    def post(self, request: Request, *args: Any, **kwargs: Any) -> Response:
+        enterprise_id = self.user.enterprise_id
+        if not enterprise_id:
+            raise PermissionDenied("enterprise context required")
+        data = request.data if isinstance(request.data, dict) else {}
+        action = data.get("action")
+        record_id = data.get("record_id") if isinstance(data.get("record_id"), str) else ""
+        if action not in ("complete", "dismiss"):
+            return Response(general_message(400, "invalid action", "仅支持 complete 或 dismiss 操作", success=False), status=400)
+        updated = upgrade_record_store.mark_status(enterprise_id, action, record_id=record_id)
+        return Response(general_message(200, "success", "状态已更新", bean=updated, record=updated), status=200)
 
 
 class UpgradeVersionImagesView(UpgradeAdminView):
