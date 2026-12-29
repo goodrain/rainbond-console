@@ -101,7 +101,7 @@ DATABASES = {
         # Make database in wal mode ahead of time in shell script, Refer: https://code.djangoproject.com/ticket/24018#comment:8
         'CONN_MAX_AGE': None,
         'OPTIONS': {
-            'timeout': 20,
+            'timeout': 30,
         }
     }
 }

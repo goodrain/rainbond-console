@@ -89,6 +89,21 @@ def upgrade_region_result(response: Any, targets: dict) -> Tuple[bool, list, str
     return False, [], "集群未返回有效升级结果"
 
 
+def extract_previous_targets(components: Any, targets: Dict[str, str]) -> Dict[str, str]:
+    """Extract verified pre-upgrade component images for optional rollback."""
+    if not isinstance(components, list) or not isinstance(targets, dict) or not targets:
+        return {}
+    previous: Dict[str, str] = {}
+    for item in components:
+        if not isinstance(item, dict):
+            continue
+        name = item.get("name")
+        prev_image = item.get("previous_image")
+        if isinstance(name, str) and name in targets and isinstance(prev_image, str) and prev_image:
+            previous[name] = prev_image
+    return previous if len(previous) == len(targets) and valid_online_upgrade_targets(previous) else {}
+
+
 def upgrade_plan_response(region_names: List[str], plans: List[dict]) -> Response:
     success = bool(plans) and all(plan["success"] for plan in plans)
     status = 200 if success else 400 if plans and all(plan["http_status"] == 400 for plan in plans) else 409
@@ -156,6 +171,7 @@ class UpgradeView(UpgradeAdminView):
             results.append({
                 "region_name": region_name,
                 "targets": plan["targets"],
+                "previous_targets": extract_previous_targets(components, plan["targets"]),
                 "namespace": plan["namespace"],
                 "omitted_components": plan["omitted_components"],
                 "phase": "submit",

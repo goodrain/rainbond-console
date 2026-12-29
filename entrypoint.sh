@@ -34,13 +34,18 @@ function init_database() {
       fi
     done
   else
-    sqlite3 /app/data/db.sqlite3 "PRAGMA journal_mode = WAL;"
+    sqlite3 /app/data/db.sqlite3 "PRAGMA busy_timeout = 30000; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;"
   fi
 
   # Model registration must be complete before makemigrations can infer deletions.
   if ! python manage.py verify_required_schema --models-only; then
     echo -e "${RED}ERROR: required database models are not registered${NC}"
     exit 1
+  fi
+
+  # Snapshot existing standalone SQLite DB before any migration mutates schema.
+  if [ "${DB_TYPE}" != "mysql" ]; then
+    python scripts/backup_sqlite_before_migrate.py
   fi
 
   # Initialize database schema

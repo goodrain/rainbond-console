@@ -1401,47 +1401,63 @@ class MarketAppService(object):
 
     def get_visiable_apps_v2(self, tenant: Tenants, scope: str, app_name: str, dev_status: str, page: int,
                              page_size: int) -> Any:
-        limit = ""
-        where = 'WHERE A.is_complete=1 AND A.enterprise_id in ("public", "{}")'.format(tenant.enterprise_id)
+        params: List[Any] = [tenant.enterprise_id]
+        where = "WHERE A.is_complete = 1 AND A.enterprise_id IN ('public', %s)"
         if scope:
             if scope == "team":
-                where += ' AND A.share_team="{}"'.format(tenant.tenant_name)
+                where += " AND A.share_team = %s"
+                params.append(tenant.tenant_name)
             else:
-                where += ' AND A.scope="{}"'.format(scope)
+                where += " AND A.scope = %s"
+                params.append(scope)
         else:
-            where += ' AND ((A.share_team="{}") OR (A.scope in ("goodrain", "enterprise")))'.format(tenant.tenant_name)
+            where += " AND (A.share_team = %s OR A.scope IN ('goodrain', 'enterprise'))"
+            params.append(tenant.tenant_name)
         if app_name:
-            where += ' AND A.group_name like "{}%"'.format(app_name)
+            where += " AND A.group_name LIKE %s"
+            params.append("{0}%".format(app_name))
         if dev_status:
-            where += ' AND A.dev_status="{}"'.format(dev_status)
+            where += " AND A.dev_status = %s"
+            params.append(dev_status)
+
+        limit = ""
         if page is not None and page_size is not None:
-            page = (page - 1) * page_size
-            limit = "LIMIT {page}, {page_size}".format(page=page, page_size=page_size)
+            offset = max((int(page) - 1) * int(page_size), 0)
+            limit = " LIMIT %s OFFSET %s"
+            params.extend([int(page_size), offset])
+
         sql = """
-                SELECT
-                    A.*,
-                    CONCAT('[',
-                        GROUP_CONCAT(
-                        CONCAT('{"tag_id":"',C.ID,'"'),',',
-                        CONCAT('"name":"',C.name),'"}')
-                    ,']') as tags
-                FROM rainbond_center_app A
-                LEFT JOIN rainbond_center_app_tag_relation B
-                ON A.group_key = B.group_key and A.enterprise_id = B.enterprise_id
-                LEFT JOIN rainbond_center_app_tag C
-                ON B.tag_id = C.ID
-                """
-        sql1 = """
-                GROUP BY
-                    A.group_key, A.version
-                ORDER BY
-                    A.create_time DESC
-                """
-        sql += where
-        sql += sql1
-        sql += limit
+            SELECT A.*
+            FROM rainbond_center_app A
+            {where}
+            GROUP BY A.group_key, A.version
+            ORDER BY A.create_time DESC
+            {limit}
+        """.format(where=where, limit=limit)
         conn = BaseConnection()
-        result = conn.query(sql)
+        result = conn.query(sql, params)
+        if not result:
+            return result
+
+        group_keys = list({row["group_key"] for row in result if row.get("group_key") is not None})
+        tags_by_pair: Dict[Tuple[Any, Any], List[Dict[str, Any]]] = {}
+        if group_keys:
+            placeholders = ", ".join(["%s"] * len(group_keys))
+            tag_sql = """
+                SELECT B.group_key, B.enterprise_id, C.ID AS tag_id, C.name
+                FROM rainbond_center_app_tag_relation B
+                INNER JOIN rainbond_center_app_tag C ON B.tag_id = C.ID
+                WHERE B.group_key IN ({0})
+            """.format(placeholders)
+            for tag_row in conn.query(tag_sql, group_keys):
+                pair = (tag_row["group_key"], tag_row["enterprise_id"])
+                tags_by_pair.setdefault(pair, []).append({
+                    "tag_id": str(tag_row["tag_id"]),
+                    "name": tag_row["name"],
+                })
+        for row in result:
+            tags = tags_by_pair.get((row.get("group_key"), row.get("enterprise_id")), [])
+            row["tags"] = json.dumps(tags) if tags else None
         return result
 
     def get_current_team_shared_apps(self, enterprise_id: str, current_team_name: str) -> QuerySet:

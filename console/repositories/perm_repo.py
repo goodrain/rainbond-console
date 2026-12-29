@@ -250,16 +250,29 @@ class OptimizedRolePermRepo(object):
         from django.db import connection
 
         with connection.cursor() as cursor:
-            cursor.execute("""
-                SELECT DISTINCT rp.perm_code
-                FROM role_perms rp
-                INNER JOIN user_role ur ON rp.role_id = CAST(ur.role_id AS SIGNED)
-                INNER JOIN role_info ri ON ur.role_id = CAST(ri.ID AS CHAR)
-                WHERE ri.kind = %s
-                  AND ri.kind_id = %s
-                  AND ur.user_id = %s
-                  AND rp.app_id = %s
-            """, ['team', tenant_id, str(user_id), app_id])
+            if connection.vendor == 'mysql':
+                sql = """
+                    SELECT DISTINCT rp.perm_code
+                    FROM role_perms rp
+                    INNER JOIN user_role ur ON rp.role_id = CAST(ur.role_id AS SIGNED)
+                    INNER JOIN role_info ri ON ur.role_id = CAST(ri.ID AS CHAR)
+                    WHERE ri.kind = %s
+                      AND ri.kind_id = %s
+                      AND ur.user_id = %s
+                      AND rp.app_id = %s
+                """
+            else:
+                sql = """
+                    SELECT DISTINCT rp.perm_code
+                    FROM role_perms rp
+                    INNER JOIN user_role ur ON rp.role_id = CAST(ur.role_id AS INTEGER)
+                    INNER JOIN role_info ri ON ur.role_id = CAST(ri.ID AS TEXT)
+                    WHERE ri.kind = %s
+                      AND ri.kind_id = %s
+                      AND ur.user_id = %s
+                      AND rp.app_id = %s
+                """
+            cursor.execute(sql, ['team', tenant_id, str(user_id), app_id])
 
             results = cursor.fetchall()
             return [row[0] for row in results]
