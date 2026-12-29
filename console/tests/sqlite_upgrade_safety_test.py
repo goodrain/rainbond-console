@@ -607,3 +607,105 @@ class UpgradeRecordStoreTests(TestCase):
         self.assertEqual(by_region["region-a"]["preflight_code"], "UPGRADE_PLANNING_ABORTED")
         self.assertFalse(by_region["region-b"]["success"])
         self.assertEqual(by_region["region-b"]["preflight_code"], "NODE_DISK_PRESSURE")
+
+
+class OfflineRecoveryScriptTests(TestCase):
+    def test_inspect_restore_sqlite_preserves_forensics_and_plans_k8s_rollback(self):
+        from scripts.recover_platform_upgrade import (
+            build_k8s_rollback_plan,
+            inspect_recovery_state,
+            restore_sqlite_from_baseline,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "db.sqlite3"
+            backup_dir = Path(tmp) / "backups"
+
+            # 1. Seed clean pre-upgrade DB and take pinned baseline.
+            conn = sqlite3.connect(str(db_path))
+            conn.execute("PRAGMA journal_mode = WAL;")
+            conn.execute("CREATE TABLE tenant_info (id INTEGER PRIMARY KEY, name TEXT)")
+            conn.execute("INSERT INTO tenant_info (name) VALUES ('pre-upgrade-team')")
+            conn.commit()
+            conn.close()
+
+            baseline = backup_sqlite_database(str(db_path), str(backup_dir), version_label="v6.13.2")
+            self.assertIsNotNone(baseline)
+
+            # Save an immutable pre-upgrade record on disk as UpgradeRecordStore does.
+            rec_path = backup_dir / "platform-upgrade-record-ent1.json"
+            rec_path.write_text(
+                __import__("json").dumps({
+                    "record_id": "rec-offline-1",
+                    "version": "v6.13.2",
+                    "status": "partial_failed",
+                    "pre_upgrade_snapshot": {
+                        "regions": {
+                            "rainbond": {
+                                "rbd-api": "reg/rbd-api:v6.13.1",
+                                "rbd-app-ui": "reg/rainbond:v6.13.1",
+                                "rbd-mq": "reg/rbd-mq:v6.13.1",
+                            }
+                        }
+                    },
+                }),
+                encoding="utf-8",
+            )
+
+            # 2. Simulate failed migration mutating DB + WAL writes.
+            conn = sqlite3.connect(str(db_path))
+            conn.execute("PRAGMA journal_mode = WAL;")
+            conn.execute("CREATE TABLE broken_migration (id INTEGER PRIMARY KEY)")
+            conn.execute("INSERT INTO tenant_info (name) VALUES ('post-upgrade-write')")
+            conn.commit()
+            conn.close()
+
+            # 3. Inspect reports valid baseline + original pre-upgrade images.
+            info = inspect_recovery_state(db_path=str(db_path), backup_dir=str(backup_dir))
+            self.assertTrue(info["sqlite_baseline"]["valid"])
+            self.assertEqual(info["pre_upgrade_images"]["rainbond"]["rbd-app-ui"], "reg/rainbond:v6.13.1")
+
+            # 4. Refuses live overwrite unless --writers-stopped is asserted.
+            with self.assertRaises(RuntimeError):
+                restore_sqlite_from_baseline(db_path=str(db_path), backup_dir=str(backup_dir), writers_stopped=False)
+
+            # 5. Dry-run leaves DB untouched.
+            dry = restore_sqlite_from_baseline(db_path=str(db_path), backup_dir=str(backup_dir), dry_run=True)
+            self.assertTrue(dry["dry_run"])
+
+            # 6. Execute restore with --writers-stopped: preserves forensic DB and restores clean baseline!
+            res = restore_sqlite_from_baseline(db_path=str(db_path), backup_dir=str(backup_dir), writers_stopped=True)
+            forensic = Path(res["forensic_backup_path"])
+            self.assertTrue(forensic.is_file())
+
+            # Forensic copy preserves the failed-upgrade state and post-upgrade write for audit.
+            fconn = sqlite3.connect(str(forensic))
+            try:
+                f_rows = [r[0] for r in fconn.execute("SELECT name FROM tenant_info ORDER BY id").fetchall()]
+            finally:
+                fconn.close()
+            self.assertEqual(f_rows, ["pre-upgrade-team", "post-upgrade-write"])
+
+            # Restored live DB has clean pre-upgrade state and no broken_migration table or stale WAL.
+            self.assertFalse(Path(str(db_path) + "-wal").exists())
+            rconn = sqlite3.connect(str(db_path))
+            try:
+                r_rows = [r[0] for r in rconn.execute("SELECT name FROM tenant_info").fetchall()]
+                r_tables = [r[0] for r in rconn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()]
+            finally:
+                rconn.close()
+            self.assertEqual(r_rows, ["pre-upgrade-team"])
+            self.assertNotIn("broken_migration", r_tables)
+
+            # 7. Kubernetes rollback plan stops writers first, patches recorded images, and NEVER touches rbd-mq.
+            steps = build_k8s_rollback_plan(
+                namespace="rbd-system",
+                previous_images=info["pre_upgrade_images"]["rainbond"],
+                restore_console_sqlite=True,
+            )
+            phases = [s["phase"] for s in steps]
+            self.assertEqual(phases[0], "stop_writers")
+            self.assertEqual(phases[1], "wait_writers_stopped")
+            patched = [s["component"] for s in steps if s["phase"] == "patch_component"]
+            self.assertEqual(patched, ["rbd-api", "rbd-app-ui"])
+            self.assertNotIn("rbd-mq", patched)
