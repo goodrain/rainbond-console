@@ -247,8 +247,8 @@ def run_real_entrypoint_and_verify_http(env: Dict[str, str], backend: str) -> No
         d_code, d_body = _http_request(base_url + "/console/users/details", headers=fresh_headers)
         assert d_code == 200, "authenticated /console/users/details returned {0}: {1!r}".format(d_code, d_body[:200])
 
-        e_code, e_body = _http_request(base_url + "/console/enterprise/info", headers=fresh_headers)
-        assert e_code == 200, "authenticated /console/enterprise/info returned {0}: {1!r}".format(e_code, e_body[:200])
+        e_code, e_body = _http_request(base_url + "/console/enterprise/smoke-ent-1/info", headers=fresh_headers)
+        assert e_code == 200, "authenticated /console/enterprise/smoke-ent-1/info returned {0}: {1!r}".format(e_code, e_body[:200])
 
         r_code, r_body = _http_request(base_url + "/console/update/record", headers=fresh_headers)
         assert r_code == 200, "authenticated /console/update/record returned {0}: {1!r}".format(r_code, r_body[:200])
