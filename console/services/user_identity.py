@@ -54,3 +54,14 @@ def gitlab_username(service_id: int, external_id: str) -> str:
     # Identity reuse still relies on the full service/external IDs in the OAuth binding.
     digest = hashlib.sha256("{}:{}".format(service_id, external_id).encode("utf-8")).hexdigest()[:16]
     return "gitlab-" + digest
+
+
+def oauth_username(oauth_type: str, service_id: int, external_id: str) -> str:
+    if oauth_type == "gitlab":
+        return gitlab_username(service_id, external_id)
+    if re.fullmatch(r"[a-zA-Z0-9_-]+", external_id):
+        name = "oauth-{}-{}".format(service_id, external_id)
+        if len(name) <= USERNAME_MAX_LENGTH:
+            return name
+    digest = hashlib.sha256("{}:{}:{}".format(oauth_type, service_id, external_id).encode("utf-8")).hexdigest()[:16]
+    return "oauth-" + digest

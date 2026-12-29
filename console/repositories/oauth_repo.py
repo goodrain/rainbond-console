@@ -55,9 +55,9 @@ class OAuthRepo(object):
         oauth_type = service.oauth_type if service is not None else value["oauth_type"]
         service_eid = service.eid if service is not None else value["eid"]
         if service_eid != eid or value["eid"] != eid:
-            raise ServiceHandleException("OAuth enterprise mismatch", "不能修改其他企业的 GitLab 自动创建账号配置", status_code=403)
-        if enabled and (is_system is not True or oauth_type != "gitlab" or not value["is_console"]):
-            raise ServiceHandleException("unsupported provisioning service", "仅当前企业的平台 GitLab 服务支持自动创建账号")
+            raise ServiceHandleException("OAuth enterprise mismatch", "不能修改其他企业的 OAuth 自动创建账号配置", status_code=403)
+        if enabled and (is_system is not True or oauth_type not in ("gitlab", "custom") or not value["is_console"]):
+            raise ServiceHandleException("unsupported provisioning service", "仅当前企业的平台 GitLab 或自定义 OAuth 服务支持自动创建账号")
         return enabled
 
     def get_conosle_oauth_service(self, eid: str, user_id: str) -> Optional[OAuthServices]:

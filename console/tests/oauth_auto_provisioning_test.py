@@ -397,6 +397,69 @@ class GitlabAutoProvisioningTests(TestCase):
         self.assertFalse(bool((response.data["data"].get("bean") or {}).get("token")))
         self.assertFalse(UserOAuthServices.objects.filter(service_id=self.service.pk).exists())
 
+    def test_custom_oauth_allows_auto_create_user_config_and_provisions_user(self):
+        self.save_config(self.config(
+            service_id=None,
+            name="provision-custom",
+            oauth_type="custom",
+            home_url="https://iam.example.invalid",
+            auth_path="/oauth/authorize",
+            access_token_path="/oauth/token",
+            api_path="/oauth/userinfo",
+            auto_create_user=True,
+        ))
+        custom_service = OAuthServices.objects.get(name="provision-custom")
+        self.assertEqual("custom", custom_service.oauth_type)
+        self.assertTrue(custom_service.auto_create_user)
+
+        identity = SimpleNamespace(id="emp-uuid-9001", name="Alice SSO", email="alice@example.invalid")
+        response = oauth_sev_user_service.set_oauth_user_relation(
+            self.api, custom_service, identity, "$TOKEN", "$REFRESH", "$CODE")
+        self.assertTrue(response.data["data"]["bean"]["token"])
+        binding = UserOAuthServices.objects.get(service_id=custom_service.pk, oauth_user_id="emp-uuid-9001")
+        user = Users.objects.get(pk=binding.user_id)
+        self.assertTrue(user.nick_name.startswith("oauth-"))
+        self.assertEqual("Alice SSO", user.real_name)
+        self.assertEqual("alice@example.invalid", user.email)
+        self.assertFalse(user.sys_admin)
+        self.assertTrue(user.is_active)
+
+        # Second login reuses the same bound user
+        response2 = oauth_sev_user_service.set_oauth_user_relation(
+            self.api, custom_service, SimpleNamespace(id="emp-uuid-9001", name="Alice Renamed", email=""),
+            "$TOKEN2", "$REFRESH2", "$CODE2")
+        self.assertTrue(response2.data["data"]["bean"]["token"])
+        self.assertEqual(user.pk, UserOAuthServices.objects.get(service_id=custom_service.pk).user_id)
+
+    def test_custom_oauth_provisions_user_without_email_and_rejects_existing_email_conflict(self):
+        custom_service = OAuthServices.objects.create(
+            name="provision-custom-noemail", client_id="cid", client_secret="sec",
+            redirect_uri="https://console.example.invalid/callback",
+            home_url="https://iam.example.invalid",
+            auth_url="https://iam.example.invalid/oauth/authorize",
+            access_token_url="https://iam.example.invalid/oauth/token",
+            api_url="https://iam.example.invalid/oauth/userinfo",
+            oauth_type="custom", eid=self.enterprise.enterprise_id,
+            system=True, is_console=True, user_id=self.admin.user_id, auto_create_user=True)
+
+        # Custom SSO without email should still provision a user
+        response = oauth_sev_user_service.set_oauth_user_relation(
+            self.api, custom_service, SimpleNamespace(id="zhuyun_user_42", name="Bob", email=""),
+            "$TOKEN", "$REFRESH", "$CODE")
+        self.assertTrue(response.data["data"]["bean"]["token"])
+        binding = UserOAuthServices.objects.get(service_id=custom_service.pk, oauth_user_id="zhuyun_user_42")
+        created_user = Users.objects.get(pk=binding.user_id)
+        self.assertEqual("", created_user.email)
+        self.assertEqual("Bob", created_user.real_name)
+
+        # Email matching existing admin must raise 409 conflict instead of silently linking
+        with self.assertRaises(ServiceHandleException) as ctx:
+            oauth_sev_user_service.set_oauth_user_relation(
+                self.api, custom_service,
+                SimpleNamespace(id="zhuyun_user_99", name="Impersonator", email=self.admin.email),
+                "$TOKEN", "$REFRESH", "$CODE")
+        self.assertEqual(409, ctx.exception.status_code)
+
 
 # capability_id: console.oauth.gitlab-auto-provisioning
 class GitlabAutoProvisioningMigrationTests(TestCase):
