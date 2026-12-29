@@ -67,7 +67,16 @@ def plan_region_targets(response: Any, original_targets: Dict[str, str]) -> Dict
             raise UpgradePlanningError("UPGRADE_COMPONENT_UNAVAILABLE", "目标组件未完整管理或尚未就绪：" + name)
     if not targets:
         raise UpgradePlanningError("NO_APPLICABLE_TARGETS", "本集群没有适用的升级目标，未提交升级")
-    return {"targets": targets, "omitted_components": omitted, "namespace": namespace}
+    plan: Dict[str, Any] = {"targets": targets, "omitted_components": omitted, "namespace": namespace}
+    bean = response.get("bean") if isinstance(response, dict) else None
+    preflight = bean.get("preflight") if isinstance(bean, dict) else None
+    if isinstance(preflight, dict):
+        plan["preflight"] = preflight
+        if preflight.get("status") == "fail" or (preflight.get("ready") is False and preflight.get("status") != "unknown"):
+            code = preflight.get("code") if isinstance(preflight.get("code"), str) and preflight.get("code") else "CLUSTER_PREFLIGHT_FAILED"
+            msg = preflight.get("message") if isinstance(preflight.get("message"), str) and preflight.get("message") else "集群升级前只读预检未通过"
+            raise UpgradePlanningError(code, msg)
+    return plan
 
 
 def collect_region_upgrade_plans(

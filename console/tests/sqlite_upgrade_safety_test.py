@@ -350,12 +350,12 @@ class ExtractPreviousTargetsTests(TestCase):
         def valid_online_upgrade_targets(value):
             return valid_upgrade_targets(value) and set(value).issubset(PLANNING_COMPONENTS)
 
-        from typing import Any, Dict
+        from typing import Any, Dict, Optional
 
         src = Path("console/views/upgrade.py").read_text(encoding="utf-8")
-        ns = {"valid_online_upgrade_targets": valid_online_upgrade_targets, "Any": Any, "Dict": Dict}
+        ns = {"valid_online_upgrade_targets": valid_online_upgrade_targets, "Any": Any, "Dict": Dict, "Optional": Optional}
         start = src.index("def extract_previous_targets(")
-        end = src.index("\n\ndef upgrade_plan_response(")
+        end = src.index("\n\ndef _console_sqlite_backup_preflight(")
         exec(src[start:end], ns)
         extract = ns["extract_previous_targets"]
 
@@ -562,3 +562,48 @@ class UpgradeRecordStoreTests(TestCase):
 
                 store.mark_status("ent-rec-1", "complete", record_id=rec["record_id"])
                 self.assertIsNone(store.get_active_record("ent-rec-1"))
+
+    def test_multi_cluster_readonly_preflight_aborts_all_when_cluster_b_has_disk_pressure(self):
+        from console.services.online_upgrade_plan import collect_region_upgrade_plans
+
+        targets = {
+            "rbd-api": "reg/rbd-api:v6.13.2",
+            "rbd-worker": "reg/rbd-worker:v6.13.2",
+            "rbd-chaos": "reg/rbd-chaos:v6.13.2",
+            "rbd-app-ui": "reg/rbd-app-ui:v6.13.2",
+        }
+
+        def make_inventory(preflight):
+            return {
+                "bean": {
+                    "target_planning": {
+                        "protocol_version": 1,
+                        "namespace": "rbd-system",
+                        "components": [
+                            {"name": name, "cr_present": True, "workload_present": True, "ready": True}
+                            for name in targets
+                        ],
+                    },
+                    "preflight": preflight,
+                },
+                "list": [],
+            }
+
+        class _FakeClient:
+            def list_upgrade_status(self, region_name, targets=None, planning=False):
+                if region_name == "region-a":
+                    return make_inventory({"ready": True, "status": "pass", "checks": []})
+                return make_inventory({
+                    "ready": False,
+                    "status": "fail",
+                    "code": "NODE_DISK_PRESSURE",
+                    "message": "All schedulable Ready cluster nodes report DiskPressure",
+                    "checks": [{"name": "node_health", "status": "fail", "code": "NODE_DISK_PRESSURE"}],
+                })
+
+        plans = collect_region_upgrade_plans(["region-a", "region-b"], targets, _FakeClient())
+        by_region = {p["region_name"]: p for p in plans}
+        self.assertFalse(by_region["region-a"]["success"])
+        self.assertEqual(by_region["region-a"]["preflight_code"], "UPGRADE_PLANNING_ABORTED")
+        self.assertFalse(by_region["region-b"]["success"])
+        self.assertEqual(by_region["region-b"]["preflight_code"], "NODE_DISK_PRESSURE")

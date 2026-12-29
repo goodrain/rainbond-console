@@ -15,6 +15,7 @@ from console.services.online_upgrade_plan import (PLANNING_COMPONENTS, UpgradePl
                                                   validate_planning_metadata)
 from console.services.online_upgrade_record import (extract_observed_current_images, response_has_active_rollout,
                                                     upgrade_record_store)
+from scripts.backup_sqlite_before_migrate import check_backup_disk_space
 from console.utils.offline import is_cloud_market_disabled
 from console.views.base import JWTAuthApiView
 from www.apiclient.regionapi import RegionInvokeApi
@@ -107,6 +108,20 @@ def extract_previous_targets(components: Any, targets: Dict[str, str]) -> Dict[s
     return previous
 
 
+def _console_sqlite_backup_preflight(targets: Dict[str, str]) -> Optional[Dict[str, Any]]:
+    """Verify standalone Console SQLite has disk headroom for mandatory backup BEFORE any cluster mutates."""
+    if os.getenv("DB_TYPE", "").strip().lower() == "mysql":
+        return None
+    if "rbd-app-ui" not in targets:
+        return None
+    db_path = os.getenv("SQLITE_DB_PATH", "/app/data/db.sqlite3").strip() or "/app/data/db.sqlite3"
+    backup_dir = os.getenv("SQLITE_BACKUP_DIR", "").strip() or None
+    report = check_backup_disk_space(db_path=db_path, backup_dir=backup_dir)
+    if report.get("ok"):
+        return None
+    return report
+
+
 def upgrade_plan_response(region_names: List[str], plans: List[dict]) -> Response:
     success = bool(plans) and all(plan["success"] for plan in plans)
     status = 200 if success else 400 if plans and all(plan["http_status"] == 400 for plan in plans) else 409
@@ -180,10 +195,51 @@ class UpgradeView(UpgradeAdminView):
             )
         try:
             region_names = [region.region_name for region in region_repo.get_regions_by_enterprise_id(enterprise_id)]
+            retry_failed_only = False
+            if isinstance(query_params, dict) and str(query_params.get("retry_failed_only", "")).lower() in ("1", "true", "yes"):
+                retry_failed_only = True
+            elif isinstance(meta, dict) and str(meta.get("HTTP_X_UPGRADE_RETRY_FAILED", "")).lower() in ("1", "true", "yes"):
+                retry_failed_only = True
+
+            preserved_succeeded: Dict[str, Dict[str, Any]] = {}
+            target_region_names = list(region_names)
+            if retry_failed_only:
+                active_rec = upgrade_record_store.get_active_record(enterprise_id)
+                prev_sub = active_rec.get("submission") if isinstance(active_rec, dict) else None
+                prev_regions = prev_sub.get("regions") if isinstance(prev_sub, dict) else None
+                if (isinstance(active_rec, dict) and active_rec.get("status") == "partial_failed"
+                        and active_rec.get("original_targets") == original_targets
+                        and isinstance(prev_regions, list)):
+                    for item in prev_regions:
+                        if isinstance(item, dict) and item.get("success") is True and isinstance(item.get("region_name"), str):
+                            preserved_succeeded[item["region_name"]] = dict(item)
+                    retry_subset = [name for name in region_names if name not in preserved_succeeded]
+                    if retry_subset:
+                        target_region_names = retry_subset
+
+            sqlite_space_err = _console_sqlite_backup_preflight(original_targets)
+            if sqlite_space_err is not None:
+                msg = "控制台单机数据库所在磁盘空间不足，无法在升级前创建必选恢复点（可用 {0}B，需 {1}B），已拦截本次升级".format(
+                    sqlite_space_err.get("free_bytes", 0),
+                    sqlite_space_err.get("required_bytes", 0),
+                )
+                failed_plans = [{
+                    "region_name": name,
+                    "success": False,
+                    "phase": "preflight",
+                    "preflight_code": "CONSOLE_BACKUP_DISK_LOW",
+                    "targets": {},
+                    "omitted_components": [],
+                    "components": [],
+                    "http_status": 409,
+                    "error": msg,
+                } for name in region_names]
+                return upgrade_plan_response(region_names, failed_plans)
+
             raw_observations: Dict[str, Any] = {}
-            plans = collect_region_upgrade_plans(region_names, original_targets, region_api, raw_observations=raw_observations)
+            plans = collect_region_upgrade_plans(target_region_names, original_targets, region_api, raw_observations=raw_observations)
             if not plans or any(not plan["success"] for plan in plans):
-                return upgrade_plan_response(region_names, plans)
+                return upgrade_plan_response(target_region_names, plans)
 
             live_rollout_active = any(
                 response_has_active_rollout(raw_observations.get(plan["region_name"]), plan["targets"])
@@ -218,12 +274,25 @@ class UpgradeView(UpgradeAdminView):
                 for plan in plans
             }
             operator = str(getattr(self.user, "nick_name", "") or getattr(self.user, "username", "") or "")
+            full_plans_for_record: List[Dict[str, Any]] = []
+            plan_by_name = {plan["region_name"]: plan for plan in plans}
+            for rname in region_names:
+                if rname in plan_by_name:
+                    full_plans_for_record.append(plan_by_name[rname])
+                elif rname in preserved_succeeded:
+                    prev_item = preserved_succeeded[rname]
+                    full_plans_for_record.append({
+                        "region_name": rname,
+                        "namespace": prev_item.get("namespace", "rbd-system"),
+                        "targets": dict(prev_item.get("targets", {})),
+                        "omitted_components": list(prev_item.get("omitted_components", [])),
+                    })
             record = upgrade_record_store.begin_submission(
                 enterprise_id=enterprise_id,
                 version=target_version,
                 original_targets=original_targets,
                 expected_regions=region_names,
-                plans=plans,
+                plans=full_plans_for_record,
                 observed_by_region=observed_by_region,
                 operator=operator,
                 idempotency_key=idempotency_key,
@@ -231,7 +300,13 @@ class UpgradeView(UpgradeAdminView):
 
             body = {}
             results = []
-            for plan in plans:
+            for rname in region_names:
+                if rname in preserved_succeeded and rname not in plan_by_name:
+                    # Keep already-succeeded region untouched during isolated failed-region retry.
+                    results.append(preserved_succeeded[rname])
+                    body[rname] = {"bean": {"success": True, "components": preserved_succeeded[rname].get("components", [])}}
+                    continue
+                plan = plan_by_name[rname]
                 region_name = plan["region_name"]
                 http_status = None
                 preflight_code = ""
@@ -310,6 +385,24 @@ class UpgradeView(UpgradeAdminView):
                 return Response(general_message(400, "invalid upgrade targets", "请提供升级规划模式及支持的平台组件镜像", success=False),
                                 status=400)
             region_names = [region.region_name for region in region_repo.get_regions_by_enterprise_id(enterprise_id)]
+            sqlite_space_err = _console_sqlite_backup_preflight(dict(targets))
+            if sqlite_space_err is not None:
+                msg = "控制台单机数据库所在磁盘空间不足，无法在升级前创建必选恢复点（可用 {0}B，需 {1}B），已拦截本次升级".format(
+                    sqlite_space_err.get("free_bytes", 0),
+                    sqlite_space_err.get("required_bytes", 0),
+                )
+                failed_plans = [{
+                    "region_name": name,
+                    "success": False,
+                    "phase": "preflight",
+                    "preflight_code": "CONSOLE_BACKUP_DISK_LOW",
+                    "targets": {},
+                    "omitted_components": [],
+                    "components": [],
+                    "http_status": 409,
+                    "error": msg,
+                } for name in region_names]
+                return upgrade_plan_response(region_names, failed_plans)
             plans = collect_region_upgrade_plans(region_names, dict(targets), region_api)
             return upgrade_plan_response(region_names, plans)
         try:
