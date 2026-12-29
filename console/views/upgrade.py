@@ -520,6 +520,10 @@ class UpgradeView(UpgradeAdminView):
             metadata["target_planning"] = bean["target_planning"]
         if isinstance(bean, dict) and isinstance(bean.get("supervisor_state"), dict):
             metadata["supervisor_state"] = bean["supervisor_state"]
+            try:
+                upgrade_record_store.sync_supervisor_observation(enterprise_id, region_name, bean["supervisor_state"])
+            except Exception:
+                logger.warning("failed to sync supervisor observation for region %s", region_name)
         result = general_message(200,
                                  "success",
                                  "请求成功",
@@ -585,6 +589,8 @@ class UpgradeRecordView(UpgradeAdminView):
         record = upgrade_record_store.get_active_record(enterprise_id)
         if record is not None and record.get("status") == "submitting":
             record = upgrade_record_store.reconcile_submitting_record(enterprise_id, region_api)
+        if record is not None and record.get("status") == "upgrading":
+            record = upgrade_record_store.reconcile_upgrading_record(enterprise_id, region_api)
         return Response(general_message(200, "success", "查询成功", bean=record, record=record), status=200)
 
     @never_cache
@@ -613,10 +619,33 @@ class UpgradeRecordView(UpgradeAdminView):
                 ),
                 status=200 if ok else 409,
             )
-        if action not in ("complete", "dismiss"):
-            return Response(general_message(400, "invalid action", "仅支持 complete、dismiss 或 rollback_complete 操作", success=False), status=400)
-        updated = upgrade_record_store.mark_status(enterprise_id, action, record_id=record_id)
-        return Response(general_message(200, "success", "状态已更新", bean=updated, record=updated), status=200)
+        if action not in ("complete", "dismiss", "abort", "auto_rolled_back"):
+            return Response(
+                general_message(
+                    400,
+                    "invalid action",
+                    "仅支持 complete、dismiss、abort、auto_rolled_back 或 rollback_complete 操作",
+                    success=False,
+                ),
+                status=400,
+            )
+        ok, msg, updated = upgrade_record_store.finalize_terminal_status(
+            enterprise_id,
+            action,
+            record_id=record_id,
+            client=region_api,
+        )
+        return Response(
+            general_message(
+                200 if ok else 409,
+                "success" if ok else "record status conflict",
+                msg,
+                bean=updated,
+                record=updated,
+                success=ok,
+            ),
+            status=200 if ok else 409,
+        )
 
 
 class UpgradeRollbackView(UpgradeAdminView):

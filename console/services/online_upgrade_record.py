@@ -37,6 +37,9 @@ logger = logging.getLogger("default")
 
 RECORD_SCHEMA_VERSION = 1
 ACTIVE_RECORD_STATUSES = frozenset(("submitting", "upgrading", "partial_failed", "unconfirmed", "rolling_back"))
+TERMINAL_RECORD_STATUSES = frozenset(("completed", "dismissed", "aborted", "rolled_back"))
+SUPERVISOR_ACTIVE_PHASES = frozenset(("CandidateVerifying", "RollingOut", "Observing", "AutoRollingBack"))
+SUPERVISOR_TERMINAL_PHASES = frozenset(("AbortedBeforeCutover", "RolledBack", "RollbackFailed", "Completed"))
 SUBMITTING_LEASE_SECONDS = 120
 SUBMITTING_RECONCILE_AFTER_SECONDS = 30
 
@@ -330,6 +333,157 @@ class _LeaseHandle:
         self.file_fd = file_fd
         self.file_path = file_path
         self.mem_lock = mem_lock
+
+
+def _extract_region_upgrade_ids(record: Dict[str, Any]) -> Dict[str, str]:
+    """Return {region_name: upgrade_id} bound to this specific upgrade record."""
+    result: Dict[str, str] = {}
+    sources: List[Any] = []
+    sub = record.get("submission")
+    if isinstance(sub, dict) and isinstance(sub.get("regions"), list):
+        sources.append(sub["regions"])
+    receipt = record.get("submission_receipt")
+    if isinstance(receipt, dict):
+        resp_data = receipt.get("response_data")
+        if isinstance(resp_data, dict):
+            data = resp_data.get("data")
+            if isinstance(data, dict) and isinstance(data.get("regions"), list):
+                sources.append(data["regions"])
+    for region_list in sources:
+        for item in region_list:
+            if not isinstance(item, dict):
+                continue
+            rname = item.get("region_name")
+            uid = item.get("upgrade_id")
+            if isinstance(rname, str) and rname.strip() and isinstance(uid, str) and uid.strip():
+                result.setdefault(rname.strip(), uid.strip())
+    return result
+
+
+def _sanitize_supervisor_observation(state: Dict[str, Any]) -> Dict[str, Any]:
+    """Extract only structured non-sensitive watchdog fields for persistence."""
+    out: Dict[str, Any] = {}
+    for key in (
+        "upgrade_id",
+        "phase",
+        "target_version",
+        "previous_version",
+        "message",
+        "failure_reason",
+        "updated_at",
+    ):
+        val = state.get(key)
+        if isinstance(val, str):
+            out[key] = val.strip()[:512]
+    for bkey in ("old_version_available", "auto_rollback_triggered", "db_rollback_blocked_due_to_new_writes"):
+        if isinstance(state.get(bkey), bool):
+            out[bkey] = state[bkey]
+    rb_comps = state.get("rolled_back_components")
+    if isinstance(rb_comps, list):
+        out["rolled_back_components"] = [str(c) for c in rb_comps if isinstance(c, str)][:16]
+    return out
+
+
+def _apply_supervisor_consensus(record: Dict[str, Any]) -> bool:
+    """Transition an upgrading record once EVERY expected region reports a matched terminal phase.
+
+    Returns True if record status changed. Never fires on missing/mismatched upgrade_id or
+    while any cluster is still active.
+    """
+    if record.get("status") != "upgrading":
+        return False
+    raw_expected = record.get("expected_regions")
+    expected_regions: List[str] = (
+        [r for r in raw_expected if isinstance(r, str) and r]
+        if isinstance(raw_expected, list) else []
+    )
+    if not expected_regions:
+        return False
+    expected_uids = _extract_region_upgrade_ids(record)
+    if not expected_uids:
+        return False
+    raw_obs = record.get("supervisor_observations")
+    observations: Dict[str, Any] = raw_obs if isinstance(raw_obs, dict) else {}
+
+    matched_by_region: Dict[str, Dict[str, Any]] = {}
+    for rname in expected_regions:
+        expected_uid = expected_uids.get(rname, "")
+        obs = observations.get(rname)
+        if not expected_uid or not isinstance(obs, dict):
+            return False
+        obs_uid = obs.get("upgrade_id")
+        phase = obs.get("phase")
+        if not isinstance(obs_uid, str) or obs_uid.strip() != expected_uid:
+            return False
+        if not isinstance(phase, str) or phase not in SUPERVISOR_TERMINAL_PHASES:
+            return False
+        matched_by_region[rname] = obs
+
+    phases = {rname: str(obs.get("phase", "")) for rname, obs in matched_by_region.items()}
+    now = _utc_now()
+    if all(p == "AbortedBeforeCutover" for p in phases.values()):
+        reasons = [
+            "{0}: {1}".format(r, obs.get("failure_reason") or obs.get("message") or "切换前验证未通过")
+            for r, obs in matched_by_region.items()
+        ]
+        record["status"] = "aborted"
+        record["aborted_at"] = now
+        record["old_version_available"] = all(
+            obs.get("old_version_available") is True for obs in matched_by_region.values()
+        )
+        record["terminal_reason"] = "; ".join(reasons)
+        return True
+
+    if all(p == "RolledBack" for p in phases.values()):
+        reasons = [
+            "{0}: {1}".format(r, obs.get("failure_reason") or obs.get("message") or "新版本验证异常已自动回退")
+            for r, obs in matched_by_region.items()
+        ]
+        record["status"] = "rolled_back"
+        record["rolled_back_at"] = now
+        record["old_version_available"] = all(
+            obs.get("old_version_available") is True for obs in matched_by_region.values()
+        )
+        record["terminal_reason"] = "; ".join(reasons)
+        raw_hist = record.get("rollback_history")
+        history: List[Any] = raw_hist if isinstance(raw_hist, list) else []
+        already_recorded = any(
+            isinstance(h, dict) and h.get("source") == "watchdog_auto_rollback"
+            for h in history
+        )
+        if not already_recorded:
+            history.append({
+                "executed_at": now,
+                "verified_at": now,
+                "source": "watchdog_auto_rollback",
+                "status": "rolled_back",
+                "success": True,
+                "message": "; ".join(reasons),
+                "regions": [{
+                    "region_name": r,
+                    "upgrade_id": obs.get("upgrade_id", ""),
+                    "phase": "RolledBack",
+                    "old_version_available": obs.get("old_version_available") is True,
+                    "rolled_back_components": obs.get("rolled_back_components", []),
+                } for r, obs in matched_by_region.items()],
+            })
+            record["rollback_history"] = history
+        return True
+
+    if all(p == "Completed" for p in phases.values()):
+        record["status"] = "completed"
+        record["completed_at"] = now
+        return True
+
+    # Any RollbackFailed OR mixed multi-cluster outcome (e.g. A Completed + B AbortedBeforeCutover/RolledBack)
+    # MUST transition to partial_failed (stays active to block blind duplicate submits until reconciled!).
+    detail_parts = []
+    for r, obs in matched_by_region.items():
+        reason = obs.get("failure_reason") or obs.get("message") or obs.get("phase") or ""
+        detail_parts.append("{0}({1}): {2}".format(r, obs.get("phase", ""), reason))
+    record["status"] = "partial_failed"
+    record["terminal_reason"] = "; ".join(detail_parts)
+    return True
 
 
 class UpgradeRecordStore:
@@ -1191,20 +1345,195 @@ class UpgradeRecordStore:
             message=message,
         )
 
+    def sync_supervisor_observation(
+        self,
+        enterprise_id: str,
+        region_name: str,
+        supervisor_state: Any,
+        record_id: str = "",
+    ) -> Optional[Dict[str, Any]]:
+        """Record a matched cluster watchdog observation and advance upgrading -> terminal safely.
+
+        Strictly binds to (record_id, region_name, expected upgrade_id) under the enterprise lease
+        so an unrelated or stale watchdog ConfigMap can NEVER mutate a different task.
+        """
+        if not region_name or not isinstance(supervisor_state, dict):
+            return None
+        raw_uid = supervisor_state.get("upgrade_id")
+        if not isinstance(raw_uid, str) or not raw_uid.strip():
+            return None
+        obs_uid = raw_uid.strip()
+
+        lease = self.acquire_lease(enterprise_id)
+        if lease is None:
+            return None
+        try:
+            record = self.load_latest(enterprise_id)
+            if record is None or record.get("status") != "upgrading":
+                return record
+            if record_id and record.get("record_id") != record_id:
+                return record
+            expected_uids = _extract_region_upgrade_ids(record)
+            if expected_uids.get(region_name) != obs_uid:
+                return record
+
+            sanitized = _sanitize_supervisor_observation(supervisor_state)
+            raw_obs = record.get("supervisor_observations")
+            obs_map: Dict[str, Any] = dict(raw_obs) if isinstance(raw_obs, dict) else {}
+            prev_obs = obs_map.get(region_name)
+            obs_map[region_name] = sanitized
+            record["supervisor_observations"] = obs_map
+            changed_status = _apply_supervisor_consensus(record)
+            if changed_status or prev_obs != sanitized:
+                return self.save(enterprise_id, record, write_immutable_snapshot=False, require_persistence=False)
+            return record
+        finally:
+            self.release_lease(lease)
+
+    def reconcile_upgrading_record(self, enterprise_id: str, client: Any) -> Optional[Dict[str, Any]]:
+        """Read-only reconciliation for an active upgrading record with supervised upgrade_ids.
+
+        Queries clusters outside the write lease, verifies strict record_id + upgrade_id ownership
+        inside the lease before saving, and returns the record only if it remains active.
+        """
+        current = self.get_active_record(enterprise_id)
+        if current is None or current.get("status") != "upgrading":
+            return current
+        expected_uids = _extract_region_upgrade_ids(current)
+        if not expected_uids or client is None:
+            return current
+        raw_rid = current.get("record_id")
+        target_record_id = raw_rid if isinstance(raw_rid, str) else ""
+        raw_plan = current.get("plan")
+        plan_regions = raw_plan.get("regions") if isinstance(raw_plan, dict) else None
+        if not isinstance(plan_regions, list) or not plan_regions:
+            return current
+
+        collected: Dict[str, Dict[str, Any]] = {}
+        for rplan in plan_regions:
+            if not isinstance(rplan, dict):
+                continue
+            rname = rplan.get("region_name")
+            rtargets = rplan.get("targets")
+            if not isinstance(rname, str) or not rname or rname not in expected_uids:
+                continue
+            expected_uid = expected_uids[rname]
+            try:
+                resp = (
+                    client.list_upgrade_status(rname, targets=rtargets, planning=True)
+                    if isinstance(rtargets, dict) and rtargets
+                    else client.list_upgrade_status(rname)
+                )
+            except Exception:
+                continue
+            bean = resp.get("bean") if isinstance(resp, dict) else None
+            sup_state = bean.get("supervisor_state") if isinstance(bean, dict) else None
+            if not isinstance(sup_state, dict):
+                continue
+            obs_uid = sup_state.get("upgrade_id")
+            if isinstance(obs_uid, str) and obs_uid.strip() == expected_uid:
+                collected[rname] = _sanitize_supervisor_observation(sup_state)
+
+        if not collected:
+            return current
+
+        lease = self.acquire_lease(enterprise_id)
+        if lease is None:
+            return self.get_active_record(enterprise_id)
+        try:
+            fresh = self.load_latest(enterprise_id)
+            if fresh is None or fresh.get("status") != "upgrading":
+                return fresh if isinstance(fresh, dict) and fresh.get("status") in ACTIVE_RECORD_STATUSES else None
+            if target_record_id and fresh.get("record_id") != target_record_id:
+                # A different task replaced this enterprise's record while we polled — NEVER touch it!
+                return fresh if fresh.get("status") in ACTIVE_RECORD_STATUSES else None
+            fresh_uids = _extract_region_upgrade_ids(fresh)
+            raw_obs = fresh.get("supervisor_observations")
+            obs_map: Dict[str, Any] = dict(raw_obs) if isinstance(raw_obs, dict) else {}
+            changed = False
+            for rname, sanitized in collected.items():
+                if fresh_uids.get(rname) != sanitized.get("upgrade_id"):
+                    continue
+                if obs_map.get(rname) != sanitized:
+                    obs_map[rname] = sanitized
+                    changed = True
+            fresh["supervisor_observations"] = obs_map
+            changed_status = _apply_supervisor_consensus(fresh)
+            if changed or changed_status:
+                fresh = self.save(enterprise_id, fresh, write_immutable_snapshot=False, require_persistence=False)
+            return fresh if fresh.get("status") in ACTIVE_RECORD_STATUSES else None
+        finally:
+            self.release_lease(lease)
+
+    def finalize_terminal_status(
+        self,
+        enterprise_id: str,
+        action: str,
+        record_id: str = "",
+        client: Any = None,
+    ) -> Tuple[bool, str, Optional[Dict[str, Any]]]:
+        """Strictly scoped terminal record update validated by record_id and (for watchdog actions) cluster evidence."""
+        if action not in ("complete", "dismiss", "abort", "auto_rolled_back"):
+            return False, "不支持的状态更新操作", None
+
+        # For watchdog-driven abort / auto_rolled_back, require explicit record_id and reconcile cluster evidence first.
+        if action in ("abort", "auto_rolled_back"):
+            if not record_id:
+                return False, "缺少任务 ID，拒绝变更升级记录状态", self.load_latest(enterprise_id)
+            if client is not None:
+                self.reconcile_upgrading_record(enterprise_id, client)
+            lease = self.acquire_lease(enterprise_id)
+            if lease is None:
+                return False, "当前有另一项操作正在进行，请稍后重试", self.load_latest(enterprise_id)
+            try:
+                record = self.load_latest(enterprise_id)
+                if record is None:
+                    return False, "未找到对应的升级记录", None
+                if record.get("record_id") != record_id:
+                    return False, "任务 ID 不匹配，拒绝覆盖其他升级任务", record
+                want_status = "aborted" if action == "abort" else "rolled_back"
+                if record.get("status") == want_status:
+                    return True, "升级记录终态已同步", record
+                if record.get("status") in TERMINAL_RECORD_STATUSES:
+                    return False, "该升级记录已处于其他终态，拒绝覆盖", record
+                _apply_supervisor_consensus(record)
+                if record.get("status") == want_status:
+                    saved = self.save(enterprise_id, record, write_immutable_snapshot=False, require_persistence=False)
+                    return True, "升级记录终态已同步", saved
+                return False, "尚未核实所有集群对应的看门狗终态，暂不变更服务端记录", record
+            finally:
+                self.release_lease(lease)
+
+        # complete / dismiss: lease-protected, strict record_id match when supplied, never overwrite different terminal state.
+        lease = self.acquire_lease(enterprise_id)
+        if lease is None:
+            return False, "当前有另一项操作正在进行，请稍后重试", self.load_latest(enterprise_id)
+        try:
+            record = self.load_latest(enterprise_id)
+            if record is None:
+                return True, "状态已更新", None
+            if record_id and record.get("record_id") != record_id:
+                return False, "任务 ID 不匹配，拒绝覆盖其他升级任务", record
+            target_status = "completed" if action == "complete" else "dismissed"
+            if record.get("status") == target_status:
+                return True, "状态已更新", record
+            if record.get("status") in TERMINAL_RECORD_STATUSES:
+                return False, "该升级记录已处于其他终态，拒绝覆盖", record
+            record["status"] = target_status
+            if action == "complete":
+                record["completed_at"] = _utc_now()
+            else:
+                record["dismissed_at"] = _utc_now()
+            saved = self.save(enterprise_id, record, write_immutable_snapshot=False, require_persistence=False)
+            return True, "状态已更新", saved
+        finally:
+            self.release_lease(lease)
+
     def mark_status(self, enterprise_id: str, action: str, record_id: str = "") -> Optional[Dict[str, Any]]:
         if action not in ("complete", "dismiss"):
             return None
-        record = self.load_latest(enterprise_id)
-        if record is None:
-            return None
-        if record_id and record.get("record_id") != record_id:
-            return record
-        record["status"] = "completed" if action == "complete" else "dismissed"
-        if action == "complete":
-            record["completed_at"] = _utc_now()
-        else:
-            record["dismissed_at"] = _utc_now()
-        return self.save(enterprise_id, record, write_immutable_snapshot=False, require_persistence=False)
+        _, _, updated = self.finalize_terminal_status(enterprise_id, action, record_id=record_id)
+        return updated
 
 
 upgrade_record_store = UpgradeRecordStore()

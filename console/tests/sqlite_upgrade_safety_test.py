@@ -1089,3 +1089,212 @@ class OfflineRecoveryScriptTests(TestCase):
         )
         self.assertFalse(retry_disk_fail[0]["success"])
         self.assertEqual(retry_disk_fail[0]["preflight_code"], "NODE_DISK_PRESSURE")
+
+    def test_supervisor_aborted_and_rolled_back_reconcile_upgrading_record_and_unblock_new_upgrade(self):
+        from console.services.online_upgrade_record import UpgradeRecordStore
+
+        targets = {"rbd-api": "reg/rbd-api:v6.13.2", "rbd-app-ui": "reg/rainbond:v6.13.2"}
+        prev = {"rbd-api": "reg/rbd-api:v6.13.1", "rbd-app-ui": "reg/rainbond:v6.13.1"}
+        plans = [{"region_name": "region-a", "namespace": "rbd-system", "targets": targets, "omitted_components": []}]
+
+        with tempfile.TemporaryDirectory(prefix="upg-sup-term-") as tmp:
+            with mock.patch.dict("os.environ", {"PLATFORM_UPGRADE_RECORD_DIR": tmp}, clear=False):
+                store = UpgradeRecordStore()
+                with mock.patch.object(store, "_db_table_usable", return_value=False):
+                    # 1. Start supervised upgrading task with upgrade_id=upg-a1
+                    lease1, rec1 = store.claim_submission(
+                        enterprise_id="ent-sup-1",
+                        version="v6.13.2",
+                        original_targets=targets,
+                        expected_regions=["region-a"],
+                        plans=plans,
+                        observed_by_region={"region-a": prev},
+                        require_recovery_point=True,
+                    )
+                    store.finish_submission(
+                        enterprise_id="ent-sup-1",
+                        record=rec1,
+                        owner_token=lease1.owner_token,
+                        results=[{
+                            "region_name": "region-a",
+                            "targets": targets,
+                            "previous_targets": prev,
+                            "namespace": "rbd-system",
+                            "omitted_components": [],
+                            "phase": "submit",
+                            "success": True,
+                            "upgrade_id": "upg-a1",
+                            "watchdog_status": "launched",
+                            "components": [],
+                            "error": "",
+                        }],
+                        success=True,
+                        http_status=200,
+                        message="submitted",
+                    )
+                    store.release_lease(lease1)
+                    self.assertEqual(store.get_active_record("ent-sup-1")["status"], "upgrading")
+
+                    # Unrelated watchdog upgrade_id MUST be ignored (record stays upgrading!)
+                    store.sync_supervisor_observation("ent-sup-1", "region-a", {
+                        "upgrade_id": "upg-unrelated-999",
+                        "phase": "AbortedBeforeCutover",
+                        "failure_reason": "stale error",
+                        "old_version_available": True,
+                    })
+                    self.assertEqual(store.get_active_record("ent-sup-1")["status"], "upgrading")
+
+                    # Active RollingOut phase for upg-a1 keeps status=upgrading
+                    store.sync_supervisor_observation("ent-sup-1", "region-a", {
+                        "upgrade_id": "upg-a1",
+                        "phase": "RollingOut",
+                        "message": "rolling out",
+                    })
+                    self.assertEqual(store.get_active_record("ent-sup-1")["status"], "upgrading")
+
+                    # Matched AbortedBeforeCutover transitions upgrading -> aborted & unblocks new upgrade!
+                    store.sync_supervisor_observation("ent-sup-1", "region-a", {
+                        "upgrade_id": "upg-a1",
+                        "phase": "AbortedBeforeCutover",
+                        "failure_reason": "pre-cutover health check failed",
+                        "old_version_available": True,
+                    })
+                    self.assertIsNone(store.get_active_record("ent-sup-1"))
+                    latest = store.load_latest("ent-sup-1")
+                    self.assertEqual(latest["status"], "aborted")
+                    self.assertTrue(latest["old_version_available"])
+
+                    # 2. New upgrade immediately succeeds without upgrading conflict; reconcile_upgrading_record
+                    #    transitions upgrading -> rolled_back when cluster reports RolledBack for upg-a2!
+                    lease2, rec2 = store.claim_submission(
+                        enterprise_id="ent-sup-1",
+                        version="v6.13.2",
+                        original_targets=targets,
+                        expected_regions=["region-a"],
+                        plans=plans,
+                        observed_by_region={"region-a": prev},
+                        require_recovery_point=True,
+                    )
+                    self.assertNotEqual(rec2["record_id"], rec1["record_id"])
+                    store.finish_submission(
+                        enterprise_id="ent-sup-1",
+                        record=rec2,
+                        owner_token=lease2.owner_token,
+                        results=[{
+                            "region_name": "region-a",
+                            "targets": targets,
+                            "previous_targets": prev,
+                            "namespace": "rbd-system",
+                            "omitted_components": [],
+                            "phase": "submit",
+                            "success": True,
+                            "upgrade_id": "upg-a2",
+                            "watchdog_status": "launched",
+                            "components": [],
+                            "error": "",
+                        }],
+                        success=True,
+                        http_status=200,
+                        message="submitted",
+                    )
+                    store.release_lease(lease2)
+
+                    class _RolledBackClient:
+                        def list_upgrade_status(self, region_name, targets=None, planning=False):
+                            return {
+                                "bean": {
+                                    "supervisor_state": {
+                                        "upgrade_id": "upg-a2",
+                                        "phase": "RolledBack",
+                                        "failure_reason": "ImagePullBackOff",
+                                        "old_version_available": True,
+                                        "rolled_back_components": ["rbd-api"],
+                                    }
+                                },
+                                "list": [],
+                            }
+
+                    # Stale record_id from rec1 MUST NOT overwrite rec2!
+                    ok_stale, _, _ = store.finalize_terminal_status("ent-sup-1", "abort", record_id=rec1["record_id"])
+                    self.assertFalse(ok_stale)
+                    self.assertEqual(store.get_active_record("ent-sup-1")["record_id"], rec2["record_id"])
+                    self.assertEqual(store.get_active_record("ent-sup-1")["status"], "upgrading")
+
+                    # Reconcile via GET /console/update/record transitions rec2 -> rolled_back and returns None active
+                    active_after = store.reconcile_upgrading_record("ent-sup-1", _RolledBackClient())
+                    self.assertIsNone(active_after)
+                    latest2 = store.load_latest("ent-sup-1")
+                    self.assertEqual(latest2["record_id"], rec2["record_id"])
+                    self.assertEqual(latest2["status"], "rolled_back")
+                    self.assertTrue(any(h.get("source") == "watchdog_auto_rollback" for h in latest2.get("rollback_history", [])))
+
+                    # Already terminal rolled_back record MUST NOT be overwritten to aborted or completed!
+                    ok_over, _, after_over = store.finalize_terminal_status("ent-sup-1", "complete", record_id=rec2["record_id"])
+                    self.assertFalse(ok_over)
+                    self.assertEqual(after_over["status"], "rolled_back")
+
+    def test_supervisor_multicluster_consensus_blocks_premature_completion_and_marks_mismatch_partial_failed(self):
+        from console.services.online_upgrade_record import UpgradeRecordStore
+
+        targets = {"rbd-api": "reg/rbd-api:v6.13.2"}
+        prev = {"rbd-api": "reg/rbd-api:v6.13.1"}
+        plans = [
+            {"region_name": "region-a", "namespace": "rbd-system", "targets": targets, "omitted_components": []},
+            {"region_name": "region-b", "namespace": "rbd-system", "targets": targets, "omitted_components": []},
+        ]
+        with tempfile.TemporaryDirectory(prefix="upg-sup-multi-") as tmp:
+            with mock.patch.dict("os.environ", {"PLATFORM_UPGRADE_RECORD_DIR": tmp}, clear=False):
+                store = UpgradeRecordStore()
+                with mock.patch.object(store, "_db_table_usable", return_value=False):
+                    lease, rec = store.claim_submission(
+                        enterprise_id="ent-sup-multi",
+                        version="v6.13.2",
+                        original_targets=targets,
+                        expected_regions=["region-a", "region-b"],
+                        plans=plans,
+                        observed_by_region={"region-a": prev, "region-b": prev},
+                        require_recovery_point=True,
+                    )
+                    store.finish_submission(
+                        enterprise_id="ent-sup-multi",
+                        record=rec,
+                        owner_token=lease.owner_token,
+                        results=[
+                            {
+                                "region_name": "region-a", "targets": targets, "previous_targets": prev,
+                                "namespace": "rbd-system", "omitted_components": [], "phase": "submit",
+                                "success": True, "upgrade_id": "upg-ma", "watchdog_status": "launched",
+                                "components": [], "error": "",
+                            },
+                            {
+                                "region_name": "region-b", "targets": targets, "previous_targets": prev,
+                                "namespace": "rbd-system", "omitted_components": [], "phase": "submit",
+                                "success": True, "upgrade_id": "upg-mb", "watchdog_status": "launched",
+                                "components": [], "error": "",
+                            },
+                        ],
+                        success=True,
+                        http_status=200,
+                        message="submitted",
+                    )
+                    store.release_lease(lease)
+                    # A Completed, B still Observing -> MUST remain upgrading!
+                    store.sync_supervisor_observation("ent-sup-multi", "region-a", {"upgrade_id": "upg-ma", "phase": "Completed"})
+                    store.sync_supervisor_observation("ent-sup-multi", "region-b", {"upgrade_id": "upg-mb", "phase": "Observing"})
+                    self.assertEqual(store.get_active_record("ent-sup-multi")["status"], "upgrading")
+
+                    # Abort action without cluster consensus MUST be rejected!
+                    ok_abort, _, _ = store.finalize_terminal_status("ent-sup-multi", "abort", record_id=rec["record_id"])
+                    self.assertFalse(ok_abort)
+                    self.assertEqual(store.get_active_record("ent-sup-multi")["status"], "upgrading")
+
+                    # A Completed + B AbortedBeforeCutover -> partial_failed (stays ACTIVE to prevent duplicate submits!)
+                    store.sync_supervisor_observation("ent-sup-multi", "region-b", {
+                        "upgrade_id": "upg-mb",
+                        "phase": "AbortedBeforeCutover",
+                        "failure_reason": "candidate failed",
+                        "old_version_available": True,
+                    })
+                    active = store.get_active_record("ent-sup-multi")
+                    self.assertIsNotNone(active)
+                    self.assertEqual(active["status"], "partial_failed")
