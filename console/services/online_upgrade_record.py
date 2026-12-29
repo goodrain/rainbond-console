@@ -36,7 +36,7 @@ except ImportError:  # pragma: no cover - Windows fallback
 logger = logging.getLogger("default")
 
 RECORD_SCHEMA_VERSION = 1
-ACTIVE_RECORD_STATUSES = frozenset(("submitting", "upgrading", "partial_failed", "unconfirmed"))
+ACTIVE_RECORD_STATUSES = frozenset(("submitting", "upgrading", "partial_failed", "unconfirmed", "rolling_back"))
 SUBMITTING_LEASE_SECONDS = 120
 SUBMITTING_RECONCILE_AFTER_SECONDS = 30
 
@@ -215,10 +215,14 @@ def merge_pre_upgrade_snapshot(
 def compute_auto_recovery_policy(record: Dict[str, Any]) -> Dict[str, Any]:
     """Explicitly classify what can be auto-handled online vs requires operator DB recovery."""
     status = record.get("status")
-    submission = record.get("submission") if isinstance(record.get("submission"), dict) else {}
-    regions = submission.get("regions") if isinstance(submission.get("regions"), list) else []
-    snapshot = record.get("pre_upgrade_snapshot") if isinstance(record.get("pre_upgrade_snapshot"), dict) else {}
-    snap_regions = snapshot.get("regions") if isinstance(snapshot.get("regions"), dict) else {}
+    raw_submission = record.get("submission")
+    submission: Dict[str, Any] = raw_submission if isinstance(raw_submission, dict) else {}
+    raw_regions = submission.get("regions")
+    regions: List[Any] = raw_regions if isinstance(raw_regions, list) else []
+    raw_snapshot = record.get("pre_upgrade_snapshot")
+    snapshot: Dict[str, Any] = raw_snapshot if isinstance(raw_snapshot, dict) else {}
+    raw_snap_regions = snapshot.get("regions")
+    snap_regions: Dict[str, Any] = raw_snap_regions if isinstance(raw_snap_regions, dict) else {}
 
     failed_regions: List[str] = []
     console_patched = False
@@ -229,8 +233,10 @@ def compute_auto_recovery_policy(record: Dict[str, Any]) -> Dict[str, Any]:
         rname = item.get("region_name")
         if item.get("success") is False and isinstance(rname, str):
             failed_regions.append(rname)
-        comps = item.get("components") if isinstance(item.get("components"), list) else []
-        prev_map = snap_regions.get(rname) if isinstance(rname, str) and isinstance(snap_regions.get(rname), dict) else {}
+        raw_comps = item.get("components")
+        comps: List[Any] = raw_comps if isinstance(raw_comps, list) else []
+        raw_prev_map = snap_regions.get(rname) if isinstance(rname, str) else None
+        prev_map: Dict[str, Any] = raw_prev_map if isinstance(raw_prev_map, dict) else {}
         for comp in comps:
             if not isinstance(comp, dict):
                 continue
@@ -245,7 +251,10 @@ def compute_auto_recovery_policy(record: Dict[str, Any]) -> Dict[str, Any]:
                     all_patched_have_prev = False
 
     image_only_rollback_safe = (not console_patched) and all_patched_have_prev and bool(snap_regions)
-    if status == "upgrading":
+    if status == "rolling_back":
+        tier = "rolling_back"
+        reason = "平台正在将目标集群回退至升级前原镜像，请等待旧版本镜像与核心接口核实就绪。"
+    elif status == "upgrading":
         tier = "auto_polling"
         reason = "集群已接受升级请求，系统自动轮询并在控制台重启期间自动重连核实。"
     elif status == "partial_failed":
@@ -629,6 +638,12 @@ class UpgradeRecordStore:
             existing = self.get_active_record(enterprise_id)
             if existing is not None:
                 status = existing.get("status")
+                if status == "rolling_back":
+                    raise UpgradeSubmissionConflictError(
+                        "UPGRADE_ROLLBACK_IN_PROGRESS",
+                        "当前正在安全回退至升级前版本，请等待旧版本核实完成后再操作",
+                        record=existing,
+                    )
                 if status == "submitting":
                     raise UpgradeSubmissionConflictError(
                         "UPGRADE_ALREADY_IN_PROGRESS",
@@ -689,7 +704,8 @@ class UpgradeRecordStore:
             snap_regions = snapshot.get("regions", {})
             for plan in plans:
                 rname = plan.get("region_name")
-                rtargets = plan.get("targets") if isinstance(plan.get("targets"), dict) else {}
+                raw_rtargets = plan.get("targets")
+                rtargets: Dict[str, Any] = raw_rtargets if isinstance(raw_rtargets, dict) else {}
                 rmap = snap_regions.get(rname, {}) if isinstance(snap_regions, dict) and isinstance(rname, str) else {}
                 for cname in rtargets:
                     if not (isinstance(rmap, dict) and isinstance(rmap.get(cname), str) and rmap.get(cname)):
@@ -838,28 +854,35 @@ class UpgradeRecordStore:
             fresh = self.get_active_record(enterprise_id)
             if fresh is None or fresh.get("status") != "submitting":
                 return fresh
-            plan = fresh.get("plan") if isinstance(fresh.get("plan"), dict) else {}
-            plan_regions = plan.get("regions") if isinstance(plan.get("regions"), list) else []
+            raw_plan = fresh.get("plan")
+            plan: Dict[str, Any] = raw_plan if isinstance(raw_plan, dict) else {}
+            raw_plan_regions = plan.get("regions")
+            plan_regions: List[Any] = raw_plan_regions if isinstance(raw_plan_regions, list) else []
             if not plan_regions:
                 fresh["status"] = "unconfirmed"
                 fresh["reconciled_outcome"] = "missing_plan"
                 return self.save(enterprise_id, fresh, require_persistence=False)
 
-            snap_regions = (
-                fresh.get("pre_upgrade_snapshot", {}).get("regions", {})
-                if isinstance(fresh.get("pre_upgrade_snapshot"), dict) else {}
-            )
+            raw_pre_snap = fresh.get("pre_upgrade_snapshot")
+            pre_snap: Dict[str, Any] = raw_pre_snap if isinstance(raw_pre_snap, dict) else {}
+            raw_snap_regs = pre_snap.get("regions")
+            snap_regions: Dict[str, Any] = raw_snap_regs if isinstance(raw_snap_regs, dict) else {}
             reconciled_regions: List[Dict[str, Any]] = []
             outcomes: List[str] = []
             for rplan in plan_regions:
+                if not isinstance(rplan, dict):
+                    continue
                 rname = rplan.get("region_name")
-                rtargets = rplan.get("targets") if isinstance(rplan.get("targets"), dict) else {}
+                raw_rt = rplan.get("targets")
+                rtargets: Dict[str, Any] = raw_rt if isinstance(raw_rt, dict) else {}
                 namespace = rplan.get("namespace", "rbd-system")
                 omitted = rplan.get("omitted_components", [])
-                prev_map = snap_regions.get(rname, {}) if isinstance(snap_regions, dict) and isinstance(rname, str) else {}
+                raw_pm = snap_regions.get(rname) if isinstance(rname, str) else None
+                prev_map: Dict[str, Any] = raw_pm if isinstance(raw_pm, dict) else {}
                 try:
                     resp = client.list_upgrade_status(rname, targets=rtargets, planning=True)
-                    items = resp.get("list") if isinstance(resp, dict) and isinstance(resp.get("list"), list) else []
+                    raw_items = resp.get("list") if isinstance(resp, dict) else None
+                    items: List[Any] = raw_items if isinstance(raw_items, list) else []
                 except Exception:
                     outcomes.append("unreachable")
                     reconciled_regions.append({
@@ -1002,6 +1025,142 @@ class UpgradeRecordStore:
         finally:
             self.release_lease(lease)
 
+    def start_rollback_execution(
+        self,
+        enterprise_id: str,
+        record_id: str,
+        rollback_regions: List[str],
+        rollback_targets_by_region: Dict[str, Dict[str, str]],
+        rollback_results: List[Dict[str, Any]],
+        success: bool,
+        message: str,
+    ) -> Dict[str, Any]:
+        """Atomically persist an in-progress rollback as rolling_back (never rolled_back on Accepted)."""
+        lease = self.acquire_lease(enterprise_id)
+        if lease is None:
+            raise UpgradeSubmissionConflictError(
+                "UPGRADE_LOCK_BUSY",
+                "当前有另一项升级或回退操作正在写入，请稍后重试",
+                record=self.load_latest(enterprise_id),
+            )
+        try:
+            record = self.load_latest(enterprise_id)
+            if record is None:
+                raise UpgradeSubmissionConflictError("NO_ACTIVE_UPGRADE_RECORD", "没有可回退的活跃升级记录")
+            if record_id and record.get("record_id") != record_id:
+                raise UpgradeSubmissionConflictError(
+                    "UPGRADE_RECORD_ID_MISMATCH",
+                    "回退请求的任务 ID 与当前活跃升级记录不一致，已拦截",
+                    record=record,
+                )
+            if record.get("status") not in ("upgrading", "partial_failed", "unconfirmed", "rolling_back"):
+                raise UpgradeSubmissionConflictError(
+                    "UPGRADE_RECORD_NOT_ROLLBACKABLE",
+                    "当前升级记录状态不允许发起回退",
+                    record=record,
+                )
+            raw_snap = record.get("pre_upgrade_snapshot")
+            snap: Dict[str, Any] = raw_snap if isinstance(raw_snap, dict) else {}
+            raw_snap_regions = snap.get("regions")
+            snap_regions: Dict[str, Any] = raw_snap_regions if isinstance(raw_snap_regions, dict) else {}
+            for rname in rollback_regions:
+                if rname not in snap_regions:
+                    raise UpgradeSubmissionConflictError(
+                        "ROLLBACK_REGION_OUT_OF_SCOPE",
+                        "回退集群不在本次升级快照范围内: {0}".format(rname),
+                        record=record,
+                    )
+
+            now = _utc_now()
+            raw_hist = record.get("rollback_history")
+            history: List[Any] = raw_hist if isinstance(raw_hist, list) else []
+            history.append({
+                "executed_at": now,
+                "status": "rolling_back" if success else "failed",
+                "success": success,
+                "message": message,
+                "regions": copy.deepcopy(rollback_results),
+            })
+            record["rollback_history"] = history
+            record["rollback_state"] = {
+                "started_at": now,
+                "regions": list(rollback_regions),
+                "targets_by_region": copy.deepcopy(rollback_targets_by_region),
+                "results": copy.deepcopy(rollback_results),
+                "message": message,
+            }
+            # Accepted != rolled_back! Keep status rolling_back until old images & service are verified Ready.
+            record["status"] = "rolling_back" if success else "partial_failed"
+            return self.save(enterprise_id, record, write_immutable_snapshot=False, require_persistence=True)
+        finally:
+            self.release_lease(lease)
+
+    def complete_rollback_execution(
+        self,
+        enterprise_id: str,
+        record_id: str,
+        client: Any = None,
+    ) -> Tuple[bool, str, Optional[Dict[str, Any]]]:
+        """Verify rollback targets genuinely reached Completed on clusters before marking rolled_back."""
+        lease = self.acquire_lease(enterprise_id)
+        if lease is None:
+            return False, "当前有另一项操作正在进行，请稍后重试", self.load_latest(enterprise_id)
+        try:
+            record = self.load_latest(enterprise_id)
+            if record is None:
+                return False, "未找到活跃升级记录", None
+            if record_id and record.get("record_id") != record_id:
+                return False, "任务 ID 不匹配，拒绝完成回退", record
+            if record.get("status") != "rolling_back":
+                if record.get("status") == "rolled_back":
+                    return True, "回退已完成", record
+                return False, "当前任务不处于回退中状态", record
+
+            raw_rb_state = record.get("rollback_state")
+            rb_state: Dict[str, Any] = raw_rb_state if isinstance(raw_rb_state, dict) else {}
+            raw_targets_map = rb_state.get("targets_by_region")
+            targets_map: Dict[str, Any] = raw_targets_map if isinstance(raw_targets_map, dict) else {}
+            if not targets_map:
+                return False, "缺少回退目标镜像记录，无法核实回退完成", record
+
+            if client is not None:
+                for rname, raw_t in targets_map.items():
+                    if not isinstance(rname, str) or not isinstance(raw_t, dict) or not raw_t:
+                        continue
+                    try:
+                        resp = client.list_upgrade_status(rname, targets=raw_t, planning=True)
+                        raw_items = resp.get("list") if isinstance(resp, dict) else None
+                        items: List[Any] = raw_items if isinstance(raw_items, list) else []
+                    except Exception:
+                        return False, "无法读取集群 {0} 状态，暂不能确认回退完成".format(rname), record
+                    by_name = {
+                        item.get("name"): item
+                        for item in items
+                        if isinstance(item, dict) and isinstance(item.get("name"), str)
+                    }
+                    for cname, prev_img in raw_t.items():
+                        obs = by_name.get(cname)
+                        if (not isinstance(obs, dict)
+                                or obs.get("status") != "Completed"
+                                or obs.get("target_image") != prev_img):
+                            return (
+                                False,
+                                "集群 {0} 的 {1} 尚未恢复为原镜像并就绪，继续保持回退中状态".format(rname, cname),
+                                record,
+                            )
+
+            now = _utc_now()
+            record["status"] = "rolled_back"
+            record["rolled_back_at"] = now
+            history = record.get("rollback_history")
+            if isinstance(history, list) and history and isinstance(history[-1], dict):
+                history[-1]["status"] = "rolled_back"
+                history[-1]["verified_at"] = now
+            saved = self.save(enterprise_id, record, write_immutable_snapshot=False, require_persistence=False)
+            return True, "已核实所有回退集群恢复原镜像并就绪", saved
+        finally:
+            self.release_lease(lease)
+
     def record_rollback_execution(
         self,
         enterprise_id: str,
@@ -1010,21 +1169,27 @@ class UpgradeRecordStore:
         success: bool,
         message: str,
     ) -> Optional[Dict[str, Any]]:
-        record = self.load_latest(enterprise_id)
-        if record is None or (record_id and record.get("record_id") != record_id):
-            return record
-        history = record.get("rollback_history")
-        if not isinstance(history, list):
-            history = []
-        history.append({
-            "executed_at": _utc_now(),
-            "success": success,
-            "message": message,
-            "regions": copy.deepcopy(rollback_results),
-        })
-        record["rollback_history"] = history
-        record["status"] = "rolled_back" if success else "partial_failed"
-        return self.save(enterprise_id, record, write_immutable_snapshot=False, require_persistence=False)
+        """Backwards-compatible wrapper that keeps rolling_back semantics."""
+        rb_regions: List[str] = []
+        rb_targets: Dict[str, Dict[str, str]] = {}
+        for item in rollback_results:
+            if not isinstance(item, dict):
+                continue
+            rname = item.get("region_name")
+            tmap = item.get("targets")
+            if isinstance(rname, str):
+                rb_regions.append(rname)
+                if isinstance(tmap, dict):
+                    rb_targets[rname] = {k: v for k, v in tmap.items() if isinstance(k, str) and isinstance(v, str)}
+        return self.start_rollback_execution(
+            enterprise_id=enterprise_id,
+            record_id=record_id,
+            rollback_regions=rb_regions,
+            rollback_targets_by_region=rb_targets,
+            rollback_results=rollback_results,
+            success=success,
+            message=message,
+        )
 
     def mark_status(self, enterprise_id: str, action: str, record_id: str = "") -> Optional[Dict[str, Any]]:
         if action not in ("complete", "dismiss"):

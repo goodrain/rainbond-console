@@ -596,6 +596,7 @@ from console.views.team import (
 from console.views.upgrade import (
     UpgradeView,
     UpgradeRecordView,
+    UpgradeAuthVerifyView,
     UpgradeRollbackView,
     UpgradeVersionLView,
     UpgradeVersionRView,
@@ -698,6 +699,7 @@ urlpatterns = [
     re_path(r'^update$', UpgradeView.as_view()),
     re_path(r'^update/record$', UpgradeRecordView.as_view()),
     re_path(r'^update/rollback$', UpgradeRollbackView.as_view()),
+    re_path(r'^update/auth-verify$', UpgradeAuthVerifyView.as_view()),
     re_path(r'^update/regions/(?P<region_name>[\w\-]+)/status$', UpgradeView.as_view()),
     re_path(r'^update/versions$', UpgradeVersionLView.as_view()),
     re_path(r'^update/versions/(?P<version>[\w\-.]+)$', UpgradeVersionRView.as_view()),

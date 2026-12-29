@@ -36,6 +36,7 @@ class OnlineUpgradePlanningTests(TestCase):
         self.sent_targets = []
 
     def post(self, observations, post_override=None, preview=False):
+        upgrade_view.upgrade_record_store.mark_status(self.view.user.enterprise_id, "dismiss")
         regions = [SimpleNamespace(region_name=name) for name in observations]
 
         def raw(url, method, **kwargs):

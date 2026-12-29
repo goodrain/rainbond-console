@@ -929,3 +929,163 @@ class OfflineRecoveryScriptTests(TestCase):
             patched = [s["component"] for s in steps if s["phase"] == "patch_component"]
             self.assertEqual(patched, ["rbd-api", "rbd-app-ui"])
             self.assertNotIn("rbd-mq", patched)
+
+    def test_rollback_lifecycle_persists_rolling_back_until_verified_completed_and_validates_scope(self):
+        from console.services.online_upgrade_record import UpgradeRecordStore, UpgradeSubmissionConflictError
+
+        targets = {"rbd-api": "reg/rbd-api:v6.13.2"}
+        prev_targets = {"rbd-api": "reg/rbd-api:v6.13.1"}
+        plans = [{"region_name": "region-b", "namespace": "rbd-system", "targets": targets, "omitted_components": []}]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.dict("os.environ", {"PLATFORM_UPGRADE_RECORD_DIR": tmp}, clear=False):
+                store = UpgradeRecordStore()
+                lease, rec = store.claim_submission(
+                    enterprise_id="ent-rb-1",
+                    version="v6.13.2",
+                    original_targets=targets,
+                    expected_regions=["region-b"],
+                    plans=plans,
+                    observed_by_region={"region-b": prev_targets},
+                )
+                store.finish_submission(
+                    enterprise_id="ent-rb-1",
+                    record=rec,
+                    owner_token=lease.owner_token,
+                    success=False,
+                    http_status=502,
+                    message="region-b failed",
+                    results=[{
+                        "region_name": "region-b",
+                        "targets": targets,
+                        "previous_targets": prev_targets,
+                        "namespace": "rbd-system",
+                        "omitted_components": [],
+                        "phase": "submit",
+                        "success": False,
+                        "components": [{"name": "rbd-api", "target_image": targets["rbd-api"], "previous_image": prev_targets["rbd-api"], "status": "Failed"}],
+                        "error": "ImagePullBackOff",
+                    }],
+                )
+                store.release_lease(lease)
+
+                # Wrong record_id rejected atomically!
+                with self.assertRaises(UpgradeSubmissionConflictError) as id_err:
+                    store.start_rollback_execution(
+                        enterprise_id="ent-rb-1",
+                        record_id="wrong-id",
+                        rollback_regions=["region-b"],
+                        rollback_targets_by_region={"region-b": prev_targets},
+                        rollback_results=[],
+                        success=True,
+                        message="rollback",
+                    )
+                self.assertEqual(id_err.exception.code, "UPGRADE_RECORD_ID_MISMATCH")
+
+                # Out-of-scope region rejected!
+                with self.assertRaises(UpgradeSubmissionConflictError) as scope_err:
+                    store.start_rollback_execution(
+                        enterprise_id="ent-rb-1",
+                        record_id=rec["record_id"],
+                        rollback_regions=["region-unknown"],
+                        rollback_targets_by_region={"region-unknown": prev_targets},
+                        rollback_results=[],
+                        success=True,
+                        message="rollback",
+                    )
+                self.assertEqual(scope_err.exception.code, "ROLLBACK_REGION_OUT_OF_SCOPE")
+
+                # Accepted rollback MUST stay rolling_back (NOT rolled_back!) and survive refresh/cross-browser!
+                rb_rec = store.start_rollback_execution(
+                    enterprise_id="ent-rb-1",
+                    record_id=rec["record_id"],
+                    rollback_regions=["region-b"],
+                    rollback_targets_by_region={"region-b": prev_targets},
+                    rollback_results=[{"region_name": "region-b", "targets": prev_targets, "success": True}],
+                    success=True,
+                    message="rolling back",
+                )
+                self.assertEqual(rb_rec["status"], "rolling_back")
+                reloaded = store.get_active_record("ent-rb-1")
+                self.assertIsNotNone(reloaded)
+                self.assertEqual(reloaded["status"], "rolling_back")
+                self.assertEqual(reloaded["rollback_state"]["targets_by_region"]["region-b"], prev_targets)
+
+                # Cannot mark rolled_back while cluster is still Upgrading!
+                class _StillRollingBackClient:
+                    def list_upgrade_status(self, region_name, targets=None, planning=False):
+                        return {"list": [{"name": "rbd-api", "target_image": prev_targets["rbd-api"], "status": "Upgrading"}]}
+
+                ok, _, after_pending = store.complete_rollback_execution("ent-rb-1", rec["record_id"], client=_StillRollingBackClient())
+                self.assertFalse(ok)
+                self.assertEqual(after_pending["status"], "rolling_back")
+
+                # Transitions to rolled_back ONLY once cluster confirms Completed with original previous_image!
+                class _CompletedRollbackClient:
+                    def list_upgrade_status(self, region_name, targets=None, planning=False):
+                        return {"list": [{"name": "rbd-api", "target_image": prev_targets["rbd-api"], "status": "Completed"}]}
+
+                ok2, _, after_done = store.complete_rollback_execution("ent-rb-1", rec["record_id"], client=_CompletedRollbackClient())
+                self.assertTrue(ok2)
+                self.assertEqual(after_done["status"], "rolled_back")
+                self.assertIsNone(store.get_active_record("ent-rb-1"))
+
+    def test_retry_failed_region_allows_unready_pod_while_normal_upgrade_blocks_and_hard_preflight_still_blocks(self):
+        from console.services.online_upgrade_plan import collect_region_upgrade_plans
+
+        targets = {
+            "rbd-api": "reg/rbd-api:v6.13.2",
+            "rbd-worker": "reg/rbd-worker:v6.13.2",
+            "rbd-chaos": "reg/rbd-chaos:v6.13.2",
+            "rbd-app-ui": "reg/rbd-app-ui:v6.13.2",
+        }
+
+        def unready_b_inventory(preflight):
+            return {
+                "bean": {
+                    "target_planning": {
+                        "protocol_version": 1,
+                        "namespace": "rbd-system",
+                        "components": [
+                            {"name": "rbd-api", "cr_present": True, "workload_present": True, "ready": False},
+                            {"name": "rbd-worker", "cr_present": True, "workload_present": True, "ready": True},
+                            {"name": "rbd-chaos", "cr_present": True, "workload_present": True, "ready": True},
+                            {"name": "rbd-app-ui", "cr_present": False, "workload_present": False, "ready": False},
+                        ],
+                    },
+                    "preflight": preflight,
+                },
+                "list": [],
+            }
+
+        class _UnreadyBClient:
+            def __init__(self, preflight):
+                self.preflight = preflight
+
+            def list_upgrade_status(self, region_name, targets=None, planning=False):
+                return unready_b_inventory(self.preflight)
+
+        # Normal first-time upgrade MUST block when cluster B's rbd-api Pod is unready!
+        normal = collect_region_upgrade_plans(["region-b"], targets, _UnreadyBClient({"ready": True, "status": "pass", "checks": []}))
+        self.assertFalse(normal[0]["success"])
+        self.assertEqual(normal[0]["preflight_code"], "UPGRADE_COMPONENT_UNAVAILABLE")
+
+        # Retrying failed region B allows unready Pod so B can recover instead of deadlocking!
+        retry_ok = collect_region_upgrade_plans(
+            ["region-b"],
+            targets,
+            _UnreadyBClient({"ready": True, "status": "pass", "checks": []}),
+            allow_unready_regions={"region-b"},
+        )
+        self.assertTrue(retry_ok[0]["success"])
+        self.assertNotIn("rbd-app-ui", retry_ok[0]["targets"])
+
+        # Hard preflight failure (NODE_DISK_PRESSURE) STILL blocks even during retry!
+        retry_disk_fail = collect_region_upgrade_plans(
+            ["region-b"],
+            targets,
+            _UnreadyBClient({"ready": False, "status": "fail", "code": "NODE_DISK_PRESSURE", "message": "disk full", "checks": []}),
+            allow_unready_regions={"region-b"},
+        )
+        self.assertFalse(retry_disk_fail[0]["success"])
+        self.assertEqual(retry_disk_fail[0]["preflight_code"], "NODE_DISK_PRESSURE")

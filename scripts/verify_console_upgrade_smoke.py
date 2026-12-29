@@ -75,7 +75,7 @@ import django
 django.setup()
 
 from django.db import connection
-from console.models.main import RainbondCenterApp, RainbondCenterAppTag, RoleInfo, RolePerms, UserRole
+from console.models.main import EnterpriseUserPerm, RainbondCenterApp, RainbondCenterAppTag, RoleInfo, RolePerms, UserRole
 from console.repositories.app import service_repo
 from console.repositories.perm_repo import optimized_role_perm_repo
 from console.services.service_services import base_service
@@ -97,11 +97,20 @@ user, _ = Users.objects.get_or_create(
         "email": "smokeadmin@example.com",
         "enterprise_id": "smoke-ent-1",
         "is_active": True,
-        "origion": "tenant",
+        "sys_admin": True,
     },
 )
 user.set_password("SmokePass123!")
 user.save()
+EnterpriseUserPerm.objects.get_or_create(
+    user_id=user.user_id,
+    enterprise_id="smoke-ent-1",
+    defaults={
+        "identity": "admin",
+        "token": "smoke-admin-token-1",
+        "is_initial_enterprise_admin": True,
+    },
+)
 
 Tenants.objects.get_or_create(
     tenant_id="smoke-tenant-1",
@@ -204,11 +213,13 @@ def run_real_entrypoint_and_verify_http(env: Dict[str, str], backend: str) -> No
         if not ready:
             raise RuntimeError("timed out waiting for real entrypoint.sh Gunicorn HTTP readiness on {0}".format(base_url))
 
-        # 1. Verify /console/config/info JSON response
+        # 1. Verify /console/config/info general_message JSON response (data.bean + version)
         code, body = _http_request(base_url + "/console/config/info")
         assert code == 200, "config/info returned {0}: {1!r}".format(code, body[:200])
         cfg_json = json.loads(body.decode("utf-8"))
-        assert "bean" in cfg_json, cfg_json
+        cfg_bean = (cfg_json.get("data") or {}).get("bean")
+        assert cfg_json.get("code") == 200 and isinstance(cfg_bean, dict), cfg_json
+        assert (cfg_bean.get("version") or {}).get("value") == "v6.13.2-ci-smoke", cfg_bean.get("version")
 
         # 2. Verify real login endpoint (/console/users/login) succeeds and issues JWT token
         login_payload = urllib.parse.urlencode({"nick_name": "smokeadmin", "password": "SmokePass123!"}).encode("utf-8")
@@ -225,11 +236,21 @@ def run_real_entrypoint_and_verify_http(env: Dict[str, str], backend: str) -> No
 
         auth_headers = {"Authorization": "GRJWT {0}".format(token)}
 
-        # 3. Verify authenticated enterprise & platform upgrade record APIs
-        e_code, e_body = _http_request(base_url + "/console/enterprise/info", headers=auth_headers)
+        # 3. Verify cluster-internal upgrade auth-verify + authenticated user/enterprise/record APIs
+        av_code, av_body = _http_request(base_url + "/console/update/auth-verify", method="POST", headers=auth_headers)
+        assert av_code == 200, "authenticated /console/update/auth-verify returned {0}: {1!r}".format(av_code, av_body[:300])
+        av_json = json.loads(av_body.decode("utf-8"))
+        av_bean = (av_json.get("data") or {}).get("bean") or {}
+        assert av_json.get("code") == 200 and av_bean.get("login_pipeline_ok") is True and av_bean.get("token"), av_json
+
+        fresh_headers = {"Authorization": "GRJWT {0}".format(av_bean["token"])}
+        d_code, d_body = _http_request(base_url + "/console/users/details", headers=fresh_headers)
+        assert d_code == 200, "authenticated /console/users/details returned {0}: {1!r}".format(d_code, d_body[:200])
+
+        e_code, e_body = _http_request(base_url + "/console/enterprise/info", headers=fresh_headers)
         assert e_code == 200, "authenticated /console/enterprise/info returned {0}: {1!r}".format(e_code, e_body[:200])
 
-        r_code, r_body = _http_request(base_url + "/console/update/record", headers=auth_headers)
+        r_code, r_body = _http_request(base_url + "/console/update/record", headers=fresh_headers)
         assert r_code == 200, "authenticated /console/update/record returned {0}: {1!r}".format(r_code, r_body[:200])
 
         # 4. Concurrent multi-worker HTTP check (critical for SQLite WAL under Gunicorn)

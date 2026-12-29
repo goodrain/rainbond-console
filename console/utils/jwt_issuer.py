@@ -73,6 +73,13 @@ def issue_jwt(user):
     return str(ConsoleAccessToken.for_user(user))
 
 
+def issue_upgrade_probe_jwt(user, lifetime_minutes=30):
+    """Issue a short-lived signed JWT for in-cluster upgrade verification."""
+    token = ConsoleAccessToken.for_user(user)
+    token.set_exp(lifetime=datetime.timedelta(minutes=max(1, int(lifetime_minutes))))
+    return str(token)
+
+
 def issue_mcp_jwt(user):
     """Issue a signed token whose use is restricted to Rainbond MCP."""
     return str(MCPAccessToken.for_user(user))

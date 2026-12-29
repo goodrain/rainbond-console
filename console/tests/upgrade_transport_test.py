@@ -48,6 +48,7 @@ class UpgradeTransportOutcomeTests(TestCase):
         self.context.enter_context(mock.patch.object(upgrade_view.region_api, "_set_headers"))
 
     def post(self, raw_responses, targets=None):
+        upgrade_view.upgrade_record_store.mark_status(self.view.user.enterprise_id, "dismiss")
         if targets is not None:
             self.request.data = targets
         regions = [SimpleNamespace(region_name="region-" + str(index)) for index in range(len(raw_responses))]

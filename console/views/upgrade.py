@@ -1,3 +1,4 @@
+import inspect
 import json
 import logging
 import math
@@ -11,16 +12,19 @@ import requests
 from django.http import JsonResponse
 from console.utils.cache_decorators import never_cache
 
+from console.services.auth.authentication import AgentRuntimeAuthentication
 from console.services.online_upgrade_plan import (PLANNING_COMPONENTS, UpgradePlanningError, collect_region_upgrade_plans,
                                                   validate_planning_metadata)
 from console.services.online_upgrade_record import (UpgradeRecordPersistenceError, UpgradeSubmissionConflictError,
                                                     extract_observed_current_images, response_has_active_rollout,
                                                     upgrade_record_store)
+from console.utils.jwt_issuer import issue_upgrade_probe_jwt
 from scripts.backup_sqlite_before_migrate import check_backup_disk_space
 from console.utils.offline import is_cloud_market_disabled
 from console.views.base import JWTAuthApiView
 from www.apiclient.regionapi import RegionInvokeApi
 from console.repositories.region_repo import region_repo
+from www.models.main import TenantEnterprise
 from www.utils.return_message import general_message
 from rest_framework.exceptions import PermissionDenied
 from rest_framework.request import Request
@@ -270,7 +274,13 @@ class UpgradeView(UpgradeAdminView):
             return upgrade_plan_response(region_names, failed_plans)
 
         raw_observations: Dict[str, Any] = {}
-        plans = collect_region_upgrade_plans(target_region_names, original_targets, region_api, raw_observations=raw_observations)
+        plans = collect_region_upgrade_plans(
+            target_region_names,
+            original_targets,
+            region_api,
+            raw_observations=raw_observations,
+            allow_unready_regions=set(target_region_names) if retry_failed_only else None,
+        )
         if not plans or any(not plan["success"] for plan in plans):
             return upgrade_plan_response(target_region_names, plans)
 
@@ -299,6 +309,7 @@ class UpgradeView(UpgradeAdminView):
                     "omitted_components": list(prev_item.get("omitted_components", [])),
                 })
 
+        has_modern_core = any(plan.get("preflight_status") != "legacy_core_no_preflight" for plan in plans)
         try:
             lease, record = upgrade_record_store.claim_submission(
                 enterprise_id=enterprise_id,
@@ -311,6 +322,7 @@ class UpgradeView(UpgradeAdminView):
                 operator=operator,
                 idempotency_key=idempotency_key,
                 allow_retry_failed=retry_failed_only,
+                require_recovery_point=has_modern_core,
             )
         except UpgradeSubmissionConflictError as conflict:
             return Response(
@@ -342,6 +354,19 @@ class UpgradeView(UpgradeAdminView):
                 status=503,
             )
 
+        probe_jwt: Optional[str] = None
+        try:
+            if getattr(self.user, "user_id", None) is not None:
+                probe_jwt = issue_upgrade_probe_jwt(self.user, lifetime_minutes=30)
+        except Exception:
+            probe_jwt = None
+        supports_probe_kwarg = False
+        try:
+            sig = inspect.signature(region_api.upgrade_region)
+            supports_probe_kwarg = "probe_token" in sig.parameters
+        except (TypeError, ValueError):
+            supports_probe_kwarg = False
+
         try:
             body: Dict[str, Any] = {}
             results: List[Dict[str, Any]] = []
@@ -355,14 +380,27 @@ class UpgradeView(UpgradeAdminView):
                 region_name = plan["region_name"]
                 http_status = None
                 preflight_code = ""
+                upgrade_id = ""
+                watchdog_status = ""
+                watchdog_job = ""
                 try:
-                    response = region_api.upgrade_region(region_name, plan["targets"])
+                    if supports_probe_kwarg and probe_jwt:
+                        response = region_api.upgrade_region(region_name, plan["targets"], probe_token=probe_jwt)
+                    else:
+                        response = region_api.upgrade_region(region_name, plan["targets"])
                     success, components, error = upgrade_region_result(response, plan["targets"])
                     if isinstance(response, dict):
                         http_status = response.get("http_status", 200)
                         bean = response.get("bean")
-                        if isinstance(bean, dict) and isinstance(bean.get("preflight_code"), str):
-                            preflight_code = bean["preflight_code"]
+                        if isinstance(bean, dict):
+                            if isinstance(bean.get("preflight_code"), str):
+                                preflight_code = bean["preflight_code"]
+                            if isinstance(bean.get("upgrade_id"), str):
+                                upgrade_id = bean["upgrade_id"]
+                            if isinstance(bean.get("watchdog_status"), str):
+                                watchdog_status = bean["watchdog_status"]
+                            if isinstance(bean.get("watchdog_job"), str):
+                                watchdog_job = bean["watchdog_job"]
                     body[region_name] = response
                 except Exception:
                     # Transport exceptions may contain server URLs or authentication headers.
@@ -379,7 +417,10 @@ class UpgradeView(UpgradeAdminView):
                     "components": components,
                     "error": error,
                     "http_status": http_status,
-                    "preflight_code": preflight_code
+                    "preflight_code": preflight_code,
+                    **({"upgrade_id": upgrade_id} if upgrade_id else {}),
+                    **({"watchdog_status": watchdog_status} if watchdog_status else {}),
+                    **({"watchdog_job": watchdog_job} if watchdog_job else {}),
                 })
             success = bool(results) and all(item["success"] for item in results)
             invalid_input = (bool(results) and all(item["http_status"] == 400 for item in results) and
@@ -477,6 +518,8 @@ class UpgradeView(UpgradeAdminView):
                 return Response(general_message(502, "invalid upgrade planning metadata", "集群升级管理信息无效", success=False),
                                 status=502)
             metadata["target_planning"] = bean["target_planning"]
+        if isinstance(bean, dict) and isinstance(bean.get("supervisor_state"), dict):
+            metadata["supervisor_state"] = bean["supervisor_state"]
         result = general_message(200,
                                  "success",
                                  "请求成功",
@@ -553,8 +596,25 @@ class UpgradeRecordView(UpgradeAdminView):
         action = data.get("action")
         raw_rid = data.get("record_id")
         record_id: str = raw_rid if isinstance(raw_rid, str) else ""
+        if action == "rollback_complete":
+            ok, msg, updated = upgrade_record_store.complete_rollback_execution(
+                enterprise_id,
+                record_id=record_id,
+                client=region_api,
+            )
+            return Response(
+                general_message(
+                    200 if ok else 409,
+                    "success" if ok else "rollback not verified",
+                    msg,
+                    bean=updated,
+                    record=updated,
+                    success=ok,
+                ),
+                status=200 if ok else 409,
+            )
         if action not in ("complete", "dismiss"):
-            return Response(general_message(400, "invalid action", "仅支持 complete 或 dismiss 操作", success=False), status=400)
+            return Response(general_message(400, "invalid action", "仅支持 complete、dismiss 或 rollback_complete 操作", success=False), status=400)
         updated = upgrade_record_store.mark_status(enterprise_id, action, record_id=record_id)
         return Response(general_message(200, "success", "状态已更新", bean=updated, record=updated), status=200)
 
@@ -573,9 +633,27 @@ class UpgradeRollbackView(UpgradeAdminView):
                 general_message(409, "no active upgrade record", "没有可回退的升级记录", success=False),
                 status=409,
             )
-        policy = record.get("recovery_policy") if isinstance(record.get("recovery_policy"), dict) else {}
+        data = request.data if isinstance(request.data, dict) else {}
+        req_record_id = data.get("record_id")
+        rec_id_raw = record.get("record_id")
+        rec_id_str: str = rec_id_raw if isinstance(rec_id_raw, str) else ""
+        if isinstance(req_record_id, str) and req_record_id.strip() and rec_id_str and req_record_id.strip() != rec_id_str:
+            return Response(
+                general_message(
+                    409,
+                    "record id mismatch",
+                    "回退请求的任务 ID 与当前活跃升级记录不一致，请刷新页面后核实",
+                    bean={"preflight_code": "UPGRADE_RECORD_ID_MISMATCH", "upgrade_record": record},
+                    success=False,
+                    preflight_code="UPGRADE_RECORD_ID_MISMATCH",
+                ),
+                status=409,
+            )
+        raw_policy = record.get("recovery_policy")
+        policy: Dict[str, Any] = raw_policy if isinstance(raw_policy, dict) else {}
         if not policy.get("image_only_rollback_safe"):
-            reason = policy.get("reason") if isinstance(policy.get("reason"), str) and policy.get("reason") else (
+            raw_reason = policy.get("reason")
+            reason = raw_reason if isinstance(raw_reason, str) and raw_reason else (
                 "控制台镜像可能已发生数据库变更，为避免覆盖新增数据，当前不可自动仅回退镜像"
             )
             return Response(
@@ -589,17 +667,37 @@ class UpgradeRollbackView(UpgradeAdminView):
                 ),
                 status=409,
             )
-        snapshot = record.get("pre_upgrade_snapshot") if isinstance(record.get("pre_upgrade_snapshot"), dict) else {}
-        snap_regions = snapshot.get("regions") if isinstance(snapshot.get("regions"), dict) else {}
+        raw_snapshot = record.get("pre_upgrade_snapshot")
+        snapshot: Dict[str, Any] = raw_snapshot if isinstance(raw_snapshot, dict) else {}
+        raw_snap_regions = snapshot.get("regions")
+        snap_regions: Dict[str, Any] = raw_snap_regions if isinstance(raw_snap_regions, dict) else {}
         if not snap_regions:
             return Response(
                 general_message(409, "missing rollback snapshot", "缺少升级前原镜像快照，无法执行回退", success=False),
                 status=409,
             )
 
-        data = request.data if isinstance(request.data, dict) else {}
-        requested_regions = data.get("regions") if isinstance(data.get("regions"), list) else None
-        region_list = [r for r in requested_regions if isinstance(r, str) and r in snap_regions] if requested_regions else list(snap_regions.keys())
+        raw_requested = data.get("regions")
+        if raw_requested is not None:
+            if not isinstance(raw_requested, list) or not raw_requested or any(not isinstance(r, str) for r in raw_requested):
+                return Response(
+                    general_message(400, "invalid rollback regions", "回退集群参数格式无效", success=False),
+                    status=400,
+                )
+            out_of_scope = [r for r in raw_requested if r not in snap_regions]
+            if out_of_scope:
+                return Response(
+                    general_message(
+                        400,
+                        "rollback regions out of scope",
+                        "指定回退的集群不在本次升级快照范围内: {0}".format(", ".join(out_of_scope)),
+                        success=False,
+                    ),
+                    status=400,
+                )
+            region_list: List[str] = list(dict.fromkeys(raw_requested))
+        else:
+            region_list = [r for r in snap_regions.keys() if isinstance(r, str)]
         if not region_list:
             return Response(
                 general_message(400, "no valid rollback regions", "未指定可回退的有效集群", success=False),
@@ -607,6 +705,7 @@ class UpgradeRollbackView(UpgradeAdminView):
             )
 
         rollback_results: List[Dict[str, Any]] = []
+        rollback_targets_by_region: Dict[str, Dict[str, str]] = {}
         body: Dict[str, Any] = {}
         for rname in region_list:
             raw_prev = snap_regions.get(rname)
@@ -619,6 +718,7 @@ class UpgradeRollbackView(UpgradeAdminView):
             }
             if not prev_targets or not valid_online_upgrade_targets(prev_targets):
                 continue
+            rollback_targets_by_region[rname] = prev_targets
             try:
                 resp = region_api.upgrade_region(rname, prev_targets)
                 ok, comps, err = upgrade_region_result(resp, prev_targets)
@@ -636,16 +736,34 @@ class UpgradeRollbackView(UpgradeAdminView):
             })
 
         all_ok = bool(rollback_results) and all(item["success"] for item in rollback_results)
-        msg = "已向目标集群发起安全回退，请等待旧版本镜像恢复就绪" if all_ok else "部分集群回退请求失败，请检查集群结果"
-        rec_id_raw = record.get("record_id")
-        rec_id_str: str = rec_id_raw if isinstance(rec_id_raw, str) else ""
-        updated = upgrade_record_store.record_rollback_execution(
-            enterprise_id=enterprise_id,
-            record_id=rec_id_str,
-            rollback_results=rollback_results,
-            success=all_ok,
-            message=msg,
-        )
+        msg = "已向目标集群发起安全回退，正在持续核实旧版本镜像与服务恢复就绪" if all_ok else "部分集群回退请求失败，请检查集群结果"
+        try:
+            updated = upgrade_record_store.start_rollback_execution(
+                enterprise_id=enterprise_id,
+                record_id=rec_id_str,
+                rollback_regions=list(rollback_targets_by_region.keys()),
+                rollback_targets_by_region=rollback_targets_by_region,
+                rollback_results=rollback_results,
+                success=all_ok,
+                message=msg,
+            )
+        except UpgradeSubmissionConflictError as conflict:
+            return Response(
+                general_message(
+                    409,
+                    "rollback conflict",
+                    str(conflict),
+                    bean={"preflight_code": conflict.code, "upgrade_record": conflict.record},
+                    success=False,
+                    preflight_code=conflict.code,
+                ),
+                status=409,
+            )
+        except UpgradeRecordPersistenceError as persist_err:
+            return Response(
+                general_message(503, "rollback record persist failed", str(persist_err), success=False),
+                status=503,
+            )
         return Response(
             general_message(
                 200 if all_ok else 502,
@@ -657,6 +775,36 @@ class UpgradeRollbackView(UpgradeAdminView):
                 upgrade_record=updated,
             ),
             status=200 if all_ok else 502,
+        )
+
+
+class UpgradeAuthVerifyView(UpgradeAdminView):
+    """Cluster-internal post-cutover verification of real JWT auth, token issuance, and DB reads."""
+
+    @never_cache
+    def post(self, request: Request, *args: Any, **kwargs: Any) -> Response:
+        if not AgentRuntimeAuthentication._is_cluster_internal(request):
+            raise PermissionDenied("upgrade auth verification is restricted to cluster-internal requests")
+        enterprise_id = self.user.enterprise_id
+        if not enterprise_id or not TenantEnterprise.objects.filter(enterprise_id=enterprise_id).exists():
+            return Response(
+                general_message(500, "enterprise lookup failed", "企业上下文核查失败", success=False),
+                status=500,
+            )
+        fresh_token = issue_upgrade_probe_jwt(self.user, lifetime_minutes=10)
+        return Response(
+            general_message(
+                200,
+                "success",
+                "登录认证与令牌签发核实通过",
+                bean={
+                    "login_pipeline_ok": True,
+                    "token": fresh_token,
+                    "user_id": self.user.user_id,
+                    "enterprise_id": enterprise_id,
+                },
+            ),
+            status=200,
         )
 
 

@@ -1,6 +1,6 @@
 """Build per-region upgrade targets from explicit read-only Core inventory."""
 import re
-from typing import Any, Dict, List, Tuple, Optional
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 REQUIRED_COMPONENTS = frozenset(("rbd-api", "rbd-worker", "rbd-chaos"))
 OPTIONAL_UI = "rbd-app-ui"
@@ -48,7 +48,11 @@ def validate_planning_metadata(response: Any,
     return namespace, components
 
 
-def plan_region_targets(response: Any, original_targets: Dict[str, str]) -> Dict[str, Any]:
+def plan_region_targets(
+    response: Any,
+    original_targets: Dict[str, str],
+    allow_unready_recovery: bool = False,
+) -> Dict[str, Any]:
     namespace, components = validate_planning_metadata(response, original_targets)
     targets = dict(original_targets)
     omitted = []
@@ -63,7 +67,9 @@ def plan_region_targets(response: Any, original_targets: Dict[str, str]) -> Dict
         elif target_component["cr_present"] != target_component["workload_present"] or (not target_component["cr_present"]
                                                                                         and target_component["ready"]):
             raise UpgradePlanningError("UPGRADE_COMPONENT_INCONSISTENT", "目标组件管理状态不一致：" + name)
-        elif not target_component["cr_present"] or not target_component["workload_present"] or not target_component["ready"]:
+        elif not target_component["cr_present"] or not target_component["workload_present"]:
+            raise UpgradePlanningError("UPGRADE_COMPONENT_UNAVAILABLE", "目标组件未完整管理或尚未就绪：" + name)
+        elif not target_component["ready"] and not allow_unready_recovery:
             raise UpgradePlanningError("UPGRADE_COMPONENT_UNAVAILABLE", "目标组件未完整管理或尚未就绪：" + name)
     if not targets:
         raise UpgradePlanningError("NO_APPLICABLE_TARGETS", "本集群没有适用的升级目标，未提交升级")
@@ -118,6 +124,7 @@ def collect_region_upgrade_plans(
     targets: Dict[str, str],
     client: Any,
     raw_observations: Optional[Dict[str, Any]] = None,
+    allow_unready_regions: Optional[Set[str]] = None,
 ) -> List[Dict[str, Any]]:
     """Observe every snapshotted region before validating or allowing any write."""
     observations: List[Tuple[str, Any, bool]] = []
@@ -155,7 +162,13 @@ def collect_region_upgrade_plans(
                 if plan["http_status"] == 400:
                     raise UpgradePlanningError("UPGRADE_PLANNING_INVALID_TARGETS", "集群拒绝了升级目标，请检查组件镜像")
                 raise UpgradePlanningError("UPGRADE_PLANNING_READ_FAILED", "无法读取集群升级管理信息，请检查集群连接及权限")
-            plan.update(plan_region_targets(response, targets))
+            plan.update(
+                plan_region_targets(
+                    response,
+                    targets,
+                    allow_unready_recovery=bool(allow_unready_regions and name in allow_unready_regions),
+                )
+            )
             plan["success"] = True
             plan["phase"] = "planned"
         except UpgradePlanningError as error:

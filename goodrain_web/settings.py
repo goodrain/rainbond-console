@@ -93,7 +93,7 @@ DATABASE_TYPE = os.environ.get('DB_TYPE') or 'sqlite3'
 DATABASES = {
     'default': {
         'ENGINE': 'django.db.backends.sqlite3',
-        'NAME': os.path.join(DATA_DIR, 'db.sqlite3'),
+        'NAME': os.environ.get('SQLITE_DB_PATH') or os.path.join(DATA_DIR, 'db.sqlite3'),
         # The lifetime of a database connection, in seconds. Use 0 to close database connections at the end of each request
         # — Django’s historical behavior — and None for unlimited persistent connections.
         # Refer: https://docs.djangoproject.com/en/2.2/ref/settings/#conn-max-age
