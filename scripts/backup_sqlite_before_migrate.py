@@ -4,16 +4,21 @@
 
 Design invariants:
 1. Before an unverified upgrade mutates an existing SQLite database, capture a
-   hot snapshot via SQLite's online backup API, verify PRAGMA integrity_check
-   and table presence, and pin it in backup-state.json.
-2. Repeated CrashLoopBackOff restarts during a failed migration NEVER overwrite
-   or rotate out the pinned pre-upgrade baseline snapshot.
-3. If an existing database requires a pre-upgrade baseline and disk space or
-   backup verification fails, exit non-zero BEFORE migrations run.
-4. Once startup migrations and schema verification pass (--mark-verified),
-   promote the baseline to verified history and rotate only old verified
-   baselines beyond `keep`.
-5. Normal restarts on an already-verified release do not require a new baseline
+   hot snapshot via SQLite's online backup API (converted to self-contained
+   DELETE journal mode), verify PRAGMA integrity_check and table presence, and
+   pin it in backup-state.json with fsync + atomic rename.
+2. Same-target CrashLoopBackOff restarts during a failed migration preserve the
+   pinned pre-upgrade baseline snapshot untouched (never overwritten or rotated).
+3. Switching to a DIFFERENT target release while a prior upgrade was never
+   marked verified MUST FAIL FAST rather than silently reusing an outdated
+   snapshot (which would miss data written in the intermediate release) or
+   capturing a possibly half-migrated database.
+4. Corrupted/unreadable backup-state.json or orphaned baseline snapshots without
+   a state file MUST FAIL FAST while preserving all existing files on disk.
+5. Once startup migrations and schema verification pass (--mark-verified),
+   promote the baseline to verified history (failing non-zero if state cannot
+   be saved) and rotate only older verified baselines beyond `keep`.
+6. Normal restarts on an already-verified release do not require a new baseline
    and never block service startup on low disk space.
 """
 import argparse
@@ -25,6 +30,7 @@ import re
 import shutil
 import sqlite3
 import sys
+import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -35,7 +41,7 @@ STATE_SCHEMA_VERSION = 1
 
 
 class BackupRequiredError(RuntimeError):
-    """Raised when a mandatory pre-upgrade SQLite recovery point cannot be secured."""
+    """Raised when a mandatory pre-upgrade SQLite recovery point cannot be secured or verified."""
 
 
 def _utc_now() -> str:
@@ -112,42 +118,69 @@ def _state_file(source: Path, target_dir: Path) -> Path:
     return target_dir / "{0}.backup-state.json".format(source.name)
 
 
-def _load_state(state_path: Path) -> Dict[str, Any]:
-    if not state_path.is_file():
+def _baseline_glob_pattern(source: Path) -> str:
+    return "{0}.baseline-pre-*.sqlite3".format(source.name)
+
+
+def _load_state(state_path: Path, source: Path, target_dir: Path) -> Dict[str, Any]:
+    """Load backup state strictly: fail closed on corruption or orphaned baselines."""
+    if not state_path.exists():
+        existing_baselines = sorted(target_dir.glob(_baseline_glob_pattern(source)))
+        if existing_baselines:
+            raise BackupRequiredError(
+                "SQLite backup state file {0} is missing while existing pre-upgrade baseline "
+                "snapshot(s) exist ({1}); preserving existing files and refusing to guess "
+                "whether the live database was partially migrated.".format(
+                    state_path, existing_baselines[-1].name
+                )
+            )
         return {
             "schema_version": STATE_SCHEMA_VERSION,
             "last_verified_release": None,
             "active_upgrade": None,
             "verified_baselines": [],
         }
+
     try:
-        data = json.loads(state_path.read_text(encoding="utf-8"))
-    except Exception:
-        return {
-            "schema_version": STATE_SCHEMA_VERSION,
-            "last_verified_release": None,
-            "active_upgrade": None,
-            "verified_baselines": [],
-        }
-    if not isinstance(data, dict):
-        return {
-            "schema_version": STATE_SCHEMA_VERSION,
-            "last_verified_release": None,
-            "active_upgrade": None,
-            "verified_baselines": [],
-        }
-    data.setdefault("schema_version", STATE_SCHEMA_VERSION)
+        raw_text = state_path.read_text(encoding="utf-8")
+        data = json.loads(raw_text)
+    except Exception as exc:
+        raise BackupRequiredError(
+            "SQLite backup state file {0} is corrupted or unreadable ({1}); "
+            "preserving existing backup snapshots on disk and blocking migration "
+            "until an operator verifies the clean recovery point.".format(state_path, exc)
+        ) from exc
+
+    if not isinstance(data, dict) or data.get("schema_version") != STATE_SCHEMA_VERSION:
+        raise BackupRequiredError(
+            "SQLite backup state file {0} has invalid schema; preserving existing snapshots "
+            "and blocking migration until verified.".format(state_path)
+        )
+    active = data.get("active_upgrade")
+    if active is not None and not isinstance(active, dict):
+        raise BackupRequiredError(
+            "SQLite backup state file {0} has invalid active_upgrade entry; blocking migration.".format(state_path)
+        )
+    verified = data.get("verified_baselines")
+    if verified is None:
+        data["verified_baselines"] = []
+    elif not isinstance(verified, list):
+        raise BackupRequiredError(
+            "SQLite backup state file {0} has invalid verified_baselines entry; blocking migration.".format(state_path)
+        )
     data.setdefault("last_verified_release", None)
     data.setdefault("active_upgrade", None)
-    if not isinstance(data.get("verified_baselines"), list):
-        data["verified_baselines"] = []
     return data
 
 
 def _save_state(state_path: Path, state: Dict[str, Any]) -> None:
     state_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = state_path.parent / ".{0}.tmp.{1}".format(state_path.name, os.getpid())
-    tmp_path.write_text(json.dumps(state, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    payload = json.dumps(state, indent=2, sort_keys=True) + "\n"
+    with tmp_path.open("w", encoding="utf-8") as handle:
+        handle.write(payload)
+        handle.flush()
+        os.fsync(handle.fileno())
     os.replace(str(tmp_path), str(state_path))
 
 
@@ -210,14 +243,17 @@ def backup_sqlite_database(
     """Ensure a verified pre-upgrade baseline exists before migrations run.
 
     - Empty/non-existent DB: returns None (nothing to protect yet).
-    - Active unverified upgrade in progress: verifies and preserves the original
-      pinned baseline snapshot without creating or rotating backups.
+    - Corrupted backup-state.json or orphaned baselines: fails fast with
+      BackupRequiredError while keeping all snapshots intact.
+    - Active unverified upgrade for the SAME release: verifies and preserves
+      the original pinned baseline snapshot without overwriting or rotating it.
+    - Active unverified upgrade for a DIFFERENT release: fails fast with
+      BackupRequiredError instead of silently reusing an outdated baseline or
+      capturing a possibly half-migrated DB.
     - Already verified for the current release (normal restart): returns None
-      without failing startup or overwriting prior verified baselines.
-    - New/unverified release on an existing DB: captures a hot snapshot, checks
-      integrity_check + sha256, pins it in backup-state.json, and raises
-      BackupRequiredError if space is insufficient or verification fails (unless
-      require_on_upgrade=False).
+      without failing startup or churning backups.
+    - New release on an existing DB: captures a hot snapshot, verifies
+      integrity_check + sha256, pins it in backup-state.json atomically.
     """
     source = Path(db_path)
     if not source.is_file() or source.stat().st_size == 0:
@@ -228,23 +264,22 @@ def backup_sqlite_database(
     target_dir = Path(backup_dir) if backup_dir else source.parent / "backups"
     target_dir.mkdir(parents=True, exist_ok=True)
     state_path = _state_file(source, target_dir)
-    state = _load_state(state_path)
+    state = _load_state(state_path, source, target_dir)
     release = _current_release(version_label)
 
-    # 1. Active unverified upgrade already has a pinned baseline: NEVER overwrite or rotate it.
+    # 1. Active unverified upgrade already exists: distinguish same-target retry vs target-version switch!
     active = state.get("active_upgrade")
     if isinstance(active, dict) and active.get("baseline_path"):
         pinned = Path(active["baseline_path"])
-        try:
-            verify_sqlite_backup(pinned, expected_sha256=active.get("baseline_sha256"))
-        except BackupRequiredError:
-            if require_on_upgrade:
-                raise
-            print(
-                "WARN: pinned pre-upgrade SQLite baseline could not be verified: {0}".format(pinned),
-                file=sys.stderr,
+        active_release = str(active.get("to_release") or "")
+        if active_release != release:
+            raise BackupRequiredError(
+                "Previous upgrade to release '{0}' was never marked verified (original baseline "
+                "preserved at {1}); refusing to silently reuse an outdated baseline or snapshot "
+                "a possibly half-migrated DB for new target release '{2}'. Verify or recover "
+                "the prior upgrade state before proceeding.".format(active_release, pinned, release)
             )
-            return None
+        verify_sqlite_backup(pinned, expected_sha256=active.get("baseline_sha256"))
         print("INFO: preserving pinned pre-upgrade SQLite baseline backup at {0}".format(pinned))
         return pinned
 
@@ -253,7 +288,7 @@ def backup_sqlite_database(
         print("INFO: release {0} already verified; skipping mandatory pre-upgrade SQLite backup".format(release))
         return None
 
-    # 3. New or unverified upgrade on an existing DB: must capture and verify a baseline snapshot.
+    # 3. New upgrade on an existing DB: capture, verify, and pin a baseline snapshot.
     required_bytes = _required_space_bytes(source)
     free_bytes = shutil.disk_usage(str(target_dir)).free
     if free_bytes < required_bytes:
@@ -303,6 +338,7 @@ def backup_sqlite_database(
 
     os.replace(str(tmp_path), str(final_path))
     state["active_upgrade"] = {
+        "upgrade_id": uuid.uuid4().hex,
         "from_release": state.get("last_verified_release"),
         "to_release": release,
         "baseline_path": str(final_path),
@@ -333,11 +369,18 @@ def mark_migration_verified(
     target_dir = Path(backup_dir) if backup_dir else source.parent / "backups"
     target_dir.mkdir(parents=True, exist_ok=True)
     state_path = _state_file(source, target_dir)
-    state = _load_state(state_path)
+    state = _load_state(state_path, source, target_dir)
     release = _current_release(version_label)
 
     active = state.get("active_upgrade")
     if isinstance(active, dict) and active.get("baseline_path"):
+        active_release = str(active.get("to_release") or "")
+        if active_release and active_release != release:
+            raise BackupRequiredError(
+                "Cannot mark release '{0}' verified while active unverified baseline belongs to '{1}'.".format(
+                    release, active_release
+                )
+            )
         entry = dict(active)
         entry["verified_release"] = release
         entry["verified_at"] = _utc_now()
@@ -374,7 +417,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         try:
             mark_migration_verified(db_path=db_path, backup_dir=backup_dir, keep=keep)
         except Exception as exc:
-            print("WARN: failed to record SQLite migration verification state: {0}".format(exc), file=sys.stderr)
+            print("ERROR: failed to record SQLite migration verification state: {0}".format(exc), file=sys.stderr)
             return 1
         return 0
 

@@ -93,7 +93,10 @@ function init_database() {
     exit 1
   fi
   if [ "${DB_TYPE}" != "mysql" ]; then
-    python "${SCRIPT_DIR}/scripts/backup_sqlite_before_migrate.py" --mark-verified || true
+    if ! python "${SCRIPT_DIR}/scripts/backup_sqlite_before_migrate.py" --mark-verified; then
+      echo -e "${RED}ERROR: failed to persist SQLite upgrade verification state${NC}"
+      exit 1
+    fi
   fi
   echo -e "${GREEN}INFO: Database initialization completed${NC}"
 }

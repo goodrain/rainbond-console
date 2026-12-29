@@ -28,7 +28,7 @@ jobs:
       - name: Install native dependencies
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends gcc git make default-libmysqlclient-dev sqlite3 curl
+          apt-get install -y --no-install-recommends gcc git make default-libmysqlclient-dev default-mysql-client sqlite3 curl
 
       - name: Install Python dependencies
         run: |
@@ -90,7 +90,7 @@ jobs:
       - name: Install native dependencies
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends gcc git make default-libmysqlclient-dev sqlite3 curl
+          apt-get install -y --no-install-recommends gcc git make default-libmysqlclient-dev default-mysql-client sqlite3 curl
 
       - name: Install Python dependencies
         run: |
@@ -137,7 +137,7 @@ jobs:
       - name: Install native dependencies
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends gcc git make default-libmysqlclient-dev sqlite3 curl
+          apt-get install -y --no-install-recommends gcc git make default-libmysqlclient-dev default-mysql-client sqlite3 curl
 
       - name: Install Python dependencies
         run: |

@@ -1,6 +1,19 @@
-# Rainbond 平台升级失败离线恢复手册（控制台 / API 不可用时）
+# Rainbond 平台升级自动处理边界与离线恢复手册
 
-当 `rbd-app-ui`（控制台）或 `rbd-api` 在线升级后启动失败、网页无法打开时，不依赖 Web 页面，直接通过集群 `kubectl` 和持久化卷上的升级前记录执行恢复。
+平台升级失败绝不应把手工运维甩给普通用户。下面是按风险分层的**在线自动处理边界**与**无需登录控制台的集群侧恢复路径**：
+
+## 0. 在线自动处理边界与责任分工
+
+| 故障层级 | 常见场景 | 执行方 | 系统/流程动作 | 验收方式 |
+|---|---|---|---|---|
+| **L1：短暂故障（全自动）** | `rbd-app-ui` 自身滚动重启、网络抖动、提交后立即切页/刷新、版本源临时离线、提交中 Console 重启导致回执丢失 | **平台全自动**（普通用户零操作） | UI 自动重连；服务端保留升级记录，重启后自动只读核实集群真实状态（区分已应用/部分应用/未应用，绝不无限轮询或盲目重发）；全部就绪后自动清记录并刷新版本 | 页面自动恢复进度直至“升级成功”，版本号同步刷新，不产生重复升级 |
+| **L2：前置可预见问题（自动拦截）** | 节点 NotReady / `DiskPressure`、单机 SQLite 磁盘空间不足、试图在线替换 `rbd-mq`、多集群中任一集群预检不通过、升级前记录持久化失败 | **平台自动拦截**（集群零变更） | 在修改任何集群镜像前统一在只读规划阶段返回明确中文原因并中止，A/B 集群均保持原样 | 确认所有集群镜像与 Pod 均未发生变更，按提示处理后重新点击升级 |
+| **L3：在线局部失败（受控恢复）** | 多集群中 A 成功而 B 拉镜像失败/网络超时，且控制台仍可访问 | **平台管理员（通过受控接口）** | 优先使用 `retry_failed_only=true` **只重试失败集群 B（绝不重启 A）**；若确认 `rbd-app-ui` 未变更且库未迁移（`recovery_policy.image_only_rollback_safe == true`），可安全仅回退镜像 | 仅 B 集群补齐到目标版本或安全退回原镜像，A 集群与业务不受影响 |
+| **L4：控制台或 API 不可用（最后救援）** | `rbd-app-ui` 迁移失败 CrashLoopBackOff，或 `rbd-api` 启动失败导致无法登录 Web 控制台 | **集群运维**（通过 `kubectl` 执行本手册脚本） | 不依赖 Console 登录，直接从持久化卷读取不可变升级前记录与 SQLite 基线快照；**库兼容时仅退镜像**；**库不兼容时先停写、归档当前故障库至 `forensic/`（保留升级后新增数据线索）、校验 SHA-256 后原子恢复基线、回退 `RbdComponent`（绝不碰 `rbd-mq`）** | 登录控制台核对版本、团队/应用/组件状态、数据库读写、业务域名访问；`forensic/` 中保留升级后数据以便人工核对 |
+
+> **禁止盲目自动覆盖数据库原则**：一旦新版 `rbd-app-ui` 已经完成迁移并可能产生新写入，任何自动逻辑都不得未经运维确认直接覆盖数据库；只有能证明库未变更/兼容的场景才允许安全回退镜像。
+
+---
 
 ## 1. 先取出现场记录（只读）
 
@@ -16,18 +29,24 @@ kubectl -n rbd-system exec deploy/rbd-app-ui -- \
   python scripts/recover_platform_upgrade.py inspect
 ```
 
-如果 `rbd-app-ui` 已经 `CrashLoopBackOff` 无法 `exec`，先拉起一个挂载同一 PVC 的临时只读维护 Pod，或将 `/app/data/backups/` 拷到运维机：
+如果 `rbd-app-ui` 已经 `CrashLoopBackOff` 无法 `exec`，先拉起一个挂载同一 PVC（注意必须对齐 Operator 的 `subPath`：`data` -> `/app/data`、`console/migrations` -> `/app/ui/console/migrations`、`www/migrations` -> `/app/ui/www/migrations`）的维护 Pod。
+
+> 注意：**旧版镜像中不包含新版 `scripts/recover_platform_upgrade.py` 脚本**。拉起维护 Pod 时应优先使用已包含该脚本的候选镜像（或通过只读 ConfigMap / 运维机 `kubectl cp` 注入该零依赖单文件脚本），严禁直接假设旧版镜像内已有该脚本。
 
 ```bash
 kubectl -n rbd-system run rbd-recovery --rm -it --restart=Never \
-  --image=<旧版本 rbd-app-ui 镜像> \
+  --image=<含 recover_platform_upgrade.py 的候选 rbd-app-ui 镜像> \
   --overrides='{
     "spec": {
       "containers": [{
         "name": "rbd-recovery",
-        "image": "<旧版本 rbd-app-ui 镜像>",
+        "image": "<含 recover_platform_upgrade.py 的候选 rbd-app-ui 镜像>",
         "command": ["bash"],
-        "volumeMounts": [{"name": "data", "mountPath": "/app/data"}]
+        "volumeMounts": [
+          {"name": "data", "mountPath": "/app/data", "subPath": "data"},
+          {"name": "data", "mountPath": "/app/ui/console/migrations", "subPath": "console/migrations"},
+          {"name": "data", "mountPath": "/app/ui/www/migrations", "subPath": "www/migrations"}
+        ]
       }],
       "volumes": [{"name": "data", "persistentVolumeClaim": {"claimName": "rbd-app-ui-data"}}]
     }

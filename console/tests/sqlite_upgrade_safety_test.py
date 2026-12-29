@@ -93,16 +93,25 @@ class SQLiteBackupBeforeMigrateTests(TestCase):
             conn.commit()
             conn.close()
 
-            # Simulate 5 CrashLoopBackOff restarts (including even a hotfix tag before verification).
-            for label in ("v6.13.2", "v6.13.2", "v6.13.2", "v6.13.2", "v6.13.2-hotfix"):
+            # Simulate 5 same-target CrashLoopBackOff restarts on v6.13.2 -> MUST preserve first clean baseline.
+            for _ in range(5):
                 preserved = backup_sqlite_database(
                     db_path=str(db_path),
                     backup_dir=str(backup_dir),
-                    version_label=label,
+                    version_label="v6.13.2",
                     keep=3,
                 )
                 self.assertEqual(preserved, first)
                 time.sleep(0.01)
+
+            # Switching to a DIFFERENT target release while v6.13.2 was never marked verified MUST FAIL FAST!
+            with self.assertRaises(BackupRequiredError):
+                backup_sqlite_database(
+                    db_path=str(db_path),
+                    backup_dir=str(backup_dir),
+                    version_label="v6.13.3",
+                    keep=3,
+                )
 
             baselines = sorted(backup_dir.glob("db.sqlite3.baseline-pre-*.sqlite3"))
             self.assertEqual(baselines, [first])
@@ -118,6 +127,59 @@ class SQLiteBackupBeforeMigrateTests(TestCase):
                 verify_conn.close()
             self.assertEqual(rows, [("clean-before-upgrade",)])
             self.assertNotIn("partial_migration_marker", tables)
+
+    def test_failed_mark_verified_blocks_cross_version_reuse_and_corrupt_state_blocks_half_migrated_snapshot(self):
+        """Reproduces both Codex recheck failures:
+        1. v2 --mark-verified fails -> v2 writes data -> v3 must fail instead of reusing v1 snapshot.
+        2. Mid-migration crash + corrupted backup-state.json must fail instead of snapshotting half-migrated DB.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "db.sqlite3"
+            backup_dir = Path(tmp) / "backups"
+            self._create_db(db_path)
+
+            # Upgrade v1 -> v2 creates v1 baseline.
+            v1_baseline = backup_sqlite_database(str(db_path), str(backup_dir), version_label="v2")
+            self.assertIsNotNone(v1_baseline)
+
+            # Simulate --mark-verified failing to write disk (must return exit code 1!).
+            with mock.patch("scripts.backup_sqlite_before_migrate._save_state", side_effect=OSError("disk readonly")):
+                with mock.patch.dict("os.environ", {
+                    "DB_TYPE": "sqlite",
+                    "SQLITE_DB_PATH": str(db_path),
+                    "SQLITE_BACKUP_DIR": str(backup_dir),
+                    "RELEASE_DESC": "v2",
+                }, clear=False):
+                    self.assertEqual(backup_cli_main(["--mark-verified"]), 1)
+
+            # v2 runs and writes new business data.
+            conn = sqlite3.connect(str(db_path))
+            conn.execute("INSERT INTO tenant_info (name) VALUES ('v2-new-customer-data')")
+            conn.commit()
+            conn.close()
+
+            # Starting v3 MUST FAIL (exit 1) rather than silently reusing v1 snapshot!
+            with mock.patch.dict("os.environ", {
+                "DB_TYPE": "sqlite",
+                "SQLITE_DB_PATH": str(db_path),
+                "SQLITE_BACKUP_DIR": str(backup_dir),
+                "RELEASE_DESC": "v3",
+            }, clear=False):
+                self.assertEqual(backup_cli_main([]), 1)
+            self.assertEqual(sorted(backup_dir.glob("db.sqlite3.baseline-pre-*.sqlite3")), [v1_baseline])
+
+            # Case 2: Corrupt backup-state.json after partial migration -> MUST FAIL and preserve v1_baseline!
+            state_path = backup_dir / "db.sqlite3.backup-state.json"
+            state_path.write_text("{corrupted-json", encoding="utf-8")
+            with self.assertRaises(BackupRequiredError):
+                backup_sqlite_database(str(db_path), str(backup_dir), version_label="v2")
+            # Original clean snapshot untouched and NO second snapshot of half-migrated DB created.
+            self.assertEqual(sorted(backup_dir.glob("db.sqlite3.baseline-pre-*.sqlite3")), [v1_baseline])
+
+            # Case 3: Missing backup-state.json while prior baseline exists on disk -> MUST FAIL!
+            state_path.unlink()
+            with self.assertRaises(BackupRequiredError):
+                backup_sqlite_database(str(db_path), str(backup_dir), version_label="v2")
 
     def test_verified_baselines_rotate_only_after_verification(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -479,13 +541,29 @@ class SQLCompatScannerTests(TestCase):
 
 
 class UpgradeRecordStoreTests(TestCase):
-    def test_pre_upgrade_snapshot_immutable_across_partial_failure_retries_and_blocks_duplicates(self):
-        from console.services.online_upgrade_record import UpgradeRecordStore
+    def test_pre_upgrade_snapshot_immutable_across_partial_failure_retries_and_blocks_conflicts(self):
+        from console.services.online_upgrade_record import (
+            UpgradeRecordPersistenceError,
+            UpgradeRecordStore,
+            UpgradeSubmissionConflictError,
+            extract_observed_current_images,
+        )
+
+        # Verify extract_observed_current_images captures current_image even when pod_images is empty!
+        planning_resp = {
+            "list": [
+                {"name": "rbd-api", "target_image": "reg/rbd-api:v6.13.2", "current_image": "reg/rbd-api:v6.13.1", "status": "Failed", "pod_images": []},
+                {"name": "rbd-worker", "target_image": "reg/rbd-worker:v6.13.2", "current_image": "reg/rbd-worker:v6.13.1", "status": "Failed", "pod_images": []},
+            ]
+        }
+        targets = {"rbd-api": "reg/rbd-api:v6.13.2", "rbd-worker": "reg/rbd-worker:v6.13.2"}
+        targets_v3 = {"rbd-api": "reg/rbd-api:v6.13.3", "rbd-worker": "reg/rbd-worker:v6.13.3"}
+        observed = extract_observed_current_images(planning_resp, targets)
+        self.assertEqual(observed, {"rbd-api": "reg/rbd-api:v6.13.1", "rbd-worker": "reg/rbd-worker:v6.13.1"})
 
         with tempfile.TemporaryDirectory() as tmp:
             with mock.patch.dict("os.environ", {"PLATFORM_UPGRADE_RECORD_DIR": tmp}, clear=False):
                 store = UpgradeRecordStore()
-                targets = {"rbd-api": "reg/rbd-api:v6.13.2", "rbd-worker": "reg/rbd-worker:v6.13.2"}
                 plans = [{
                     "region_name": "region-a",
                     "namespace": "rbd-system",
@@ -493,26 +571,50 @@ class UpgradeRecordStoreTests(TestCase):
                     "omitted_components": [],
                 }]
 
+                # 0. Empty observed_by_region MUST be blocked when durable store is active!
+                with self.assertRaises(UpgradeRecordPersistenceError):
+                    store.claim_submission(
+                        enterprise_id="ent-rec-1",
+                        version="v6.13.2",
+                        original_targets=targets,
+                        expected_regions=["region-a"],
+                        plans=plans,
+                        observed_by_region={},
+                    )
+
+                # 0b. Simulated disk write failure MUST fail even when DB save returns True!
+                with mock.patch.object(store, "_db_table_usable", return_value=True), \
+                        mock.patch.object(store, "_save_db_record", return_value=(True, None)), \
+                        mock.patch.object(store, "_save_file_record", return_value=(False, OSError("disk full"))):
+                    with self.assertRaises(UpgradeRecordPersistenceError):
+                        store.save("ent-rec-1", {"record_id": "x", "status": "submitting"}, write_immutable_snapshot=True, require_persistence=True)
+
                 # 1. Capture original v6.13.1 images BEFORE first write.
-                rec = store.begin_submission(
+                lease, rec = store.claim_submission(
                     enterprise_id="ent-rec-1",
                     version="v6.13.2",
                     original_targets=targets,
                     expected_regions=["region-a"],
                     plans=plans,
-                    observed_by_region={"region-a": {"rbd-api": "reg/rbd-api:v6.13.1", "rbd-worker": "reg/rbd-worker:v6.13.1"}},
+                    observed_by_region={"region-a": observed},
                     operator="admin",
                 )
                 self.assertEqual(rec["status"], "submitting")
 
-                # Concurrent duplicate while submitting MUST be rejected.
-                is_dup, existing, _ = store.detect_duplicate_submission("ent-rec-1", targets)
-                self.assertTrue(is_dup)
-                self.assertEqual(existing["record_id"], rec["record_id"])
+                # Concurrent duplicate while lease held MUST raise UPGRADE_ALREADY_IN_PROGRESS.
+                with self.assertRaises(UpgradeSubmissionConflictError) as ctx:
+                    store.claim_submission(
+                        enterprise_id="ent-rec-1",
+                        version="v6.13.2",
+                        original_targets=targets,
+                        expected_regions=["region-a"],
+                        plans=plans,
+                        observed_by_region={"region-a": observed},
+                    )
+                self.assertEqual(ctx.exception.code, "UPGRADE_ALREADY_IN_PROGRESS")
 
                 # Immutable pre-upgrade JSON file must be written on disk.
-                snap_files = list(Path(tmp).glob("platform-upgrade-pre-*.json"))
-                self.assertEqual(len(snap_files), 1)
+                self.assertEqual(len(list(Path(tmp).glob("platform-upgrade-pre-*.json"))), 1)
 
                 # 2. Simulate partial failure: rbd-api upgraded, rbd-worker failed.
                 results = [{
@@ -528,17 +630,34 @@ class UpgradeRecordStoreTests(TestCase):
                     "http_status": 502,
                     "preflight_code": "",
                 }]
-                saved = store.finish_submission("ent-rec-1", rec, False, 502, "partial failed", results)
+                # Wrong owner_token MUST fail ownership check!
+                with self.assertRaises(UpgradeSubmissionConflictError) as own_ctx:
+                    store.finish_submission("ent-rec-1", rec, "wrong-owner", False, 502, "bad", results)
+                self.assertEqual(own_ctx.exception.code, "UPGRADE_RECORD_OWNERSHIP_LOST")
+
+                saved = store.finish_submission("ent-rec-1", rec, lease.owner_token, False, 502, "partial failed", results)
+                store.release_lease(lease)
                 self.assertEqual(saved["status"], "partial_failed")
-                # Backfilled both previous_targets from pre_upgrade_snapshot!
                 self.assertEqual(
                     results[0]["previous_targets"],
                     {"rbd-api": "reg/rbd-api:v6.13.1", "rbd-worker": "reg/rbd-worker:v6.13.1"},
                 )
 
-                # 3. Retry after partial failure: now rbd-api is already running v6.13.2,
-                #    so observed_by_region sees v6.13.2 for rbd-api — snapshot MUST NOT overwrite v6.13.1!
-                retry_rec = store.begin_submission(
+                # 2b. Different target v3 MUST NOT reuse partial_failed v2 record!
+                plans_v3 = [dict(plans[0], targets=targets_v3)]
+                with self.assertRaises(UpgradeSubmissionConflictError) as diff_ctx:
+                    store.claim_submission(
+                        enterprise_id="ent-rec-1",
+                        version="v6.13.3",
+                        original_targets=targets_v3,
+                        expected_regions=["region-a"],
+                        plans=plans_v3,
+                        observed_by_region={"region-a": observed},
+                    )
+                self.assertEqual(diff_ctx.exception.code, "UPGRADE_PREVIOUS_INCOMPLETE")
+
+                # 3. Retry same v2 after partial failure preserves original v6.13.1 snapshot.
+                lease2, retry_rec = store.claim_submission(
                     enterprise_id="ent-rec-1",
                     version="v6.13.2",
                     original_targets=targets,
@@ -552,18 +671,103 @@ class UpgradeRecordStoreTests(TestCase):
                     retry_rec["pre_upgrade_snapshot"]["regions"]["region-a"],
                     {"rbd-api": "reg/rbd-api:v6.13.1", "rbd-worker": "reg/rbd-worker:v6.13.1"},
                 )
-
-                # 4. Finish retry cleanly -> upgrading blocks live duplicate submit -> complete clears active record.
                 results[0]["success"] = True
                 results[0]["http_status"] = 200
-                store.finish_submission("ent-rec-1", retry_rec, True, 200, "accepted", results)
-                is_dup2, _, _ = store.detect_duplicate_submission("ent-rec-1", targets, live_rollout_active=True)
-                self.assertTrue(is_dup2)
+                store.finish_submission("ent-rec-1", retry_rec, lease2.owner_token, True, 200, "accepted", results)
+                store.release_lease(lease2)
+
+                # 4. Active upgrading v2 MUST BLOCK submitting different target v3!
+                with self.assertRaises(UpgradeSubmissionConflictError) as upg_ctx:
+                    store.claim_submission(
+                        enterprise_id="ent-rec-1",
+                        version="v6.13.3",
+                        original_targets=targets_v3,
+                        expected_regions=["region-a"],
+                        plans=plans_v3,
+                        observed_by_region={"region-a": observed},
+                    )
+                self.assertEqual(upg_ctx.exception.code, "UPGRADE_ALREADY_IN_PROGRESS")
 
                 store.mark_status("ent-rec-1", "complete", record_id=rec["record_id"])
                 self.assertIsNone(store.get_active_record("ent-rec-1"))
 
-    def test_multi_cluster_readonly_preflight_aborts_all_when_cluster_b_has_disk_pressure(self):
+    def test_two_independent_os_processes_claiming_simultaneously_only_dispatch_once(self):
+        """Spawns two separate Python OS processes racing to claim the same upgrade."""
+        import subprocess
+        import sys
+
+        worker_code = r"""
+import json, os, sys, time
+from console.services.online_upgrade_record import UpgradeRecordStore, UpgradeSubmissionConflictError
+
+store = UpgradeRecordStore()
+targets = {"rbd-api": "reg/rbd-api:v6.13.2"}
+plans = [{"region_name": "region-a", "namespace": "rbd-system", "targets": targets, "omitted_components": []}]
+observed = {"region-a": {"rbd-api": "reg/rbd-api:v6.13.1"}}
+try:
+    lease, rec = store.claim_submission(
+        enterprise_id="ent-mp-race",
+        version="v6.13.2",
+        original_targets=targets,
+        expected_regions=["region-a"],
+        plans=plans,
+        observed_by_region=observed,
+    )
+    time.sleep(0.35)
+    store.release_lease(lease)
+    print(json.dumps({"claimed": True, "record_id": rec["record_id"]}))
+except UpgradeSubmissionConflictError as exc:
+    print(json.dumps({"claimed": False, "code": exc.code}))
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            env = dict(__import__("os").environ, PLATFORM_UPGRADE_RECORD_DIR=tmp)
+            p1 = subprocess.Popen([sys.executable, "-c", worker_code], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            p2 = subprocess.Popen([sys.executable, "-c", worker_code], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            out1, err1 = p1.communicate(timeout=10)
+            out2, err2 = p2.communicate(timeout=10)
+            self.assertEqual(p1.returncode, 0, err1)
+            self.assertEqual(p2.returncode, 0, err2)
+            r1 = __import__("json").loads(out1.strip())
+            r2 = __import__("json").loads(out2.strip())
+            claimed_count = int(bool(r1.get("claimed"))) + int(bool(r2.get("claimed")))
+            self.assertEqual(claimed_count, 1, "expected exactly 1 OS process to win claim, got: {0} / {1}".format(r1, r2))
+
+    def test_reconcile_submitting_after_console_restart_recovers_applied_and_not_applied(self):
+        from console.services.online_upgrade_record import UpgradeRecordStore
+
+        targets = {"rbd-api": "reg/rbd-api:v6.13.2"}
+        plans = [{"region_name": "region-a", "namespace": "rbd-system", "targets": targets, "omitted_components": []}]
+        observed = {"region-a": {"rbd-api": "reg/rbd-api:v6.13.1"}}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.dict("os.environ", {"PLATFORM_UPGRADE_RECORD_DIR": tmp}, clear=False):
+                store = UpgradeRecordStore()
+                # Scenario A: Patch succeeded, receipt lost, Console restarted (lease gone).
+                lease, rec = store.claim_submission("ent-rec-restart", "v6.13.2", targets, ["region-a"], plans, observed)
+                store.release_lease(lease)  # Simulates old process dying before finish_submission.
+
+                class _AppliedClient:
+                    def list_upgrade_status(self, region_name, targets=None, planning=False):
+                        return {"list": [{"name": "rbd-api", "target_image": "reg/rbd-api:v6.13.2", "current_image": "reg/rbd-api:v6.13.2", "status": "Upgrading", "generation": 5}]}
+
+                reconciled = store.reconcile_submitting_record("ent-rec-restart", _AppliedClient())
+                self.assertEqual(reconciled["status"], "upgrading")
+                self.assertEqual(reconciled["pre_upgrade_snapshot"]["regions"]["region-a"]["rbd-api"], "reg/rbd-api:v6.13.1")
+                self.assertIsNotNone(reconciled["submission_receipt"])
+
+                # Scenario B: Patch never reached cluster -> reconciled as unconfirmed/not_applied (never infinite loop).
+                lease2, _ = store.claim_submission("ent-rec-untouched", "v6.13.2", targets, ["region-a"], plans, observed)
+                store.release_lease(lease2)
+
+                class _UntouchedClient:
+                    def list_upgrade_status(self, region_name, targets=None, planning=False):
+                        return {"list": [{"name": "rbd-api", "target_image": "reg/rbd-api:v6.13.2", "current_image": "reg/rbd-api:v6.13.1", "status": "Failed", "message": "Component desired image does not match the requested upgrade target"}]}
+
+                reconciled2 = store.reconcile_submitting_record("ent-rec-untouched", _UntouchedClient())
+                self.assertEqual(reconciled2["status"], "unconfirmed")
+                self.assertEqual(reconciled2["reconciled_outcome"], "not_applied")
+
+    def test_multi_cluster_readonly_preflight_blocks_fail_and_unready_unknown_and_labels_legacy(self):
         from console.services.online_upgrade_plan import collect_region_upgrade_plans
 
         targets = {
@@ -574,39 +778,55 @@ class UpgradeRecordStoreTests(TestCase):
         }
 
         def make_inventory(preflight):
-            return {
-                "bean": {
-                    "target_planning": {
-                        "protocol_version": 1,
-                        "namespace": "rbd-system",
-                        "components": [
-                            {"name": name, "cr_present": True, "workload_present": True, "ready": True}
-                            for name in targets
-                        ],
-                    },
-                    "preflight": preflight,
+            bean = {
+                "target_planning": {
+                    "protocol_version": 1,
+                    "namespace": "rbd-system",
+                    "components": [
+                        {"name": name, "cr_present": True, "workload_present": True, "ready": True}
+                        for name in targets
+                    ],
                 },
-                "list": [],
             }
+            if preflight is not None:
+                bean["preflight"] = preflight
+            return {"bean": bean, "list": []}
 
-        class _FakeClient:
+        # Case 1: Cluster B reports ready=False with status="unknown" -> MUST block both A and B!
+        class _UnknownUnreadyClient:
             def list_upgrade_status(self, region_name, targets=None, planning=False):
                 if region_name == "region-a":
                     return make_inventory({"ready": True, "status": "pass", "checks": []})
+                return make_inventory({"ready": False, "status": "unknown", "code": "NODE_UNVERIFIED", "message": "blocked"})
+
+        plans1 = {p["region_name"]: p for p in collect_region_upgrade_plans(["region-a", "region-b"], targets, _UnknownUnreadyClient())}
+        self.assertFalse(plans1["region-a"]["success"])
+        self.assertEqual(plans1["region-a"]["preflight_code"], "UPGRADE_PLANNING_ABORTED")
+        self.assertFalse(plans1["region-b"]["success"])
+        self.assertEqual(plans1["region-b"]["preflight_code"], "NODE_UNVERIFIED")
+
+        # Case 2: Required check (database_writable) is unknown -> MUST block!
+        class _RequiredUnknownClient:
+            def list_upgrade_status(self, region_name, targets=None, planning=False):
                 return make_inventory({
-                    "ready": False,
-                    "status": "fail",
-                    "code": "NODE_DISK_PRESSURE",
-                    "message": "All schedulable Ready cluster nodes report DiskPressure",
-                    "checks": [{"name": "node_health", "status": "fail", "code": "NODE_DISK_PRESSURE"}],
+                    "ready": True,
+                    "status": "unknown",
+                    "checks": [{"name": "database_writable", "status": "unknown", "code": "MYSQL_WRITABILITY_UNCHECKED", "message": "cannot verify read_only"}],
                 })
 
-        plans = collect_region_upgrade_plans(["region-a", "region-b"], targets, _FakeClient())
-        by_region = {p["region_name"]: p for p in plans}
-        self.assertFalse(by_region["region-a"]["success"])
-        self.assertEqual(by_region["region-a"]["preflight_code"], "UPGRADE_PLANNING_ABORTED")
-        self.assertFalse(by_region["region-b"]["success"])
-        self.assertEqual(by_region["region-b"]["preflight_code"], "NODE_DISK_PRESSURE")
+        plans2 = collect_region_upgrade_plans(["region-a"], targets, _RequiredUnknownClient())
+        self.assertFalse(plans2[0]["success"])
+        self.assertEqual(plans2[0]["preflight_code"], "MYSQL_WRITABILITY_UNCHECKED")
+
+        # Case 3: Legacy Core omits bean.preflight -> transparently tagged legacy_core_no_preflight (not silently pass).
+        class _LegacyClient:
+            def list_upgrade_status(self, region_name, targets=None, planning=False):
+                return make_inventory(None)
+
+        plans3 = collect_region_upgrade_plans(["region-a"], targets, _LegacyClient())
+        self.assertTrue(plans3[0]["success"])
+        self.assertEqual(plans3[0]["preflight_status"], "legacy_core_no_preflight")
+        self.assertTrue(plans3[0]["preflight"]["legacy_core"])
 
 
 class OfflineRecoveryScriptTests(TestCase):

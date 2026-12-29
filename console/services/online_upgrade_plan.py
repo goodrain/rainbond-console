@@ -72,10 +72,44 @@ def plan_region_targets(response: Any, original_targets: Dict[str, str]) -> Dict
     preflight = bean.get("preflight") if isinstance(bean, dict) else None
     if isinstance(preflight, dict):
         plan["preflight"] = preflight
-        if preflight.get("status") == "fail" or (preflight.get("ready") is False and preflight.get("status") != "unknown"):
-            code = preflight.get("code") if isinstance(preflight.get("code"), str) and preflight.get("code") else "CLUSTER_PREFLIGHT_FAILED"
-            msg = preflight.get("message") if isinstance(preflight.get("message"), str) and preflight.get("message") else "集群升级前只读预检未通过"
+        raw_status = preflight.get("status")
+        plan["preflight_status"] = raw_status if isinstance(raw_status, str) and raw_status else "unknown"
+        raw_code = preflight.get("code")
+        code: str = raw_code if isinstance(raw_code, str) and raw_code else "CLUSTER_PREFLIGHT_FAILED"
+        raw_msg = preflight.get("message")
+        msg: str = raw_msg if isinstance(raw_msg, str) and raw_msg else "集群升级前只读预检未通过"
+        if raw_status == "fail" or preflight.get("ready") is False:
             raise UpgradePlanningError(code, msg)
+        checks = preflight.get("checks")
+        if isinstance(checks, list):
+            for chk in checks:
+                if not isinstance(chk, dict):
+                    continue
+                chk_name = chk.get("name")
+                chk_status = chk.get("status")
+                if chk_name in ("registry_coordination", "database_writable", "mq_guard") and chk_status != "pass":
+                    chk_code_raw = chk.get("code")
+                    chk_msg_raw = chk.get("message")
+                    chk_code: str = chk_code_raw if isinstance(chk_code_raw, str) and chk_code_raw else "REQUIRED_PREFLIGHT_UNVERIFIED"
+                    chk_msg: str = chk_msg_raw if isinstance(chk_msg_raw, str) and chk_msg_raw else "必需升级前置检查未通过或无法确认：" + str(chk_name)
+                    raise UpgradePlanningError(chk_code, chk_msg)
+    else:
+        # Legacy Core (e.g. 6.13.1) does not return bean.preflight: expose transparently
+        # instead of silently pretending full node/DB preflight passed.
+        plan["preflight_status"] = "legacy_core_no_preflight"
+        plan["preflight"] = {
+            "ready": True,
+            "status": "unknown",
+            "legacy_core": True,
+            "code": "LEGACY_CORE_PREFLIGHT_UNAVAILABLE",
+            "message": "该集群 Core 为旧版本，未上报节点/磁盘/数据库只读预检，将基于组件托管状态与 Console 侧校验继续",
+            "checks": [{
+                "name": "core_preflight",
+                "status": "unknown",
+                "code": "LEGACY_CORE_PREFLIGHT_UNAVAILABLE",
+                "message": "旧版 Core 未提供节点与数据库只读预检",
+            }],
+        }
     return plan
 
 
