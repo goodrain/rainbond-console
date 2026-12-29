@@ -12,6 +12,7 @@ from console.models.main import (AppMarket, RainbondCenterAppTag, RainbondCenter
                                  ServiceRelationRecycleBin, ServiceSourceInfo)
 from console.repositories.base import BaseConnection
 from console.repositories.team_repo import team_repo
+from console.utils.offline import is_cloud_market_disabled
 from django.db import transaction
 from django.db.models import QuerySet
 from docker_image import reference
@@ -548,7 +549,7 @@ class AppMarketRepository(object):
         name = os.getenv("DEFAULT_APP_MARKET_NAME", "RainbondMarket")
         markets = markets_all.filter(domain=domain, url=url)
 
-        if markets or os.getenv("DISABLE_DEFAULT_APP_MARKET", False):
+        if markets or is_cloud_market_disabled():
             return
         # Due to the default domain name change in the application market,
         # a database unique index error will be triggered when created with name.

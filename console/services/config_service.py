@@ -15,6 +15,7 @@ from console.utils.oauth.oauth_types import (NoSupportOAuthType, get_oauth_insta
 from console.services.oauth_identity_config import is_identity_type, serialize_identity_service
 from goodrain_web.custom_config import custom_config as custom_settings
 from console.enum.system_config import ConfigKeyEnum
+from console.utils.offline import is_cloud_market_disabled
 
 logger = logging.getLogger("default")
 
@@ -97,6 +98,10 @@ class ConfigService(object):
 
         rst_datas["default_market_url"] = os.getenv("DEFAULT_APP_MARKET_URL", "")
         rst_datas["disable_logo"] = True if os.getenv("DISABLE_LOGO") == "true" else False
+        cloud_market_disabled = is_cloud_market_disabled()
+        rst_datas["disable_cloud_market"] = cloud_market_disabled
+        if cloud_market_disabled and "cloud_market" in rst_datas:
+            rst_datas["cloud_market"] = {"enable": False, "value": None}
 
         # 添加自定义字段，直接将每个字段展开到顶级
         custom_fields = self.get_custom_fields()

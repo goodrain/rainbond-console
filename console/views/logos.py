@@ -20,6 +20,7 @@ from console.services.login_security_service import (apply_login_security_to_pla
 from console.services.platform_first_app_service import platform_first_app_service
 from console.services.perm_services import role_kind_services
 from console.services.perm_services import user_kind_role_service
+from console.utils.offline import is_cloud_market_disabled
 from console.views.base import AlowAnyApiView
 from console.views.base import BaseApiView
 from console.views.jwt_token_view import JWTTokenView
@@ -93,6 +94,10 @@ class ConfigRUDView(AlowAnyApiView):
         data["first_app_deployed"] = platform_first_app_service.is_deployed()
         data["is_disable_logout"] = os.getenv('IS_DISABLE_LOGOUT', False)
         data["is_offline"] = os.getenv('IS_OFFLINE', False)
+        cloud_market_disabled = is_cloud_market_disabled()
+        data["disable_cloud_market"] = cloud_market_disabled
+        if cloud_market_disabled:
+            data["cloud_market"] = {"enable": False, "value": None}
         data["sso_enable"] = os.getenv("SSO_ENABLE", False)
         data['diy'] = False if os.getenv('DIY', 'True').lower() == 'false' else True
         data["enable_yum_oauth"] = True if os.getenv("ENABLE_YUM_OAUTH") else False

@@ -1,3 +1,4 @@
+import json
 from typing import Any
 
 import requests
@@ -5,6 +6,8 @@ from django.http import HttpResponse
 from django.views import View
 from django.views.decorators.csrf import csrf_exempt
 from django.utils.decorators import method_decorator
+
+from console.utils.offline import is_cloud_market_disabled
 
 
 @method_decorator(csrf_exempt, name='dispatch')
@@ -14,6 +17,12 @@ class AppServerProxyView(View):
         self.target_base_url = 'https://hub.grapps.cn'
 
     def dispatch(self, request: Any, *args: Any, **kwargs: Any) -> HttpResponse:
+        if is_cloud_market_disabled():
+            return HttpResponse(
+                json.dumps({"code": 403, "msg": "cloud market is disabled"}),
+                status=403,
+                content_type="application/json",
+            )
         # 获取原始请求路径
         path = request.get_full_path()
         # 构建目标URL
