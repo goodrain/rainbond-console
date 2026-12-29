@@ -207,6 +207,7 @@ class UpgradeDispatchAccessTests(TestCase):
         self.context.enter_context(mock.patch.object(upgrade_view.region_api, "_set_headers"))
         self.transport = self.context.enter_context(
             mock.patch.object(upgrade_view.region_api, "_request", side_effect=self.raw_region_request))
+        upgrade_view.upgrade_record_store.mark_status(self.user.enterprise_id, "dismiss")
 
     def raw_region_request(self, url, method, **kwargs):
         if method == "GET":
