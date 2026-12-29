@@ -83,10 +83,11 @@ class AgentKubernetesBootstrapView(JWTAuthApiView):
             "service_account": bean.get("service_account") or payload["service_account"],
             "context_id": bean.get("context_id") or payload["context_id"],
         }
+        agent_region = platform_plugin_service.resolve_agent_plugin_region(enterprise_id, region_name)
         return region_api.proxy(
             request,
             "/v2/platform/backend/plugins/rainbond-agent/api/v1/kubernetes/credentials/bootstrap",
-            region_name,
+            agent_region,
             requests_args={
                 "body": json.dumps(agent_payload),
                 "headers": {"Content-Type": "application/json"},
@@ -108,9 +109,10 @@ class AgentKubernetesEncryptionKeyView(JWTAuthApiView):
         denied = self._check_access(enterprise_id)
         if denied:
             return denied
+        agent_region = platform_plugin_service.resolve_agent_plugin_region(enterprise_id, region_name)
         try:
             result = platform_plugin_service.get_agent_credential_encryption_key_status(
-                enterprise_id, region_name)
+                enterprise_id, agent_region)
             return Response(general_message(200, "success", "查询成功", bean=result), status=200)
         except ServiceHandleException as exc:
             return Response(general_message(exc.status_code, exc.msg, exc.msg_show), status=exc.status_code)
@@ -124,13 +126,14 @@ class AgentKubernetesEncryptionKeyView(JWTAuthApiView):
                 general_message(400, "credential_key_confirmation_required", "请确认生成并启用凭据加密密钥"),
                 status=400,
             )
+        agent_region = platform_plugin_service.resolve_agent_plugin_region(enterprise_id, region_name)
         try:
-            _, body = region_api.get_agent_plugin_encryption_status(enterprise_id, region_name, self.user)
+            _, body = region_api.get_agent_plugin_encryption_status(enterprise_id, agent_region, self.user)
         except Exception:
             logger.warning(
                 "agent credential encryption status unavailable enterprise_id=%s region_name=%s",
                 enterprise_id,
-                region_name,
+                agent_region,
             )
             return Response(
                 general_message(503, "agent_encryption_status_unavailable", "无法确认 AI 助手加密状态，请稍后重试"),
@@ -153,7 +156,7 @@ class AgentKubernetesEncryptionKeyView(JWTAuthApiView):
             )
 
         try:
-            key = platform_plugin_service.get_agent_credential_encryption_key_value(enterprise_id, region_name)
+            key = platform_plugin_service.get_agent_credential_encryption_key_value(enterprise_id, agent_region)
             if not key:
                 if status == "recovery_required":
                     return Response(
@@ -163,7 +166,7 @@ class AgentKubernetesEncryptionKeyView(JWTAuthApiView):
                     )
                 key = secrets.token_hex(32)
                 platform_plugin_service.store_agent_credential_encryption_key(
-                    enterprise_id, region_name, key, self.user)
+                    enterprise_id, agent_region, key, self.user)
         except ServiceHandleException as exc:
             return Response(general_message(exc.status_code, exc.msg, exc.msg_show), status=exc.status_code)
         except Exception:
@@ -178,7 +181,7 @@ class AgentKubernetesEncryptionKeyView(JWTAuthApiView):
             return region_api.proxy(
                 request,
                 "/v2/platform/backend/plugins/rainbond-agent/api/v1/kubernetes/credentials/encryption/key",
-                region_name,
+                agent_region,
                 requests_args={
                     "body": json.dumps({"key": key}),
                     "headers": {"Content-Type": "application/json"},
@@ -188,11 +191,11 @@ class AgentKubernetesEncryptionKeyView(JWTAuthApiView):
             logger.warning(
                 "agent credential key hot install failed; falling back to restart enterprise_id=%s region_name=%s",
                 enterprise_id,
-                region_name,
+                agent_region,
             )
             try:
                 result = platform_plugin_service.ensure_agent_credential_encryption_key(
-                    enterprise_id, region_name, self.user, agent_status)
+                    enterprise_id, agent_region, self.user, agent_status)
                 return Response(general_message(200, "success", "加密密钥已处理", bean=result), status=200)
             except ServiceHandleException as exc:
                 return Response(general_message(exc.status_code, exc.msg, exc.msg_show), status=exc.status_code)
@@ -224,11 +227,12 @@ class AgentKubernetesEncryptionResetView(JWTAuthApiView):
                 status=400,
             )
 
+        agent_region = platform_plugin_service.resolve_agent_plugin_region(enterprise_id, region_name)
         try:
             reset = region_api.proxy(
                 request,
                 "/v2/platform/backend/plugins/rainbond-agent/api/v1/kubernetes/credentials/encryption/reset",
-                region_name,
+                agent_region,
                 requests_args={
                     "body": json.dumps({"confirm_reset": True}),
                     "headers": {"Content-Type": "application/json"},
@@ -236,7 +240,7 @@ class AgentKubernetesEncryptionResetView(JWTAuthApiView):
             )
         except Exception:
             logger.warning("agent credential encryption reset failed enterprise_id=%s region_name=%s",
-                           enterprise_id, region_name)
+                           enterprise_id, agent_region)
             return Response(
                 general_message(503, "agent_encryption_status_unavailable", "无法完成密钥重置，请稍后重试"),
                 status=503,
@@ -247,7 +251,7 @@ class AgentKubernetesEncryptionResetView(JWTAuthApiView):
         key = secrets.token_hex(32)
         try:
             platform_plugin_service.store_agent_credential_encryption_key(
-                enterprise_id, region_name, key, self.user)
+                enterprise_id, agent_region, key, self.user)
         except ServiceHandleException as exc:
             return Response(general_message(exc.status_code, exc.msg, exc.msg_show), status=exc.status_code)
         except Exception:
@@ -261,7 +265,7 @@ class AgentKubernetesEncryptionResetView(JWTAuthApiView):
             return region_api.proxy(
                 request,
                 "/v2/platform/backend/plugins/rainbond-agent/api/v1/kubernetes/credentials/encryption/key",
-                region_name,
+                agent_region,
                 requests_args={
                     "body": json.dumps({"key": key}),
                     "headers": {"Content-Type": "application/json"},
@@ -269,7 +273,7 @@ class AgentKubernetesEncryptionResetView(JWTAuthApiView):
             )
         except Exception:
             logger.warning("agent credential key hot install after reset failed enterprise_id=%s region_name=%s",
-                           enterprise_id, region_name)
+                           enterprise_id, agent_region)
             return Response(
                 general_message(503, "agent_encryption_status_unavailable", "新密钥已保存，但加载失败，请稍后重试"),
                 status=503,

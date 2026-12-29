@@ -45,6 +45,8 @@ PLUGIN_TEAM_NAME = "rbd-plugins"
 PLUGIN_TEAM_ALIAS = "平台插件"
 VM_PLATFORM_PLUGIN_ID = "rainbond-vm"
 AGENT_PLATFORM_PLUGIN_ID = "rainbond-agent"
+AGENT_PLUGIN_NAMES = ("rainbond-agent", "rainbond-copilot")
+AGENT_HOST_REGION_CACHE_TTL_SECONDS = 60
 AGENT_OPS_CREDENTIAL_PROFILE = "ops"
 AGENT_SERVICE_ENV_AUTHORIZATION = "COPILOT_SERVICE_AUTHORIZATION"
 AGENT_SERVICE_ENV_COOKIE = "COPILOT_SERVICE_COOKIE"
@@ -63,12 +65,103 @@ class PlatformPluginService(object):
     def __init__(self) -> None:
         self._market_plugin_cache = CoalescedReadCache()
         self._region_arch_cache = CoalescedReadCache()
+        self._agent_host_region_cache = CoalescedReadCache()
 
     def clear_market_plugin_cache(self) -> None:
         self._market_plugin_cache.clear()
 
     def clear_region_arches_cache(self) -> None:
         self._region_arch_cache.clear()
+
+    def clear_agent_host_region_cache(self) -> None:
+        self._agent_host_region_cache.clear()
+
+    @staticmethod
+    def _get_agent_host_region_cache_ttl_seconds() -> int:
+        try:
+            return int(os.environ.get("AGENT_HOST_REGION_CACHE_TTL_SECONDS", AGENT_HOST_REGION_CACHE_TTL_SECONDS))
+        except (TypeError, ValueError):
+            return AGENT_HOST_REGION_CACHE_TTL_SECONDS
+
+    @staticmethod
+    def _region_has_plugin(enterprise_id: str, region_name: str, plugin_name: str) -> bool:
+        try:
+            return bool(region_api.cluster_plugin_exists(enterprise_id, region_name, plugin_name))
+        except ServiceHandleException as exc:
+            if exc.status_code != 404:
+                logger.warning("probe plugin existence failed region=%s plugin=%s: %s", region_name, plugin_name, exc)
+                return False
+        except Exception as exc:
+            logger.warning("probe plugin existence failed region=%s plugin=%s: %s", region_name, plugin_name, exc)
+            return False
+
+        try:
+            _, body = region_api.list_plugins(enterprise_id, region_name, False)
+            for plugin in (body or {}).get("list") or []:
+                if isinstance(plugin, dict) and plugin.get("name") == plugin_name:
+                    return True
+        except Exception as exc:
+            logger.warning("fallback list plugins failed region=%s plugin=%s: %s", region_name, plugin_name, exc)
+        return False
+
+    def resolve_agent_plugin_region(self,
+                                    enterprise_id: Optional[str],
+                                    requested_region_name: str,
+                                    plugin_name: str = AGENT_PLATFORM_PLUGIN_ID,
+                                    now: Optional[float] = None) -> str:
+        """Resolve which region hosts the AI agent plugin for this enterprise.
+
+        Only applies to AI agent plugin names (`rainbond-agent`, `rainbond-copilot`).
+        Prefers `requested_region_name` if the plugin is installed there; otherwise
+        falls back to the first usable region within the SAME enterprise that has
+        the plugin installed. Never crosses enterprise boundaries and falls back to
+        `requested_region_name` on any lookup error.
+        """
+        if plugin_name not in AGENT_PLUGIN_NAMES or not requested_region_name:
+            return requested_region_name
+
+        resolved_eid = (enterprise_id or "").strip()
+        if not resolved_eid:
+            try:
+                region = region_repo.get_region_by_region_name(requested_region_name)
+                resolved_eid = str(getattr(region, "enterprise_id", "") or "").strip()
+            except Exception as exc:
+                logger.debug("resolve agent host enterprise failed region=%s: %s", requested_region_name, exc)
+                return requested_region_name
+        if not resolved_eid:
+            return requested_region_name
+
+        cache_key = "{}:{}:{}".format(resolved_eid, requested_region_name, plugin_name)
+        return self._agent_host_region_cache.get(
+            cache_key,
+            self._get_agent_host_region_cache_ttl_seconds(),
+            lambda: self._lookup_agent_host_region(resolved_eid, requested_region_name, plugin_name),
+            now=now,
+        )
+
+    def _lookup_agent_host_region(self, enterprise_id: str, requested_region_name: str, plugin_name: str) -> str:
+        if self._region_has_plugin(enterprise_id, requested_region_name, plugin_name):
+            return requested_region_name
+        try:
+            regions = list(region_repo.get_usable_regions(enterprise_id) or [])
+        except Exception as exc:
+            logger.warning("list usable regions for agent host lookup failed enterprise_id=%s: %s", enterprise_id, exc)
+            return requested_region_name
+
+        for region in regions:
+            candidate_region = getattr(region, "region_name", "")
+            if not candidate_region or candidate_region == requested_region_name:
+                continue
+            if self._region_has_plugin(enterprise_id, candidate_region, plugin_name):
+                logger.info(
+                    "resolved platform-wide agent host region enterprise_id=%s requested=%s host=%s plugin=%s",
+                    enterprise_id,
+                    requested_region_name,
+                    candidate_region,
+                    plugin_name,
+                )
+                return candidate_region
+        return requested_region_name
 
     @staticmethod
     def _get_region_arch_cache_ttl_seconds() -> int:
@@ -132,17 +225,25 @@ class PlatformPluginService(object):
                 return plugin_id[:-len(suffix)]
         return plugin_id
 
-    def _resolve_plugin_mapping_app_key(self, plugin_mapping: Any, plugin_id: Any) -> Optional[str]:
+    def _resolve_plugin_mapping_app_keys(self, plugin_mapping: Any, plugin_id: Any) -> List[str]:
         plugin_id = str(plugin_id or "").strip()
-        if not plugin_id or not plugin_mapping:
-            return None
-        if plugin_id in plugin_mapping:
-            return plugin_mapping[plugin_id]
+        if not plugin_id or not isinstance(plugin_mapping, dict):
+            return []
+        keys: List[str] = []
+        exact = plugin_mapping.get(plugin_id)
+        if exact:
+            keys.append(exact)
         normalized_plugin_id = self._strip_plugin_arch_suffix(plugin_id)
         for mapping_plugin_id, app_key in plugin_mapping.items():
-            if self._strip_plugin_arch_suffix(mapping_plugin_id) == normalized_plugin_id:
-                return app_key
-        return None
+            if not app_key:
+                continue
+            if self._strip_plugin_arch_suffix(mapping_plugin_id) == normalized_plugin_id and app_key not in keys:
+                keys.append(app_key)
+        return keys
+
+    def _resolve_plugin_mapping_app_key(self, plugin_mapping: Any, plugin_id: Any) -> Optional[str]:
+        keys = self._resolve_plugin_mapping_app_keys(plugin_mapping, plugin_id)
+        return keys[0] if keys else None
 
     def _is_plugin_authorized(self, plugin_mapping: Any, plugin_id: Any) -> bool:
         return bool(self._resolve_plugin_mapping_app_key(plugin_mapping, plugin_id))
@@ -360,11 +461,11 @@ class PlatformPluginService(object):
             )
             return selected
 
-        app_key = self._resolve_plugin_mapping_app_key(plugin_mapping, plugin_id)
-        if app_key:
+        authorized_app_keys = set(self._resolve_plugin_mapping_app_keys(plugin_mapping, plugin_id))
+        if authorized_app_keys:
             for item in candidates:
                 item_app_key = item.get("appKeyID") or item.get("app_key")
-                if item_app_key == app_key:
+                if item_app_key in authorized_app_keys:
                     logger.debug(
                         "platform plugin select plugin_id=%s reason=match_license_app_key candidates=%s selected=%s",
                         plugin_id,
@@ -732,17 +833,21 @@ class PlatformPluginService(object):
                 raise ServiceHandleException(msg="plugin not authorized", msg_show="该插件未授权")
             if not license_access_key:
                 raise ServiceHandleException(msg="no access_key in license", msg_show="授权信息中缺少 access_key")
-            app_key = authorized_app_key
+            # 优先使用已按目标集群架构筛选出的市场 SKU appKeyID，避免多集群跨架构下
+            # license plugin_mapping 中的单一架构 app_key 覆盖掉当前集群架构的 SKU。
+            selected_app_key = market_plugin.get("appKeyID") or market_plugin.get("app_key")
+            app_key = selected_app_key or authorized_app_key
             market = AppMarket(
                 name=PLATFORM_PLUGIN_MARKET_NAME,
-                url=MARKET_HOST,
+                url=getattr(platform_market, "url", None) or MARKET_HOST,
                 domain=MARKET_DOMAIN,
                 access_key=license_access_key,
             )
             logger.info(
-                "platform plugin install resolved as enterprise plugin plugin_id=%s app_key=%s latest_version=%s",
+                "platform plugin install resolved as enterprise plugin plugin_id=%s app_key=%s authorized_app_key=%s latest_version=%s",
                 plugin_id,
                 app_key,
+                authorized_app_key,
                 market_plugin.get("latest_version", ""),
             )
 
@@ -865,6 +970,7 @@ class PlatformPluginService(object):
         service_mcp_bootstrap = None
         credential_encryption_bootstrap = None
         if plugin_id == AGENT_PLATFORM_PLUGIN_ID:
+            self.clear_agent_host_region_cache()
             credential_encryption_bootstrap = self.bootstrap_agent_credential_encryption_key(
                 tenant, app, region_name, new_components, user)
             service_mcp_bootstrap = self.bootstrap_agent_service_mcp_credentials(tenant, app, region_name, new_components, user)

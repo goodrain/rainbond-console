@@ -522,3 +522,125 @@ class AgentKubernetesEncryptionResetViewTests(SimpleTestCase):
             response = self.view(request, enterprise_id="eid", region_name="rainbond")
         self.assertEqual(400, response.status_code)
         proxy.assert_not_called()
+
+
+class AgentKubernetesCrossClusterRoutingTests(SimpleTestCase):
+    def setUp(self):
+        self.factory = APIRequestFactory()
+
+    @staticmethod
+    def _admin_user():
+        return SimpleNamespace(
+            user_id=1,
+            nick_name="admin",
+            enterprise_id="eid",
+            is_authenticated=True,
+        )
+
+    def _enterprise_auth_stack(self):
+        stack = ExitStack()
+        enterprise_filter = stack.enter_context(mock.patch("console.views.base.TenantEnterprise.objects.filter"))
+        enterprise_filter.return_value.first.return_value = SimpleNamespace(enterprise_id="eid")
+        stack.enter_context(mock.patch("console.views.base.enterprise_user_perm_repo.is_admin", return_value=True))
+        stack.enter_context(mock.patch("console.views.base.user_services.list_roles", return_value=[]))
+        stack.enter_context(mock.patch("console.views.base.perms.list_enterprise_perm_codes_by_roles", return_value=[]))
+        return stack
+
+    def test_bootstrap_generates_kubeconfig_on_target_region_and_stores_on_agent_host_region(self):
+        request = self.factory.post(
+            "/console/enterprise/eid/regions/x86-cluster/agent-kubernetes/bootstrap",
+            data=json.dumps({}),
+            content_type="application/json",
+        )
+        force_authenticate(request, user=self._admin_user())
+        stack = self._enterprise_auth_stack()
+        bootstrap = stack.enter_context(
+            mock.patch(
+                "console.views.agent_kubernetes.region_api.bootstrap_agent_kubeconfig",
+                return_value=(None, {
+                    "bean": {
+                        "region_name": "x86-cluster",
+                        "credential_profile": "ops",
+                        "service_account": "rainbond-agent",
+                        "context_id": "x86-cluster",
+                        "kubeconfig": "x86-secret-kubeconfig",
+                    }
+                }),
+            ))
+        resolve = stack.enter_context(
+            mock.patch(
+                "console.views.agent_kubernetes.platform_plugin_service.resolve_agent_plugin_region",
+                return_value="rainbond",
+            ))
+        proxy = stack.enter_context(
+            mock.patch(
+                "console.views.agent_kubernetes.region_api.proxy",
+                return_value=Response({"ok": True}, status=200),
+            ))
+
+        with stack:
+            response = AgentKubernetesBootstrapView.as_view()(request, enterprise_id="eid", region_name="x86-cluster")
+
+        self.assertEqual(200, response.status_code)
+        bootstrap.assert_called_once_with("eid", "x86-cluster", {
+            "region_name": "x86-cluster",
+            "context_id": "x86-cluster",
+            "credential_profile": "ops",
+            "service_account": "rainbond-agent",
+        })
+        resolve.assert_called_once_with("eid", "x86-cluster")
+        self.assertEqual("rainbond", proxy.call_args.args[2])
+        payload = json.loads(proxy.call_args.kwargs["requests_args"]["body"])
+        self.assertEqual("x86-cluster", payload["region_name"])
+        self.assertEqual("x86-secret-kubeconfig", payload["kubeconfig"])
+
+    def test_encryption_key_get_routes_to_agent_host_region(self):
+        request = self.factory.get("/console/enterprise/eid/regions/x86-cluster/agent-kubernetes/encryption-key")
+        force_authenticate(request, user=self._admin_user())
+        stack = self._enterprise_auth_stack()
+        stack.enter_context(
+            mock.patch(
+                "console.views.agent_kubernetes.platform_plugin_service.resolve_agent_plugin_region",
+                return_value="rainbond",
+            ))
+        status = stack.enter_context(
+            mock.patch(
+                "console.views.agent_kubernetes.platform_plugin_service.get_agent_credential_encryption_key_status",
+                return_value={"status": "configured", "configured": True},
+            ))
+
+        with stack:
+            response = AgentKubernetesEncryptionKeyView.as_view()(request, enterprise_id="eid", region_name="x86-cluster")
+
+        self.assertEqual(200, response.status_code)
+        status.assert_called_once_with("eid", "rainbond")
+
+    def test_encryption_reset_routes_to_agent_host_region(self):
+        request = self.factory.post(
+            "/console/enterprise/eid/regions/x86-cluster/agent-kubernetes/encryption/reset",
+            data=json.dumps({"confirm_reset": True}),
+            content_type="application/json",
+        )
+        force_authenticate(request, user=self._admin_user())
+        stack = self._enterprise_auth_stack()
+        stack.enter_context(
+            mock.patch(
+                "console.views.agent_kubernetes.platform_plugin_service.resolve_agent_plugin_region",
+                return_value="rainbond",
+            ))
+        proxy = stack.enter_context(
+            mock.patch(
+                "console.views.agent_kubernetes.region_api.proxy",
+                side_effect=[Response({}, status=200), Response({"data": {"status": "ready"}}, status=200)],
+            ))
+        store = stack.enter_context(
+            mock.patch("console.views.agent_kubernetes.platform_plugin_service.store_agent_credential_encryption_key"))
+
+        with stack:
+            response = AgentKubernetesEncryptionResetView.as_view()(
+                request, enterprise_id="eid", region_name="x86-cluster")
+
+        self.assertEqual(200, response.status_code)
+        self.assertEqual("rainbond", proxy.call_args_list[0].args[2])
+        self.assertEqual("rainbond", proxy.call_args_list[1].args[2])
+        store.assert_called_once_with("eid", "rainbond", mock.ANY, mock.ANY)

@@ -23,6 +23,7 @@ from console.views.base import (
 )
 from console.login.jwt_authentication import JSONWebTokenAuthentication
 from console.services.plugin_service import rbd_plugin_service
+from console.services.platform_plugin_service import AGENT_PLUGIN_NAMES, platform_plugin_service
 from console.services.auth.authentication import InternalTokenAuthentication
 from console.utils.plugin_identity import is_gateway_monitoring_plugin
 from www.utils.return_message import general_message
@@ -239,6 +240,20 @@ def _allow_sameorigin_frame(response: HttpResponse) -> HttpResponse:
     return response
 
 
+def _resolve_plugin_proxy_region(region_name: str, plugin_name: str, enterprise_id: Optional[str] = None) -> str:
+    if plugin_name not in AGENT_PLUGIN_NAMES:
+        return region_name
+    return platform_plugin_service.resolve_agent_plugin_region(enterprise_id, region_name, plugin_name)
+
+
+def _ensure_region_context_header(request: Request, requested_region_name: str, target_region_name: str) -> None:
+    if target_region_name == requested_region_name or not requested_region_name:
+        return
+    meta = getattr(request, "META", None)
+    if isinstance(meta, dict) and not meta.get("HTTP_X_REGION_NAME"):
+        meta["HTTP_X_REGION_NAME"] = requested_region_name
+
+
 class PluginQueryTokenAuthentication(JSONWebTokenAuthentication):
     def get_jwt_value(self, request: Request) -> Optional[str]:
         jwt_value = super(
@@ -262,10 +277,11 @@ class RainbondPluginLView(JWTAuthApiView):
 class RainbondPluginStaticView(AlowAnyApiView):
     def get(self, request: Request, region_name: str, plugin_name: str, *args: Any, **kwargs: Any) -> HttpResponse:
         path = "/v2/platform/static/plugins/" + plugin_name
+        target_region = _resolve_plugin_proxy_region(region_name, plugin_name)
         return region_api.proxy(
             request,
             path,
-            region_name,
+            target_region,
             timeout=urllib3.Timeout(
                 connect=PLUGIN_STATIC_CONNECT_TIMEOUT_SECONDS,
                 read=PLUGIN_STATIC_READ_TIMEOUT_SECONDS,
@@ -300,6 +316,16 @@ class RainbondPluginBackendView(JWTAuthApiView):
 
     # 流式代理插件后端 API：支持 SSE / 长响应，转发 body 与请求头（含 Cookie/JWT），
     # 不缓冲、不走 proxy() 的固定 20s 超时。
+    def _stream_backend_proxy(self, request: Request, region_name: str, plugin_name: str, file_path: str) -> HttpResponse:
+        path = _backend_plugin_path(plugin_name, file_path, request.META.get('QUERY_STRING', ''))
+        enterprise_id = (
+            getattr(getattr(self, "user", None), "enterprise_id", None)
+            or getattr(getattr(request, "user", None), "enterprise_id", None)
+        )
+        target_region = _resolve_plugin_proxy_region(region_name, plugin_name, enterprise_id)
+        _ensure_region_context_header(request, region_name, target_region)
+        return _allow_sameorigin_frame(region_api.stream_proxy(request, path, target_region))
+
     def get(self, request: Request, region_name: str, plugin_name: str, file_path: str, *args: Any,
             **kwargs: Any) -> HttpResponse:
         path = _backend_plugin_path(plugin_name, file_path, request.META.get('QUERY_STRING', ''))
@@ -319,22 +345,19 @@ class RainbondPluginBackendView(JWTAuthApiView):
                 content_type="application/json",
             )
             return _allow_sameorigin_frame(_clone_response_headers(response, enriched))
-        return _allow_sameorigin_frame(region_api.stream_proxy(request, path, region_name))
+        return self._stream_backend_proxy(request, region_name, plugin_name, file_path)
 
     def post(self, request: Request, region_name: str, plugin_name: str, file_path: str, *args: Any,
              **kwargs: Any) -> HttpResponse:
-        path = _backend_plugin_path(plugin_name, file_path, request.META.get('QUERY_STRING', ''))
-        return _allow_sameorigin_frame(region_api.stream_proxy(request, path, region_name))
+        return self._stream_backend_proxy(request, region_name, plugin_name, file_path)
 
     def put(self, request: Request, region_name: str, plugin_name: str, file_path: str, *args: Any,
             **kwargs: Any) -> HttpResponse:
-        path = _backend_plugin_path(plugin_name, file_path, request.META.get('QUERY_STRING', ''))
-        return _allow_sameorigin_frame(region_api.stream_proxy(request, path, region_name))
+        return self._stream_backend_proxy(request, region_name, plugin_name, file_path)
 
     def delete(self, request: Request, region_name: str, plugin_name: str, file_path: str, *args: Any,
                **kwargs: Any) -> HttpResponse:
-        path = _backend_plugin_path(plugin_name, file_path, request.META.get('QUERY_STRING', ''))
-        return _allow_sameorigin_frame(region_api.stream_proxy(request, path, region_name))
+        return self._stream_backend_proxy(request, region_name, plugin_name, file_path)
 
 
 class RainbondPluginStatusView(EnterpriseAdminView):
@@ -410,7 +433,13 @@ class RainbondPluginFullProxyView(JWTAuthApiView):
 
         # 使用完整的 proxy 方法（保留所有 headers、content-type 等）
         # 该方法在 www/apiclient/regionapibaseclient.py:309-382 中实现
-        return _allow_sameorigin_frame(region_api.proxy(request, path, region_name))
+        enterprise_id = (
+            getattr(getattr(self, "user", None), "enterprise_id", None)
+            or getattr(getattr(request, "user", None), "enterprise_id", None)
+        )
+        target_region = _resolve_plugin_proxy_region(region_name, plugin_name, enterprise_id)
+        _ensure_region_context_header(request, region_name, target_region)
+        return _allow_sameorigin_frame(region_api.proxy(request, path, target_region))
 
     def get(self, request: Request, region_name: str, plugin_name: str, file_path: str, *args: Any,
             **kwargs: Any) -> HttpResponse:

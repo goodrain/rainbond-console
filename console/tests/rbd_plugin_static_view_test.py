@@ -47,7 +47,11 @@ sys.modules.setdefault("openapi_client.configuration", openapi_client_configurat
 sys.modules.setdefault("openapi_client.rest", openapi_client_rest)
 os.environ.setdefault("DJANGO_SETTINGS_MODULE", "goodrain_web.settings")
 
-from console.views.rbd_plugin import RainbondPluginStaticView  # noqa: E402
+from console.views.rbd_plugin import (  # noqa: E402
+    RainbondPluginBackendView,
+    RainbondPluginFullProxyView,
+    RainbondPluginStaticView,
+)
 
 
 class RainbondPluginStaticViewTests(SimpleTestCase):
@@ -137,3 +141,101 @@ class RainbondPluginStaticViewTests(SimpleTestCase):
         self.assertEqual(response.status_code, 502)
         self.assertEqual(response.content, b"plugin frontend unavailable")
         self.assertEqual(response["Content-Type"], "application/problem+json")
+
+    def test_static_view_falls_back_to_agent_host_region_for_agent_plugin(self):
+        request = self.factory.get(
+            "/console/regions/x86-cluster/static/plugins/rainbond-agent",
+            HTTP_ACCEPT="application/javascript",
+        )
+        upstream_response = HttpResponse(b"js", status=200, content_type="application/javascript")
+
+        with mock.patch(
+                "console.views.rbd_plugin.platform_plugin_service.resolve_agent_plugin_region",
+                return_value="rainbond",
+        ) as resolve, mock.patch(
+                "console.views.rbd_plugin.region_api.proxy",
+                return_value=upstream_response,
+        ) as proxy:
+            response = RainbondPluginStaticView().get(
+                request,
+                region_name="x86-cluster",
+                plugin_name="rainbond-agent",
+            )
+
+        resolve.assert_called_once_with(None, "x86-cluster", "rainbond-agent")
+        self.assertEqual("rainbond", proxy.call_args.args[2])
+        self.assertIs(response, upstream_response)
+
+    def test_backend_view_routes_agent_plugin_to_host_region_and_injects_region_header(self):
+        request = self.factory.get("/console/regions/x86-cluster/backend/plugins/rainbond-agent/api/v1/copilot/sessions")
+        request.user = SimpleNamespace(enterprise_id="eid-1")
+        upstream_response = HttpResponse(b"{}", status=200, content_type="application/json")
+
+        with mock.patch(
+                "console.views.rbd_plugin.platform_plugin_service.resolve_agent_plugin_region",
+                return_value="rainbond",
+        ) as resolve, mock.patch(
+                "console.views.rbd_plugin.region_api.stream_proxy",
+                return_value=upstream_response,
+        ) as stream_proxy:
+            response = RainbondPluginBackendView().get(
+                request,
+                region_name="x86-cluster",
+                plugin_name="rainbond-agent",
+                file_path="api/v1/copilot/sessions",
+            )
+
+        resolve.assert_called_once_with("eid-1", "x86-cluster", "rainbond-agent")
+        self.assertEqual("rainbond", stream_proxy.call_args.args[2])
+        self.assertEqual("x86-cluster", request.META.get("HTTP_X_REGION_NAME"))
+        self.assertIs(response, upstream_response)
+
+    def test_backend_view_preserves_existing_region_header_and_does_not_fallback_non_agent_plugins(self):
+        request = self.factory.get(
+            "/console/regions/x86-cluster/backend/plugins/rainbond-enterprise-pipeline/api/v1/runs",
+            HTTP_X_REGION_NAME="custom-region",
+        )
+        request.user = SimpleNamespace(enterprise_id="eid-1")
+        upstream_response = HttpResponse(b"{}", status=200, content_type="application/json")
+
+        with mock.patch(
+                "console.views.rbd_plugin.region_api.cluster_plugin_exists",
+        ) as exists, mock.patch(
+                "console.views.rbd_plugin.region_api.stream_proxy",
+                return_value=upstream_response,
+        ) as stream_proxy:
+            response = RainbondPluginBackendView().get(
+                request,
+                region_name="x86-cluster",
+                plugin_name="rainbond-enterprise-pipeline",
+                file_path="api/v1/runs",
+            )
+
+        exists.assert_not_called()
+        self.assertEqual("x86-cluster", stream_proxy.call_args.args[2])
+        self.assertEqual("custom-region", request.META.get("HTTP_X_REGION_NAME"))
+        self.assertIs(response, upstream_response)
+
+    def test_full_proxy_view_routes_agent_plugin_to_host_region(self):
+        request = self.factory.get("/console/regions/x86-cluster/proxy/plugins/rainbond-agent/api/v1/status")
+        request.user = SimpleNamespace(enterprise_id="eid-1")
+        upstream_response = HttpResponse(b"{}", status=200, content_type="application/json")
+
+        with mock.patch(
+                "console.views.rbd_plugin.platform_plugin_service.resolve_agent_plugin_region",
+                return_value="rainbond",
+        ) as resolve, mock.patch(
+                "console.views.rbd_plugin.region_api.proxy",
+                return_value=upstream_response,
+        ) as proxy:
+            response = RainbondPluginFullProxyView().get(
+                request,
+                region_name="x86-cluster",
+                plugin_name="rainbond-agent",
+                file_path="api/v1/status",
+            )
+
+        resolve.assert_called_once_with("eid-1", "x86-cluster", "rainbond-agent")
+        self.assertEqual("rainbond", proxy.call_args.args[2])
+        self.assertEqual("x86-cluster", request.META.get("HTTP_X_REGION_NAME"))
+        self.assertIs(response, upstream_response)

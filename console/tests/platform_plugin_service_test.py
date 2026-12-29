@@ -1169,3 +1169,135 @@ class PlatformPluginInstallViewTests(TestCase):
         self.assertIs(existing_component_group, app_upgrade_cls.call_args.args[6])
         self.assertEqual("3.0.8", existing_component_group.group_version)
         existing_component_group.save.assert_called_once()
+
+    def test_install_enterprise_plugin_on_amd64_keeps_amd64_app_key_with_arm64_license_mapping(self):
+        market_plugins = [
+            {
+                "plugin_id": "rainbond-enterprise-pipeline",
+                "plugin_name": "流水线",
+                "app_level": "enterprise",
+                "appKeyID": "amd-pipeline-ak",
+                "latest_version": "3.0.10",
+                "arch": "amd64",
+            },
+            {
+                "plugin_id": "rainbond-enterprise-pipeline-ARM64",
+                "plugin_name": "流水线",
+                "app_level": "enterprise",
+                "appKeyID": "arm-pipeline-ak",
+                "latest_version": "3.0.10",
+                "arch": "arm64",
+            },
+        ]
+        license_bean = {
+            "valid": True,
+            "plugin_mapping": {
+                "rainbond-enterprise-pipeline-ARM64": "arm-pipeline-ak",
+            },
+            "access_key": "license-ak",
+        }
+        tenant = mock.Mock(tenant_id="team-1", tenant_name="rbd-plugins")
+        region_info = mock.Mock(region_name="x86-cluster")
+        app = mock.Mock(ID=12, group_name="流水线")
+        platform_market = mock.Mock(url="https://custom-store.example.com")
+
+        with mock.patch.object(platform_plugin_service, "_get_license_bean", return_value=license_bean), \
+                mock.patch.object(platform_plugin_service, "_get_region_arches", return_value={"amd64"}), \
+                mock.patch.object(platform_plugin_service, "_get_market_platform_plugins",
+                                  return_value=(platform_market, market_plugins)), \
+                mock.patch.object(platform_plugin_service, "_ensure_plugin_team", return_value=tenant), \
+                mock.patch.object(platform_plugin_service, "_ensure_plugin_app", return_value=app), \
+                mock.patch("console.services.platform_plugin_service.tenant_service_group_repo.get_group_by_app_id",
+                           return_value=[]), \
+                mock.patch("console.services.platform_plugin_service.region_repo.get_enterprise_region_by_region_name",
+                           return_value=region_info), \
+                mock.patch("console.services.platform_plugin_service.app_market_service.cloud_app_model_to_db_model",
+                           return_value=(
+                               mock.Mock(app_id="amd-pipeline-ak", app_name="流水线"),
+                               mock.Mock(app_template="{}", update_time="", arch="amd64"),
+                           )) as cloud_model, \
+                mock.patch("console.services.platform_plugin_service.market_app_service._create_tenant_service_group",
+                           return_value=mock.Mock()), \
+                mock.patch("console.services.platform_plugin_service.AppUpgrade") as app_upgrade_cls, \
+                mock.patch("console.services.platform_plugin_service.market_app_service._create_rbdplugin_if_needed"):
+            app_upgrade_cls.return_value.install.return_value = []
+            app_upgrade_cls.return_value.new_app.components.return_value = []
+            platform_plugin_service.install_platform_plugin(
+                "eid", "x86-cluster", "rainbond-enterprise-pipeline", mock.Mock())
+
+        cloud_model.assert_called_once()
+        market_arg, app_key_arg = cloud_model.call_args[0][:2]
+        self.assertEqual("amd-pipeline-ak", app_key_arg)
+        self.assertEqual("https://custom-store.example.com", market_arg.url)
+
+    def test_resolve_agent_plugin_region_only_applies_to_agent_plugins(self):
+        platform_plugin_service.clear_agent_host_region_cache()
+        with mock.patch("console.services.platform_plugin_service.region_api.cluster_plugin_exists") as exists:
+            resolved = platform_plugin_service.resolve_agent_plugin_region(
+                "eid-1", "x86-cluster", plugin_name="rainbond-enterprise-pipeline")
+
+        self.assertEqual("x86-cluster", resolved)
+        exists.assert_not_called()
+
+    def test_resolve_agent_plugin_region_prefers_requested_region_when_installed(self):
+        platform_plugin_service.clear_agent_host_region_cache()
+        with mock.patch("console.services.platform_plugin_service.region_api.cluster_plugin_exists",
+                        return_value=True) as exists, \
+                mock.patch("console.services.platform_plugin_service.region_repo.get_usable_regions") as list_regions:
+            resolved = platform_plugin_service.resolve_agent_plugin_region(
+                "eid-1", "x86-cluster", plugin_name="rainbond-agent")
+
+        self.assertEqual("x86-cluster", resolved)
+        exists.assert_called_once_with("eid-1", "x86-cluster", "rainbond-agent")
+        list_regions.assert_not_called()
+
+    def test_resolve_agent_plugin_region_falls_back_within_same_enterprise_and_caches(self):
+        platform_plugin_service.clear_agent_host_region_cache()
+        regions = [
+            mock.Mock(region_name="x86-cluster", status="1"),
+            mock.Mock(region_name="rainbond", status="1"),
+        ]
+
+        def fake_exists(enterprise_id, region_name, plugin_name):
+            return enterprise_id == "eid-1" and region_name == "rainbond" and plugin_name == "rainbond-agent"
+
+        with mock.patch("console.services.platform_plugin_service.region_api.cluster_plugin_exists",
+                        side_effect=fake_exists) as exists, \
+                mock.patch("console.services.platform_plugin_service.region_repo.get_usable_regions",
+                           return_value=regions) as list_regions:
+            first = platform_plugin_service.resolve_agent_plugin_region(
+                "eid-1", "x86-cluster", plugin_name="rainbond-agent")
+            second = platform_plugin_service.resolve_agent_plugin_region(
+                "eid-1", "x86-cluster", plugin_name="rainbond-agent")
+
+        self.assertEqual("rainbond", first)
+        self.assertEqual("rainbond", second)
+        list_regions.assert_called_once_with("eid-1")
+        self.assertEqual(
+            [("eid-1", "x86-cluster", "rainbond-agent"), ("eid-1", "rainbond", "rainbond-agent")],
+            [call.args for call in exists.call_args_list],
+        )
+        platform_plugin_service.clear_agent_host_region_cache()
+
+    def test_resolve_agent_plugin_region_resolves_enterprise_from_region_and_isolates_enterprises(self):
+        platform_plugin_service.clear_agent_host_region_cache()
+        x86_region = mock.Mock(region_name="x86-cluster", enterprise_id="eid-a", status="1")
+        arm_region = mock.Mock(region_name="rainbond", enterprise_id="eid-a", status="1")
+
+        def fake_exists(enterprise_id, region_name, plugin_name):
+            return region_name == "rainbond" and plugin_name == "rainbond-agent"
+
+        with mock.patch("console.services.platform_plugin_service.region_repo.get_region_by_region_name",
+                        return_value=x86_region), \
+                mock.patch("console.services.platform_plugin_service.region_repo.get_usable_regions",
+                           side_effect=lambda eid: [x86_region, arm_region] if eid == "eid-a" else []), \
+                mock.patch("console.services.platform_plugin_service.region_api.cluster_plugin_exists",
+                           side_effect=fake_exists):
+            resolved_a = platform_plugin_service.resolve_agent_plugin_region(
+                "", "x86-cluster", plugin_name="rainbond-agent")
+            resolved_b = platform_plugin_service.resolve_agent_plugin_region(
+                "eid-b", "x86-cluster", plugin_name="rainbond-agent")
+
+        self.assertEqual("rainbond", resolved_a)
+        self.assertEqual("x86-cluster", resolved_b)
+        platform_plugin_service.clear_agent_host_region_cache()
