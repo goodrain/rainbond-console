@@ -6,7 +6,13 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import TestCase, mock
 
-from scripts.backup_sqlite_before_migrate import backup_sqlite_database
+from scripts.backup_sqlite_before_migrate import (
+    BackupRequiredError,
+    backup_sqlite_database,
+    main as backup_cli_main,
+    mark_migration_verified,
+    verify_sqlite_backup,
+)
 
 
 class _SQLiteCursorAdapter:
@@ -48,6 +54,14 @@ class _SQLiteConnectionAdapter:
 
 
 class SQLiteBackupBeforeMigrateTests(TestCase):
+    def _create_db(self, db_path: Path) -> None:
+        conn = sqlite3.connect(str(db_path))
+        conn.execute("PRAGMA journal_mode = WAL;")
+        conn.execute("CREATE TABLE tenant_info (id INTEGER PRIMARY KEY, name TEXT)")
+        conn.execute("INSERT INTO tenant_info (name) VALUES ('clean-before-upgrade')")
+        conn.commit()
+        conn.close()
+
     def test_skips_missing_or_empty_database(self):
         with tempfile.TemporaryDirectory() as tmp:
             missing = Path(tmp) / "missing.sqlite3"
@@ -57,49 +71,154 @@ class SQLiteBackupBeforeMigrateTests(TestCase):
             sqlite3.connect(str(empty)).close()
             self.assertIsNone(backup_sqlite_database(str(empty)))
 
-    def test_creates_hot_backup_with_wal_data_and_rotates(self):
+    def test_crash_loop_restarts_preserve_clean_pre_upgrade_baseline(self):
+        """Reproduces 3+ failed migration restarts and verifies clean baseline is never rotated away."""
         with tempfile.TemporaryDirectory() as tmp:
             db_path = Path(tmp) / "db.sqlite3"
             backup_dir = Path(tmp) / "backups"
+            self._create_db(db_path)
+
+            first = backup_sqlite_database(
+                db_path=str(db_path),
+                backup_dir=str(backup_dir),
+                version_label="v6.13.2",
+                keep=3,
+            )
+            self.assertIsNotNone(first)
+
+            # Simulate a migration that partially mutated the DB and then crashed before --mark-verified.
             conn = sqlite3.connect(str(db_path))
-            conn.execute("PRAGMA journal_mode = WAL;")
-            conn.execute("CREATE TABLE tenant_info (id INTEGER PRIMARY KEY, name TEXT)")
-            conn.execute("INSERT INTO tenant_info (name) VALUES ('rainbond')")
+            conn.execute("CREATE TABLE partial_migration_marker (id INTEGER PRIMARY KEY, state TEXT)")
+            conn.execute("INSERT INTO partial_migration_marker (state) VALUES ('half-migrated')")
             conn.commit()
             conn.close()
 
+            # Simulate 5 CrashLoopBackOff restarts (including even a hotfix tag before verification).
+            for label in ("v6.13.2", "v6.13.2", "v6.13.2", "v6.13.2", "v6.13.2-hotfix"):
+                preserved = backup_sqlite_database(
+                    db_path=str(db_path),
+                    backup_dir=str(backup_dir),
+                    version_label=label,
+                    keep=3,
+                )
+                self.assertEqual(preserved, first)
+                time.sleep(0.01)
+
+            baselines = sorted(backup_dir.glob("db.sqlite3.baseline-pre-*.sqlite3"))
+            self.assertEqual(baselines, [first])
+
+            # Confirm the preserved baseline is still clean and has no partial migration marker.
+            meta = verify_sqlite_backup(first)
+            self.assertEqual(meta["table_count"], 1)
+            verify_conn = sqlite3.connect(str(first))
+            try:
+                rows = verify_conn.execute("SELECT name FROM tenant_info").fetchall()
+                tables = [r[0] for r in verify_conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()]
+            finally:
+                verify_conn.close()
+            self.assertEqual(rows, [("clean-before-upgrade",)])
+            self.assertNotIn("partial_migration_marker", tables)
+
+    def test_verified_baselines_rotate_only_after_verification(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "db.sqlite3"
+            backup_dir = Path(tmp) / "backups"
+            self._create_db(db_path)
+
             created = []
             for idx in range(4):
+                label = "v6.13.{}".format(idx + 1)
                 p = backup_sqlite_database(
                     db_path=str(db_path),
                     backup_dir=str(backup_dir),
-                    version_label="v6.13.{}".format(idx),
+                    version_label=label,
                     keep=3,
                 )
                 self.assertIsNotNone(p)
                 created.append(p)
-                time.sleep(0.02)
+                mark_migration_verified(
+                    db_path=str(db_path),
+                    backup_dir=str(backup_dir),
+                    version_label=label,
+                    keep=3,
+                )
+                time.sleep(0.01)
 
-            remaining = sorted(backup_dir.glob("db.sqlite3.pre-*.sqlite3"))
+            remaining = sorted(backup_dir.glob("db.sqlite3.baseline-pre-*.sqlite3"))
             self.assertEqual(len(remaining), 3)
             self.assertNotIn(created[0], remaining)
+            self.assertIn(created[-1], remaining)
 
-            verify_conn = sqlite3.connect(str(created[-1]))
-            rows = verify_conn.execute("SELECT name FROM tenant_info").fetchall()
-            verify_conn.close()
-            self.assertEqual(rows, [("rainbond",)])
-
-    def test_skips_when_disk_space_insufficient(self):
+    def test_fails_nonzero_when_disk_space_zero_on_upgrade_but_allows_normal_restart(self):
         with tempfile.TemporaryDirectory() as tmp:
             db_path = Path(tmp) / "db.sqlite3"
-            conn = sqlite3.connect(str(db_path))
-            conn.execute("CREATE TABLE t (id INTEGER PRIMARY KEY)")
-            conn.commit()
-            conn.close()
+            backup_dir = Path(tmp) / "backups"
+            self._create_db(db_path)
 
-            fake_usage = SimpleNamespace(total=100, used=99, free=1)
-            with mock.patch("scripts.backup_sqlite_before_migrate.shutil.disk_usage", return_value=fake_usage):
-                self.assertIsNone(backup_sqlite_database(db_path=str(db_path), backup_dir=str(Path(tmp) / "backups")))
+            fake_zero = SimpleNamespace(total=100, used=100, free=0)
+            with mock.patch("scripts.backup_sqlite_before_migrate.shutil.disk_usage", return_value=fake_zero):
+                with self.assertRaises(BackupRequiredError):
+                    backup_sqlite_database(
+                        db_path=str(db_path),
+                        backup_dir=str(backup_dir),
+                        version_label="v6.13.2",
+                    )
+                with mock.patch.dict("os.environ", {
+                    "DB_TYPE": "sqlite",
+                    "SQLITE_DB_PATH": str(db_path),
+                    "SQLITE_BACKUP_DIR": str(backup_dir),
+                    "RELEASE_DESC": "v6.13.2",
+                }, clear=False):
+                    self.assertEqual(backup_cli_main([]), 1)
+
+            # Once an upgrade has succeeded and been marked verified, a normal restart
+            # on the same release must NOT fail even when disk headroom is zero.
+            created = backup_sqlite_database(
+                db_path=str(db_path),
+                backup_dir=str(backup_dir),
+                version_label="v6.13.2",
+            )
+            self.assertIsNotNone(created)
+            mark_migration_verified(
+                db_path=str(db_path),
+                backup_dir=str(backup_dir),
+                version_label="v6.13.2",
+            )
+            with mock.patch("scripts.backup_sqlite_before_migrate.shutil.disk_usage", return_value=fake_zero):
+                self.assertIsNone(
+                    backup_sqlite_database(
+                        db_path=str(db_path),
+                        backup_dir=str(backup_dir),
+                        version_label="v6.13.2",
+                    )
+                )
+                with mock.patch.dict("os.environ", {
+                    "DB_TYPE": "sqlite",
+                    "SQLITE_DB_PATH": str(db_path),
+                    "SQLITE_BACKUP_DIR": str(backup_dir),
+                    "RELEASE_DESC": "v6.13.2",
+                }, clear=False):
+                    self.assertEqual(backup_cli_main([]), 0)
+
+    def test_corrupted_pinned_baseline_fails_fast(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "db.sqlite3"
+            backup_dir = Path(tmp) / "backups"
+            self._create_db(db_path)
+
+            first = backup_sqlite_database(
+                db_path=str(db_path),
+                backup_dir=str(backup_dir),
+                version_label="v6.13.2",
+            )
+            self.assertIsNotNone(first)
+            first.write_bytes(b"corrupted-not-sqlite")
+            with self.assertRaises(BackupRequiredError):
+                backup_sqlite_database(
+                    db_path=str(db_path),
+                    backup_dir=str(backup_dir),
+                    version_label="v6.13.2",
+                )
 
 
 class SQLiteRawQueryCompatibilityTests(TestCase):
@@ -218,7 +337,7 @@ class SQLiteRawQueryCompatibilityTests(TestCase):
 
 
 class ExtractPreviousTargetsTests(TestCase):
-    def test_extracts_valid_previous_targets_or_falls_back_empty(self):
+    def test_extracts_valid_previous_targets_including_partial_failure(self):
         # Load extract_previous_targets directly without requiring full Django 5 bootstrap
         from console.services.online_upgrade_plan import PLANNING_COMPONENTS
         import re
@@ -246,12 +365,92 @@ class ExtractPreviousTargetsTests(TestCase):
             {"name": "rbd-worker", "target_image": "reg/rbd-worker:v2", "previous_image": "reg/rbd-worker:v1", "status": "Accepted"},
         ]
         self.assertEqual(extract(components, targets), {"rbd-api": "reg/rbd-api:v1", "rbd-worker": "reg/rbd-worker:v1"})
+
+        # Partial failure: 1 component patched with previous_image, 1 failed without previous_image -> MUST retain known previous_image!
+        partial_components = [
+            {"name": "rbd-api", "target_image": "reg/rbd-api:v2", "previous_image": "reg/rbd-api:v1", "status": "Accepted"},
+            {"name": "rbd-worker", "target_image": "reg/rbd-worker:v2", "status": "Failed", "message": "patch failed"},
+        ]
+        self.assertEqual(extract(partial_components, targets), {"rbd-api": "reg/rbd-api:v1"})
+
         # Missing previous_image on an older Core returns {} gracefully
         legacy_components = [
             {"name": "rbd-api", "target_image": "reg/rbd-api:v2", "status": "Accepted"},
             {"name": "rbd-worker", "target_image": "reg/rbd-worker:v2", "status": "Accepted"},
         ]
         self.assertEqual(extract(legacy_components, targets), {})
+
+    def test_region_client_upgrade_region_preserves_previous_image_on_502_partial_failure(self):
+        import json
+        from typing import Any, Dict, Optional
+
+        src = Path("www/apiclient/regionapi.py").read_text(encoding="utf-8")
+        start = src.index("    def upgrade_region(")
+        end = src.index("\n    def list_upgrade_status(")
+        method_src = "\n".join(line[4:] if line.startswith("    ") else line for line in src[start:end].splitlines())
+        ns: Dict[str, Any] = {"json": json, "Any": Any, "Dict": Dict, "Optional": Optional}
+        exec(method_src, ns)
+        upgrade_region = ns["upgrade_region"]
+
+        class _CallApiError(Exception):
+            def __init__(self, status, body):
+                super().__init__("api error")
+                self.status = status
+                self.body = body
+
+        class _CallApiFrequentError(_CallApiError):
+            pass
+
+        class _FakeClient:
+            CallApiError = _CallApiError
+            CallApiFrequentError = _CallApiFrequentError
+            default_headers: Dict[str, str] = {}
+
+            def _RegionInvokeApi__get_region_access_info(self, _tenant, _region):
+                return ("http://region.local", "tok")
+
+            def _set_headers(self, _token):
+                pass
+
+            def _post(self, _url, _headers, region=None, body=None):
+                raise _CallApiError(
+                    502,
+                    {
+                        "bean": {
+                            "success": False,
+                            "components": [
+                                {
+                                    "name": "rbd-api",
+                                    "target_image": "reg/rbd-api:v2",
+                                    "previous_image": "reg/rbd-api:v1",
+                                    "status": "Accepted",
+                                    "generation": 4,
+                                },
+                                {
+                                    "name": "rbd-worker",
+                                    "target_image": "reg/rbd-worker:v2",
+                                    "previous_image": "reg/rbd-worker:v1",
+                                    "status": "Failed",
+                                    "message": "patch failed",
+                                },
+                            ],
+                        },
+                        "list": ["rbd-worker: patch failed"],
+                    },
+                )
+
+        # Bind private helper name used in extracted function
+        fake = _FakeClient()
+        fake.__get_region_access_info = fake._RegionInvokeApi__get_region_access_info
+        # Replace name-mangled reference inside extracted standalone function
+        method_src_bound = method_src.replace("self.__get_region_access_info", "self._RegionInvokeApi__get_region_access_info")
+        ns2: Dict[str, Any] = {"json": json, "Any": Any, "Dict": Dict, "Optional": Optional}
+        exec(method_src_bound, ns2)
+        result = ns2["upgrade_region"](fake, "rainbond", {"rbd-api": "reg/rbd-api:v2", "rbd-worker": "reg/rbd-worker:v2"})
+        self.assertEqual(result["http_status"], 502)
+        comps = {c["name"]: c for c in result["bean"]["components"]}
+        self.assertEqual(comps["rbd-api"]["previous_image"], "reg/rbd-api:v1")
+        self.assertEqual(comps["rbd-worker"]["previous_image"], "reg/rbd-worker:v1")
 
 
 class SQLCompatScannerTests(TestCase):

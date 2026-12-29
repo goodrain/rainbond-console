@@ -4163,7 +4163,8 @@ class RegionInvokeApi(RegionApiBaseHttpClient):
                     "components": [{
                         key: value
                         for key, value in item.items()
-                        if key in ("name", "target_image", "status", "message", "generation") and isinstance(value, (str, int))
+                        if key in ("name", "target_image", "previous_image", "status", "message", "generation")
+                        and isinstance(value, (str, int))
                     } for item in components]
                 }
                 if isinstance(bean.get("preflight_code"), str):

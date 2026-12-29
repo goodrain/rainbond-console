@@ -35,14 +35,15 @@ def run_entrypoint_migration_pipeline(env: Dict[str, str], backend: str) -> None
         conn.execute("PRAGMA journal_mode = WAL;")
         conn.execute("PRAGMA synchronous = NORMAL;")
         conn.close()
+
+    _run_manage(["verify_required_schema", "--models-only"], env)
+    if backend == "sqlite":
         subprocess.run(
             [sys.executable, str(REPO_ROOT / "scripts" / "backup_sqlite_before_migrate.py")],
             cwd=str(REPO_ROOT),
             env=env,
             check=True,
         )
-
-    _run_manage(["verify_required_schema", "--models-only"], env)
     _run_manage(["makemigrations", "www"], env)
     _run_manage(["makemigrations", "console"], env)
     _run_manage(["repair_legacy_schema", "--apps", "authtoken,www,console", "--plan"], env)
@@ -52,6 +53,13 @@ def run_entrypoint_migration_pipeline(env: Dict[str, str], backend: str) -> None
     _run_manage(["migrate_oauth_identity_schema"], env)
     _run_manage(["migrate_service_recycle_fields"], env)
     _run_manage(["verify_required_schema"], env)
+    if backend == "sqlite":
+        subprocess.run(
+            [sys.executable, str(REPO_ROOT / "scripts" / "backup_sqlite_before_migrate.py"), "--mark-verified"],
+            cwd=str(REPO_ROOT),
+            env=env,
+            check=True,
+        )
 
 
 def run_in_process_smoke(env: Dict[str, str], backend: str) -> None:
@@ -129,7 +137,7 @@ RainbondCenterApp.objects.create(
 )
 
 # 2. Exercise fixed raw-SQL paths directly against the real migrated SQLite/MySQL DB
-team_perms = perms_repo.get_user_team_perms("88", "smoke-tenant-1", -1)
+team_perms = perms_repo.get_user_team_perm_codes("88", "smoke-tenant-1", -1)
 assert team_perms == [20001], f"unexpected team_perms: {team_perms}"
 all_perms = perms_repo.get_user_team_all_perms("88", "smoke-tenant-1")
 assert all_perms["global_perms"] == [20001], f"unexpected all_perms: {all_perms}"
@@ -189,7 +197,7 @@ def main() -> int:
         env["RAINBOND_ERROR_REPORTING_DISABLED"] = "1"
         env["DJANGO_SETTINGS_MODULE"] = "goodrain_web.settings"
         env["DATA_DIR"] = str(tmp_dir)
-        env["RELEASE_DESC"] = "v6.13.2-ci-smoke"
+        env["RELEASE_DESC"] = "v6.13.1-ci-smoke"
 
         if args.backend == "sqlite":
             env["DB_TYPE"] = "sqlite"
@@ -206,15 +214,16 @@ def main() -> int:
         print("=== Pass 2: seed data + raw-SQL & HTTP smoke ({0}) ===".format(args.backend), flush=True)
         run_in_process_smoke(env, args.backend)
 
-        # Pass 3: repeat full entrypoint.sh pipeline on populated DB + persisted PVC migrations
+        # Pass 3: repeat full entrypoint.sh pipeline on populated DB + persisted PVC migrations (new release)
+        env["RELEASE_DESC"] = "v6.13.2-ci-smoke"
         print("=== Pass 3: restart / re-upgrade idempotency ({0}) ===".format(args.backend), flush=True)
         run_entrypoint_migration_pipeline(env, args.backend)
 
         if args.backend == "sqlite":
-            backups = list((tmp_dir / "backups").glob("db.sqlite3.pre-*.sqlite3"))
+            backups = list((tmp_dir / "backups").glob("db.sqlite3.baseline-pre-*.sqlite3"))
             if not backups:
-                raise RuntimeError("expected pre-migration SQLite backup to be created on Pass 3")
-            print("Verified SQLite hot backup:", backups[-1].name, flush=True)
+                raise RuntimeError("expected pre-upgrade SQLite baseline backup to be created on Pass 3")
+            print("Verified SQLite hot baseline backup:", backups[-1].name, flush=True)
 
         print("Console upgrade smoke gate PASSED for backend:", args.backend, flush=True)
         return 0

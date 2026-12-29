@@ -90,7 +90,7 @@ def upgrade_region_result(response: Any, targets: dict) -> Tuple[bool, list, str
 
 
 def extract_previous_targets(components: Any, targets: Dict[str, str]) -> Dict[str, str]:
-    """Extract verified pre-upgrade component images for optional rollback."""
+    """Extract verified pre-upgrade component images, including partial failures."""
     if not isinstance(components, list) or not isinstance(targets, dict) or not targets:
         return {}
     previous: Dict[str, str] = {}
@@ -99,9 +99,10 @@ def extract_previous_targets(components: Any, targets: Dict[str, str]) -> Dict[s
             continue
         name = item.get("name")
         prev_image = item.get("previous_image")
-        if isinstance(name, str) and name in targets and isinstance(prev_image, str) and prev_image:
+        if (isinstance(name, str) and name in targets and isinstance(prev_image, str) and prev_image
+                and valid_online_upgrade_targets({name: prev_image})):
             previous[name] = prev_image
-    return previous if len(previous) == len(targets) and valid_online_upgrade_targets(previous) else {}
+    return previous
 
 
 def upgrade_plan_response(region_names: List[str], plans: List[dict]) -> Response:

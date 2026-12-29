@@ -1,5 +1,8 @@
 #!/bin/bash
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SQLITE_DB_FILE="${SQLITE_DB_PATH:-/app/data/db.sqlite3}"
+
 RED='\033[0;31m'
 GREEN='\033[32;1m'
 YELLOW='\033[33;1m'
@@ -14,7 +17,7 @@ function database_empty() {
     fi
     return 1 # Database is not empty
   else
-    tables=$(sqlite3 /app/data/db.sqlite3 "SELECT count(*) FROM sqlite_master WHERE type='table';")
+    tables=$(sqlite3 "${SQLITE_DB_FILE}" "SELECT count(*) FROM sqlite_master WHERE type='table';")
     if [ "$tables" -eq 0 ]; then
       return 0 # Database is empty
     fi
@@ -34,7 +37,7 @@ function init_database() {
       fi
     done
   else
-    sqlite3 /app/data/db.sqlite3 "PRAGMA busy_timeout = 30000; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;"
+    sqlite3 "${SQLITE_DB_FILE}" "PRAGMA busy_timeout = 30000; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;"
   fi
 
   # Model registration must be complete before makemigrations can infer deletions.
@@ -43,9 +46,12 @@ function init_database() {
     exit 1
   fi
 
-  # Snapshot existing standalone SQLite DB before any migration mutates schema.
+  # Capture and verify a pinned pre-upgrade baseline before any migration mutates schema.
   if [ "${DB_TYPE}" != "mysql" ]; then
-    python scripts/backup_sqlite_before_migrate.py
+    if ! python "${SCRIPT_DIR}/scripts/backup_sqlite_before_migrate.py"; then
+      echo -e "${RED}ERROR: failed to secure verified pre-upgrade SQLite baseline backup${NC}"
+      exit 1
+    fi
   fi
 
   # Initialize database schema
@@ -85,6 +91,9 @@ function init_database() {
   if ! python manage.py verify_required_schema; then
     echo -e "${RED}ERROR: required database schema is incomplete${NC}"
     exit 1
+  fi
+  if [ "${DB_TYPE}" != "mysql" ]; then
+    python "${SCRIPT_DIR}/scripts/backup_sqlite_before_migrate.py" --mark-verified || true
   fi
   echo -e "${GREEN}INFO: Database initialization completed${NC}"
 }
