@@ -1,16 +1,397 @@
 """Build per-region upgrade targets from explicit read-only Core inventory."""
+import json
 import re
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 REQUIRED_COMPONENTS = frozenset(("rbd-api", "rbd-worker", "rbd-chaos"))
 OPTIONAL_UI = "rbd-app-ui"
 PLANNING_COMPONENTS = REQUIRED_COMPONENTS | {OPTIONAL_UI, "rbd-mq"}
+SUPERVISOR_ACTIVE_PHASES = frozenset(("CandidateVerifying", "RollingOut", "Observing", "AutoRollingBack"))
+SUPERVISOR_RETRYABLE_FAILED_PHASES = frozenset(("AbortedBeforeCutover", "RolledBack"))
 
 
 class UpgradePlanningError(ValueError):
     def __init__(self, code: str, message: str) -> None:
         super().__init__(message)
         self.code = code
+
+
+class RetryScopeError(ValueError):
+    def __init__(self, code: str, message: str, status: int = 409) -> None:
+        super().__init__(message)
+        self.code = code
+        self.status = status
+
+
+def extract_submission_batch_id(record: Any) -> str:
+    """Return the canonical execution batch identifier for the latest submission."""
+    if not isinstance(record, dict):
+        return ""
+    sub = record.get("submission")
+    if not isinstance(sub, dict):
+        return ""
+    raw_batch = sub.get("batch_id")
+    if isinstance(raw_batch, str) and raw_batch.strip():
+        return raw_batch.strip()
+    raw_submitted_at = sub.get("submitted_at")
+    if isinstance(raw_submitted_at, str) and raw_submitted_at.strip():
+        return raw_submitted_at.strip()
+    return ""
+
+
+def parse_confirmed_retry_regions(raw_value: Any) -> Optional[List[str]]:
+    """Parse optional user-confirmed retry region list from header or query param.
+
+    Returns None when omitted/empty (legacy UI compatibility); raises RetryScopeError(400)
+    when explicitly provided but malformed.
+    """
+    if raw_value is None:
+        return None
+    items: Any
+    if isinstance(raw_value, str):
+        stripped = raw_value.strip()
+        if not stripped:
+            return None
+        if stripped.startswith("["):
+            try:
+                items = json.loads(stripped)
+            except ValueError:
+                raise RetryScopeError("INVALID_RETRY_REGIONS", "确认重试的集群名单格式无效", status=400)
+        else:
+            items = [part.strip() for part in stripped.split(",")]
+    elif isinstance(raw_value, (list, tuple)):
+        items = list(raw_value)
+    else:
+        raise RetryScopeError("INVALID_RETRY_REGIONS", "确认重试的集群名单格式无效", status=400)
+
+    if not isinstance(items, list) or not items:
+        raise RetryScopeError("INVALID_RETRY_REGIONS", "确认重试的集群名单不能为空", status=400)
+    cleaned: List[str] = []
+    seen: Set[str] = set()
+    for entry in items:
+        if not isinstance(entry, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", entry) or entry in seen:
+            raise RetryScopeError("INVALID_RETRY_REGIONS", "确认重试的集群名单包含无效或重复集群", status=400)
+        seen.add(entry)
+        cleaned.append(entry)
+    return cleaned
+
+
+def classify_live_region_upgrade_status(
+    response: Any,
+    targets: Dict[str, str],
+    expected_upgrade_id: str = "",
+) -> str:
+    """Classify one cluster's live upgrade response strictly into:
+    'completed' | 'upgrading' | 'failed' | 'conflict' | 'rollback_failed' | 'unknown'.
+
+    - Active watchdog phases always block retry ('conflict' if upgrade_id differs,
+      otherwise 'upgrading' even when expected_upgrade_id is absent after a lost submit reply).
+    - Incomplete rollback ('RollbackFailed') returns 'rollback_failed' (never auto-retried).
+    - A mismatched supervisor upgrade_id returns 'conflict' instead of trusting list rows.
+    - When using component status rows, 'Upgrading' takes precedence over 'Failed'.
+    - Empty lists, missing components, mismatched target images, malformed payloads,
+      or transport errors return 'unknown'.
+    """
+    if not isinstance(response, dict) or not isinstance(targets, dict) or not targets:
+        return "unknown"
+
+    expected_uid = expected_upgrade_id.strip() if isinstance(expected_upgrade_id, str) else ""
+    bean = response.get("bean")
+    if isinstance(bean, dict):
+        sup_state = bean.get("supervisor_state")
+        if isinstance(sup_state, dict):
+            raw_obs_uid = sup_state.get("upgrade_id")
+            obs_uid = raw_obs_uid.strip() if isinstance(raw_obs_uid, str) else ""
+            raw_phase = sup_state.get("phase")
+            phase = raw_phase.strip() if isinstance(raw_phase, str) else ""
+
+            uid_conflict = bool(expected_uid and obs_uid and obs_uid != expected_uid)
+            if phase == "RollbackFailed":
+                return "conflict" if uid_conflict else "rollback_failed"
+            if phase in SUPERVISOR_ACTIVE_PHASES:
+                return "conflict" if uid_conflict else "upgrading"
+            if uid_conflict:
+                return "conflict"
+            if expected_uid and obs_uid == expected_uid and phase:
+                if phase in SUPERVISOR_RETRYABLE_FAILED_PHASES:
+                    return "failed"
+                if phase == "Completed":
+                    return "completed"
+
+    items = response.get("list")
+    if not isinstance(items, list) or not items:
+        return "unknown"
+
+    by_name: Dict[str, Dict[str, Any]] = {}
+    for item in items:
+        if not isinstance(item, dict):
+            return "unknown"
+        name = item.get("name")
+        if not isinstance(name, str) or not name or name in by_name:
+            return "unknown"
+        by_name[name] = item
+
+    statuses: List[str] = []
+    for cname, timg in targets.items():
+        obs = by_name.get(cname)
+        if not isinstance(obs, dict):
+            return "unknown"
+        obs_status = obs.get("status")
+        if obs_status not in ("Completed", "Upgrading", "Failed"):
+            return "unknown"
+        if "target_image" in obs and obs.get("target_image") != timg:
+            return "unknown"
+        statuses.append(obs_status)
+
+    if any(s == "Upgrading" for s in statuses):
+        return "upgrading"
+    if any(s == "Failed" for s in statuses):
+        return "failed"
+    if statuses and all(s == "Completed" for s in statuses):
+        return "completed"
+    return "unknown"
+
+
+def resolve_retry_failed_regions(
+    active_rec: Any,
+    original_targets: Dict[str, str],
+    current_region_names: List[str],
+    client: Any,
+    target_version: str = "",
+    expected_record_id: str = "",
+    confirmed_retry_regions: Optional[List[str]] = None,
+    expected_batch_id: str = "",
+    max_verify_attempts: int = 2,
+) -> Dict[str, Any]:
+    """Determine the strictly scoped set of failed regions to retry for an active task.
+
+    Verifies live status for every cluster in the recorded task (including regions whose
+    earlier submit response was lost), separates confirmed failures, active rollouts,
+    completed clusters, incomplete rollbacks, task conflicts, and temporarily unverifiable
+    clusters. When confirmed_retry_regions is supplied by the UI, requires exact match
+    without silently adding newly failed clusters.
+    """
+    prev_sub = active_rec.get("submission") if isinstance(active_rec, dict) else None
+    prev_regions = prev_sub.get("regions") if isinstance(prev_sub, dict) else None
+    if (not isinstance(active_rec, dict)
+            or active_rec.get("status") not in ("partial_failed", "upgrading")
+            or not isinstance(prev_regions, list)):
+        raise RetryScopeError(
+            "RETRY_FAILED_NO_ACTIVE_RECORD",
+            "未找到匹配的活跃升级记录，无法执行仅重试失败集群，已拦截以避免重复更新全部集群",
+        )
+
+    if active_rec.get("original_targets") != original_targets:
+        raise RetryScopeError(
+            "RETRY_FAILED_TASK_MISMATCH",
+            "当前活跃升级任务的目标组件镜像已变化，无法执行仅重试失败集群，请刷新页面核实",
+        )
+
+    rec_id_raw = active_rec.get("record_id")
+    record_id = rec_id_raw.strip() if isinstance(rec_id_raw, str) else ""
+    if expected_record_id and (not record_id or record_id != expected_record_id.strip()):
+        raise RetryScopeError(
+            "RETRY_FAILED_TASK_MISMATCH",
+            "重试请求对应的升级任务已变化，请刷新页面核实后再操作",
+        )
+
+    rec_ver_raw = active_rec.get("version")
+    record_version = rec_ver_raw.strip() if isinstance(rec_ver_raw, str) else ""
+    if target_version and record_version and record_version != target_version.strip():
+        raise RetryScopeError(
+            "RETRY_FAILED_TASK_MISMATCH",
+            "当前活跃升级任务的目标版本已变化，请刷新页面核实后再操作",
+        )
+
+    current_batch_id = extract_submission_batch_id(active_rec)
+    if expected_batch_id:
+        if not current_batch_id or current_batch_id != expected_batch_id.strip():
+            raise RetryScopeError(
+                "RETRY_FAILED_BATCH_MISMATCH",
+                "当前升级任务的执行批次已变化，请刷新页面核实最新结果后重新确认",
+            )
+    elif current_batch_id:
+        raise RetryScopeError(
+            "RETRY_FAILED_BATCH_REQUIRED",
+            "缺少打开确认窗口时的执行批次标识，请刷新页面核实最新结果后重新确认",
+        )
+
+    raw_expected = active_rec.get("expected_regions")
+    if (not isinstance(raw_expected, list) or not raw_expected
+            or any(not isinstance(r, str) or not r.strip() for r in raw_expected)
+            or len(set(raw_expected)) != len(raw_expected)):
+        raise RetryScopeError(
+            "RETRY_FAILED_NO_ACTIVE_RECORD",
+            "活跃升级记录缺少有效的集群名单，已拦截以避免误扩大重试范围",
+        )
+    task_region_names: List[str] = list(raw_expected)
+    task_region_set = set(task_region_names)
+    current_region_set = set(current_region_names)
+
+    if confirmed_retry_regions is not None:
+        out_of_scope = [r for r in confirmed_retry_regions if r not in task_region_set]
+        if out_of_scope:
+            raise RetryScopeError(
+                "RETRY_FAILED_SCOPE_CHANGED",
+                "确认重试的集群（{0}）不在原升级任务范围内，请刷新页面重新确认".format("、".join(out_of_scope)),
+            )
+
+    prev_by_name: Dict[str, Dict[str, Any]] = {
+        item["region_name"]: dict(item)
+        for item in prev_regions
+        if isinstance(item, dict) and isinstance(item.get("region_name"), str)
+    }
+    plan_by_name: Dict[str, Dict[str, Any]] = {}
+    raw_plan = active_rec.get("plan")
+    if isinstance(raw_plan, dict) and isinstance(raw_plan.get("regions"), list):
+        for pitem in raw_plan["regions"]:
+            if isinstance(pitem, dict) and isinstance(pitem.get("region_name"), str):
+                plan_by_name[pitem["region_name"]] = pitem
+
+    retry_subset: List[str] = []
+    preserved_succeeded: Dict[str, Dict[str, Any]] = {}
+    retry_evidence: Dict[str, str] = {}
+    unconfirmed_regions: List[str] = []
+    conflict_regions: List[str] = []
+    rollback_incomplete_regions: List[str] = []
+    missing_regions: List[str] = []
+
+    for rname in task_region_names:
+        prev_item = prev_by_name.get(rname)
+        plan_item = plan_by_name.get(rname, {})
+        raw_rtargets = (
+            prev_item.get("targets")
+            if isinstance(prev_item, dict) and isinstance(prev_item.get("targets"), dict) and prev_item.get("targets")
+            else plan_item.get("targets")
+        )
+        rtargets: Dict[str, str] = (
+            dict(raw_rtargets)
+            if isinstance(raw_rtargets, dict) and raw_rtargets
+            else dict(original_targets)
+        )
+        raw_uid = prev_item.get("upgrade_id") if isinstance(prev_item, dict) else ""
+        expected_uid = raw_uid if isinstance(raw_uid, str) else ""
+
+        if rname not in current_region_set:
+            if isinstance(prev_item, dict) and prev_item.get("success") is False:
+                missing_regions.append(rname)
+            else:
+                unconfirmed_regions.append(rname)
+            continue
+
+        state = "unknown"
+        attempts = max(1, int(max_verify_attempts))
+        for _ in range(attempts):
+            try:
+                live_resp = client.list_upgrade_status(rname, targets=rtargets, planning=True)
+            except Exception:
+                state = "unknown"
+            else:
+                state = classify_live_region_upgrade_status(
+                    live_resp,
+                    rtargets,
+                    expected_upgrade_id=expected_uid,
+                )
+            if state != "unknown":
+                break
+
+        if state == "conflict":
+            conflict_regions.append(rname)
+        elif state == "rollback_failed":
+            rollback_incomplete_regions.append(rname)
+        elif state == "failed":
+            retry_subset.append(rname)
+            retry_evidence[rname] = "live_failed"
+        elif state in ("completed", "upgrading"):
+            if isinstance(prev_item, dict) and prev_item.get("success") is True:
+                preserved_succeeded[rname] = prev_item
+            else:
+                preserved_succeeded[rname] = {
+                    "region_name": rname,
+                    "targets": rtargets,
+                    "previous_targets": (
+                        dict(prev_item.get("previous_targets", {}))
+                        if isinstance(prev_item, dict) and isinstance(prev_item.get("previous_targets"), dict)
+                        else {}
+                    ),
+                    "namespace": plan_item.get("namespace", "rbd-system"),
+                    "omitted_components": list(plan_item.get("omitted_components", [])),
+                    "phase": "submit",
+                    "success": True,
+                    "components": [{
+                        "name": cname,
+                        "target_image": timg,
+                        "status": "Accepted",
+                    } for cname, timg in rtargets.items()],
+                    "error": "",
+                    "http_status": 200,
+                    "preflight_code": "",
+                }
+        else:
+            unconfirmed_regions.append(rname)
+
+    if conflict_regions:
+        raise RetryScopeError(
+            "RETRY_FAILED_TASK_CONFLICT",
+            "集群 {0} 当前任务编号已变化或正在执行其他升级任务，已安全中止本次重试，请刷新页面核实".format(
+                "、".join(conflict_regions)
+            ),
+        )
+
+    if rollback_incomplete_regions:
+        raise RetryScopeError(
+            "RETRY_FAILED_ROLLBACK_INCOMPLETE",
+            "集群 {0} 的回退尚未完成，不能直接重升，请先核实回退恢复状态".format(
+                "、".join(rollback_incomplete_regions)
+            ),
+        )
+
+    if unconfirmed_regions:
+        raise RetryScopeError(
+            "RETRY_FAILED_REGION_STATUS_UNKNOWN",
+            "集群 {0} 状态暂时无法确认，为避免重复升级已成功或仍在升级的集群，已安全中止本次重试，请刷新页面核实后再试".format(
+                "、".join(unconfirmed_regions)
+            ),
+        )
+
+    if missing_regions:
+        raise RetryScopeError(
+            "RETRY_FAILED_REGION_MISSING",
+            "待重试的失败集群已不在当前企业集群列表中（{0}），请刷新页面核实后再操作".format(
+                "、".join(missing_regions)
+            ),
+        )
+
+    if not retry_subset:
+        raise RetryScopeError(
+            "NO_FAILED_REGIONS_TO_RETRY",
+            "当前所有集群均已完成或正在正常滚动，没有需要重试的失败集群",
+        )
+
+    if confirmed_retry_regions is not None and set(retry_subset) != set(confirmed_retry_regions):
+        raise RetryScopeError(
+            "RETRY_FAILED_SCOPE_CHANGED",
+            "失败集群名单已变化（当前失败: {0}，确认名单: {1}），已中止重试，请刷新页面重新确认".format(
+                "、".join(retry_subset),
+                "、".join(confirmed_retry_regions),
+            ),
+        )
+
+    submission_batch_id = current_batch_id
+    raw_rb_hist = active_rec.get("rollback_history")
+    rollback_history_count = len(raw_rb_hist) if isinstance(raw_rb_hist, list) else 0
+
+    return {
+        "task_region_names": task_region_names,
+        "retry_subset": retry_subset,
+        "preserved_succeeded": preserved_succeeded,
+        "retry_evidence": retry_evidence,
+        "prev_by_name": prev_by_name,
+        "record_id": record_id,
+        "record_version": record_version,
+        "submission_batch_id": submission_batch_id,
+        "rollback_history_count": rollback_history_count,
+    }
 
 
 def validate_planning_metadata(response: Any,

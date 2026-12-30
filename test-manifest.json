@@ -10373,44 +10373,6 @@
       "status": "active"
     },
     {
-      "id": "console.oauth.feishu-console-integration",
-      "title": "Feishu console login binding and trusted mailbox provisioning",
-      "title_zh": "飞书控制台登录绑定及可信企业邮箱建号",
-      "interface_type": "workflow",
-      "interface": "console.views.oauth_identity.OAuthIdentityComplete.post",
-      "code_paths": [
-        "console/utils/oauth/feishu_api.py",
-        "console/views/oauth_identity.py",
-        "console/services/oauth_identity_accounts.py"
-      ],
-      "tests": [
-        {
-          "path": "console/tests/utils/feishu_api_test.py",
-          "selector": "FeishuConsoleIntegrationTests"
-        }
-      ],
-      "test_type": "integration",
-      "status": "active"
-    },
-    {
-      "id": "console.oauth.feishu-oauth",
-      "title": "Feishu fixed OAuth endpoint and tenant-checked identity mapping",
-      "title_zh": "飞书固定端点认证和企业身份校验",
-      "interface_type": "package_function",
-      "interface": "console.utils.oauth.feishu_api.FeishuApi.exchange_identity",
-      "code_paths": [
-        "console/utils/oauth/feishu_api.py"
-      ],
-      "tests": [
-        {
-          "path": "console/tests/utils/feishu_api_test.py",
-          "selector": "FeishuApiTests"
-        }
-      ],
-      "test_type": "integration",
-      "status": "active"
-    },
-    {
       "id": "console.oauth.custom-oauth2",
       "title": "Custom OAuth 2.0 configurable service base URL and endpoint paths",
       "title_zh": "自定义 OAuth 2.0 服务地址与自定义路径授权登录",
@@ -10443,6 +10405,44 @@
         {
           "path": "console/tests/utils/custom_oauth_api_test.py",
           "selector": "CustomOAuthRepoPersistenceTests"
+        }
+      ],
+      "test_type": "integration",
+      "status": "active"
+    },
+    {
+      "id": "console.oauth.feishu-console-integration",
+      "title": "Feishu console login binding and trusted mailbox provisioning",
+      "title_zh": "飞书控制台登录绑定及可信企业邮箱建号",
+      "interface_type": "workflow",
+      "interface": "console.views.oauth_identity.OAuthIdentityComplete.post",
+      "code_paths": [
+        "console/utils/oauth/feishu_api.py",
+        "console/views/oauth_identity.py",
+        "console/services/oauth_identity_accounts.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/utils/feishu_api_test.py",
+          "selector": "FeishuConsoleIntegrationTests"
+        }
+      ],
+      "test_type": "integration",
+      "status": "active"
+    },
+    {
+      "id": "console.oauth.feishu-oauth",
+      "title": "Feishu fixed OAuth endpoint and tenant-checked identity mapping",
+      "title_zh": "飞书固定端点认证和企业身份校验",
+      "interface_type": "package_function",
+      "interface": "console.utils.oauth.feishu_api.FeishuApi.exchange_identity",
+      "code_paths": [
+        "console/utils/oauth/feishu_api.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/utils/feishu_api_test.py",
+          "selector": "FeishuApiTests"
         }
       ],
       "test_type": "integration",
@@ -14530,6 +14530,53 @@
         {
           "path": "console/tests/upgrade_result_test.py",
           "selector": "UpgradeResultTests"
+        }
+      ],
+      "test_type": "regression",
+      "status": "active"
+    },
+    {
+      "id": "console.upgrade.retry-failed-scope-safety",
+      "title": "Restrict failed-region retry scope to evidenced failures and preserve task rollback history",
+      "title_zh": "Restrict failed-region retry scope to evidenced failures and preserve task rollback history",
+      "interface_type": "service_method",
+      "interface": "console.services.online_upgrade_plan.resolve_retry_failed_regions",
+      "code_paths": [
+        "console/services/online_upgrade_plan.py",
+        "console/services/online_upgrade_record.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/sqlite_upgrade_safety_test.py",
+          "selector": "RetryFailedScopeSafetyTests::test_classify_live_status_separates_failed_upgrading_completed_and_unknown"
+        },
+        {
+          "path": "console/tests/sqlite_upgrade_safety_test.py",
+          "selector": "RetryFailedScopeSafetyTests::test_resolve_retry_scope_handles_transient_timeout_empty_list_upgrading_and_new_clusters"
+        },
+        {
+          "path": "console/tests/sqlite_upgrade_safety_test.py",
+          "selector": "RetryFailedScopeSafetyTests::test_retry_claim_submission_validates_task_change_and_preserves_rollback_history"
+        }
+      ],
+      "test_type": "regression",
+      "status": "active"
+    },
+    {
+      "id": "console.upgrade.retry-failed-view-scope",
+      "title": "Prevent UpgradeView failed-region retry from resubmitting completed, upgrading, unknown, or new clusters",
+      "title_zh": "Prevent UpgradeView failed-region retry from resubmitting completed, upgrading, unknown, or new clusters",
+      "interface_type": "view_endpoint",
+      "interface": "POST /console/update?retry_failed_only=true",
+      "code_paths": [
+        "console/views/upgrade.py",
+        "console/services/online_upgrade_plan.py",
+        "console/services/online_upgrade_record.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/online_upgrade_plan_test.py",
+          "selector": "OnlineUpgradePlanningTests::test_retry_failed_only_view_never_resubmits_completed_upgrading_unknown_or_new_cluster"
         }
       ],
       "test_type": "regression",

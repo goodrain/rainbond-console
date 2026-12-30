@@ -758,6 +758,8 @@
 | console.upgrade.region-protocol | Preserve partial region upgrade receipts and forward explicit status targets | active | regression | RegionInvokeApi.upgrade_region/list_upgrade_status | console/tests/upgrade_result_test.py::UpgradeRegionProtocolTests |
 | console.upgrade.region-target-planning | Observe every region before planning optional UI omission and submitting online upgrades | active | integration | GET /console/update?planning=true; POST /console/update; regional upgrade status | console/tests/online_upgrade_plan_test.py::OnlineUpgradePlanningTests |
 | console.upgrade.result-propagation | 跨区域聚合在线升级失败且不误报滚动完成 | active | regression | POST /console/update; GET /console/update/regions/<region_name>/status | console/tests/upgrade_result_test.py::UpgradeResultTests |
+| console.upgrade.retry-failed-scope-safety | Restrict failed-region retry scope to evidenced failures and preserve task rollback history | active | regression | console.services.online_upgrade_plan.resolve_retry_failed_regions | console/tests/sqlite_upgrade_safety_test.py::RetryFailedScopeSafetyTests::test_classify_live_status_separates_failed_upgrading_completed_and_unknown<br>console/tests/sqlite_upgrade_safety_test.py::RetryFailedScopeSafetyTests::test_resolve_retry_scope_handles_transient_timeout_empty_list_upgrading_and_new_clusters<br>console/tests/sqlite_upgrade_safety_test.py::RetryFailedScopeSafetyTests::test_retry_claim_submission_validates_task_change_and_preserves_rollback_history |
+| console.upgrade.retry-failed-view-scope | Prevent UpgradeView failed-region retry from resubmitting completed, upgrading, unknown, or new clusters | active | regression | POST /console/update?retry_failed_only=true | console/tests/online_upgrade_plan_test.py::OnlineUpgradePlanningTests::test_retry_failed_only_view_never_resubmits_completed_upgrading_unknown_or_new_cluster |
 | console.upgrade.transport-outcomes | 真实HTTP解码与企业权限链保留升级预检及输入错误 | active | integration | RegionInvokeApi.upgrade_region -> UpgradeView.post/get/dispatch | console/tests/upgrade_transport_test.py::UpgradeTransportOutcomeTests<br>console/tests/upgrade_transport_test.py::UpgradeDispatchAccessTests |
 | console.url.path-legal | 校验路径是否满足 URL 路径合法性规则 | active | regression | console.utils.urlutil.is_path_legal | console/tests/utils/urlutil_test.py::UrlUtilTests.test_is_path_legal |
 | console.url.query-build | 根据基础路径和参数构建 GET URL | active | regression | console.utils.urlutil.set_get_url | console/tests/utils/urlutil_test.py::UrlUtilTests.test_set_get_url |
@@ -8408,6 +8410,26 @@
 - 业务入口: `POST /console/update; GET /console/update/regions/<region_name>/status`
 - 代码路径: `console/views/upgrade.py`
 - 测试路径: `console/tests/upgrade_result_test.py::UpgradeResultTests`
+
+### Restrict failed-region retry scope to evidenced failures and preserve task rollback history
+
+- Capability ID: `console.upgrade.retry-failed-scope-safety`
+- 状态: `active`
+- 测试类型: `regression`
+- 接口类型: `service_method`
+- 业务入口: `console.services.online_upgrade_plan.resolve_retry_failed_regions`
+- 代码路径: `console/services/online_upgrade_plan.py`, `console/services/online_upgrade_record.py`
+- 测试路径: `console/tests/sqlite_upgrade_safety_test.py::RetryFailedScopeSafetyTests::test_classify_live_status_separates_failed_upgrading_completed_and_unknown`, `console/tests/sqlite_upgrade_safety_test.py::RetryFailedScopeSafetyTests::test_resolve_retry_scope_handles_transient_timeout_empty_list_upgrading_and_new_clusters`, `console/tests/sqlite_upgrade_safety_test.py::RetryFailedScopeSafetyTests::test_retry_claim_submission_validates_task_change_and_preserves_rollback_history`
+
+### Prevent UpgradeView failed-region retry from resubmitting completed, upgrading, unknown, or new clusters
+
+- Capability ID: `console.upgrade.retry-failed-view-scope`
+- 状态: `active`
+- 测试类型: `regression`
+- 接口类型: `view_endpoint`
+- 业务入口: `POST /console/update?retry_failed_only=true`
+- 代码路径: `console/views/upgrade.py`, `console/services/online_upgrade_plan.py`, `console/services/online_upgrade_record.py`
+- 测试路径: `console/tests/online_upgrade_plan_test.py::OnlineUpgradePlanningTests::test_retry_failed_only_view_never_resubmits_completed_upgrading_unknown_or_new_cluster`
 
 ### 真实HTTP解码与企业权限链保留升级预检及输入错误
 

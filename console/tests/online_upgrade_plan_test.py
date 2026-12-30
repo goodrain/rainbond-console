@@ -359,3 +359,467 @@ class OnlineUpgradePlanningTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data["data"]["target_planning"], payload["bean"]["target_planning"])
         self.assertEqual(parse_qs(urlsplit(raw.call_args.args[0]).query)["planning"], ["true"])
+
+    def _run_retry_scenario(
+        self,
+        retry_read_fn,
+        retry_regions=None,
+        retry_version="6.13.3",
+        mutate_record_before_retry=None,
+        mutate_record_during_plan=None,
+        retry_record_id=None,
+        confirmed_retry_regions=None,
+        retry_batch_id=None,
+    ):
+        import os
+        import tempfile
+        import uuid
+        from console.services.online_upgrade_record import UpgradeRecordStore
+        from console.tests.upgrade_planning_fixtures import accepted_upgrade_receipt, managed_planning_response
+
+        targets = dict(TARGETS)
+        submitted = []
+        isolated_eid = "retry-scope-" + uuid.uuid4().hex[:10]
+        orig_user = self.view.user
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.dict(os.environ, {"PLATFORM_UPGRADE_RECORD_DIR": tmp, "DB_TYPE": "mysql"}):
+            store = UpgradeRecordStore()
+            store._db_table_usable = mock.Mock(return_value=False)
+            store._load_db_record = mock.Mock(return_value=None)
+            self.view.user = SimpleNamespace(enterprise_id=isolated_eid)
+            try:
+                with mock.patch.object(upgrade_view, "upgrade_record_store", store), \
+                        mock.patch.object(upgrade_view.region_repo, "get_regions_by_enterprise_id") as get_regions, \
+                        mock.patch.object(upgrade_view.region_api, "list_upgrade_status") as list_status, \
+                        mock.patch.object(upgrade_view.region_api, "upgrade_region") as upgrade_region:
+                    get_regions.return_value = [SimpleNamespace(region_name=n) for n in ("A", "B")]
+
+                    def first_read(region_name, targets=None, planning=False):
+                        resp = managed_planning_response()
+                        resp["bean"]["preflight"] = {"status": "pass", "ready": True, "checks": []}
+                        resp["list"] = [
+                            {
+                                "name": n,
+                                "current_image": img.replace(":v6.13", ":v6.12"),
+                                "target_image": img,
+                                "status": "Failed",
+                            }
+                            for n, img in targets.items()
+                        ]
+                        return resp
+
+                    def first_upgrade(region_name, target_map, **kwargs):
+                        submitted.append(region_name)
+                        if region_name == "B":
+                            raise TimeoutError("response lost after submission")
+                        receipt = accepted_upgrade_receipt(target_map)
+                        if region_name == "A":
+                            receipt["bean"]["upgrade_id"] = "a-old"
+                        return receipt
+
+                    list_status.side_effect = first_read
+                    upgrade_region.side_effect = first_upgrade
+                    req1 = SimpleNamespace(
+                        data=dict(targets),
+                        META={"HTTP_X_UPGRADE_VERSION": "6.13.3"},
+                        query_params={},
+                    )
+                    first_res = self.view.post(req1)
+                    self.assertEqual(first_res.status_code, 502)
+                    self.assertEqual(submitted, ["A", "B"])
+                    initial_rec = store.load_latest(isolated_eid)
+                    initial_snapshot = dict(initial_rec["pre_upgrade_snapshot"]["regions"])
+                    initial_batch_id = initial_rec["submission"]["batch_id"]
+
+                    if mutate_record_before_retry is not None:
+                        mutate_record_before_retry(store, isolated_eid)
+
+                    submitted.clear()
+                    get_regions.return_value = [
+                        SimpleNamespace(region_name=n) for n in (retry_regions or ("A", "B"))
+                    ]
+
+                    def retry_read_wrapper(region_name, targets=None, planning=False):
+                        result = retry_read_fn(region_name, targets=targets, planning=planning)
+                        if mutate_record_during_plan is not None:
+                            mutate_record_during_plan(store, isolated_eid, region_name)
+                        return result
+
+                    def retry_upgrade(region_name, target_map, **kwargs):
+                        submitted.append(region_name)
+                        return accepted_upgrade_receipt(target_map)
+
+                    list_status.side_effect = retry_read_wrapper
+                    upgrade_region.side_effect = retry_upgrade
+                    meta = {
+                        "HTTP_X_UPGRADE_VERSION": retry_version,
+                        "HTTP_X_UPGRADE_RETRY_FAILED": "true",
+                    }
+                    if retry_record_id == "CURRENT":
+                        meta["HTTP_X_UPGRADE_RECORD_ID"] = initial_rec["record_id"]
+                    elif isinstance(retry_record_id, str) and retry_record_id:
+                        meta["HTTP_X_UPGRADE_RECORD_ID"] = retry_record_id
+                    if retry_batch_id == "CURRENT":
+                        meta["HTTP_X_UPGRADE_BATCH_ID"] = initial_batch_id
+                    elif isinstance(retry_batch_id, str) and retry_batch_id:
+                        meta["HTTP_X_UPGRADE_BATCH_ID"] = retry_batch_id
+                    if confirmed_retry_regions is not None:
+                        meta["HTTP_X_UPGRADE_RETRY_REGIONS"] = confirmed_retry_regions
+                    req2 = SimpleNamespace(
+                        data=dict(targets),
+                        META=meta,
+                        query_params={"retry_failed_only": "true"},
+                    )
+                    retry_res = self.view.post(req2)
+                    latest = store.load_latest(isolated_eid)
+                    return retry_res, list(submitted), latest, initial_snapshot
+            finally:
+                self.view.user = orig_user
+
+    # capability_id: console.upgrade.retry-failed-view-scope
+    def test_retry_failed_only_view_never_resubmits_completed_upgrading_unknown_or_new_cluster(self):
+        import os
+        import tempfile
+        import uuid
+        from console.services.online_upgrade_record import UpgradeRecordStore
+        from console.tests.upgrade_planning_fixtures import accepted_upgrade_receipt, managed_planning_response
+
+        def make_resp(comp_status, targets_map, current_matches=False):
+            resp = managed_planning_response()
+            resp["bean"]["preflight"] = {"status": "pass", "ready": True, "checks": []}
+            resp["list"] = [
+                {
+                    "name": n,
+                    "current_image": img if current_matches else img.replace(":v6.13", ":v6.12"),
+                    "target_image": img,
+                    "status": comp_status,
+                }
+                for n, img in targets_map.items()
+            ]
+            return resp
+
+        # 1. A first read times out then recovers Completed -> only B submitted (confirmed protocol with batch_id).
+        reads_a = [0]
+
+        def timeout_once_a(rname, targets=None, planning=False):
+            if rname == "A":
+                reads_a[0] += 1
+                if reads_a[0] == 1:
+                    raise TimeoutError("transient timeout")
+                return make_resp("Completed", targets, current_matches=True)
+            return make_resp("Failed", targets)
+
+        res1, calls1, latest1, snap1 = self._run_retry_scenario(
+            timeout_once_a,
+            retry_record_id="CURRENT",
+            confirmed_retry_regions="B",
+            retry_batch_id="CURRENT",
+        )
+        self.assertEqual(res1.status_code, 200)
+        self.assertEqual(calls1, ["B"])
+        self.assertEqual(reads_a[0], 2)
+        self.assertEqual(latest1["pre_upgrade_snapshot"]["regions"], snap1)
+
+        # 1b. Pre-batch request (omitting batch_id) and legacy request (omitting all confirmation headers)
+        #     MUST both fail closed (409 RETRY_FAILED_BATCH_REQUIRED) with ZERO submits!
+        res1b, calls1b, _, _ = self._run_retry_scenario(
+            lambda rname, targets=None, planning=False: make_resp(
+                "Completed" if rname == "A" else "Failed", targets, current_matches=(rname == "A")
+            ),
+            retry_record_id="CURRENT",
+            confirmed_retry_regions="B",
+            retry_batch_id=None,
+        )
+        self.assertEqual(res1b.status_code, 409)
+        self.assertEqual(res1b.data["data"]["bean"]["preflight_code"], "RETRY_FAILED_BATCH_REQUIRED")
+        self.assertEqual(calls1b, [])
+
+        res1c, calls1c, _, _ = self._run_retry_scenario(
+            lambda rname, targets=None, planning=False: make_resp(
+                "Completed" if rname == "A" else "Failed", targets, current_matches=(rname == "A")
+            ),
+            retry_record_id=None,
+            confirmed_retry_regions=None,
+            retry_batch_id=None,
+        )
+        self.assertEqual(res1c.status_code, 409)
+        self.assertEqual(res1c.data["data"]["bean"]["preflight_code"], "RETRY_FAILED_BATCH_REQUIRED")
+        self.assertEqual(calls1c, [])
+
+        # 2. Lost submit reply on B + empty component status list -> 409 safe abort, nobody submitted.
+        def empty_b(rname, targets=None, planning=False):
+            if rname == "A":
+                return make_resp("Completed", targets, current_matches=True)
+            resp = managed_planning_response()
+            resp["bean"]["preflight"] = {"status": "pass", "ready": True, "checks": []}
+            resp["list"] = []
+            return resp
+
+        res2, calls2, latest2, snap2 = self._run_retry_scenario(
+            empty_b,
+            retry_record_id="CURRENT",
+            confirmed_retry_regions="B",
+            retry_batch_id="CURRENT",
+        )
+        self.assertEqual(res2.status_code, 409)
+        self.assertEqual(res2.data["data"]["bean"]["preflight_code"], "RETRY_FAILED_REGION_STATUS_UNKNOWN")
+        self.assertEqual(calls2, [])
+        self.assertEqual(latest2["pre_upgrade_snapshot"]["regions"], snap2)
+
+        # 3. Lost submit reply on B + active watchdog without recorded id + Failed list -> 409, nobody submitted.
+        def live_watchdog_b(rname, targets=None, planning=False):
+            if rname == "A":
+                return make_resp("Completed", targets, current_matches=True)
+            resp = make_resp("Failed", targets)
+            resp["bean"]["supervisor_state"] = {"phase": "RollingOut", "upgrade_id": "b-active"}
+            return resp
+
+        res3a, calls3a, _, _ = self._run_retry_scenario(
+            live_watchdog_b,
+            retry_record_id="CURRENT",
+            confirmed_retry_regions="B",
+            retry_batch_id="CURRENT",
+        )
+        self.assertEqual(res3a.status_code, 409)
+        self.assertEqual(res3a.data["data"]["bean"]["preflight_code"], "NO_FAILED_REGIONS_TO_RETRY")
+        self.assertEqual(calls3a, [])
+
+        # 4. B has mixed Upgrading + Failed components -> 409, nobody submitted.
+        def mixed_b(rname, targets=None, planning=False):
+            if rname == "A":
+                return make_resp("Completed", targets, current_matches=True)
+            resp = make_resp("Failed", targets)
+            resp["list"][0]["status"] = "Upgrading"
+            return resp
+
+        res3b, calls3b, _, _ = self._run_retry_scenario(
+            mixed_b,
+            retry_record_id="CURRENT",
+            confirmed_retry_regions="B",
+            retry_batch_id="CURRENT",
+        )
+        self.assertEqual(res3b.status_code, 409)
+        self.assertEqual(res3b.data["data"]["bean"]["preflight_code"], "NO_FAILED_REGIONS_TO_RETRY")
+        self.assertEqual(calls3b, [])
+
+        # 5. A returns different active upgrade_id + Failed list -> 409 task conflict, NEVER submits A!
+        def conflict_a(rname, targets=None, planning=False):
+            resp = make_resp("Failed", targets)
+            if rname == "A":
+                resp["bean"]["supervisor_state"] = {"phase": "RollingOut", "upgrade_id": "a-new"}
+            return resp
+
+        res3c, calls3c, _, _ = self._run_retry_scenario(
+            conflict_a,
+            retry_record_id="CURRENT",
+            confirmed_retry_regions="B",
+            retry_batch_id="CURRENT",
+        )
+        self.assertEqual(res3c.status_code, 409)
+        self.assertEqual(res3c.data["data"]["bean"]["preflight_code"], "RETRY_FAILED_TASK_CONFLICT")
+        self.assertEqual(calls3c, [])
+
+        # 6. Modal confirmed only B, then A also failed before OK -> 409 scope changed, ZERO submits, snapshot intact.
+        def both_failed_now(rname, targets=None, planning=False):
+            return make_resp("Failed", targets)
+
+        res_scope, calls_scope, latest_scope, snap_scope = self._run_retry_scenario(
+            both_failed_now,
+            retry_record_id="CURRENT",
+            confirmed_retry_regions="B",
+            retry_batch_id="CURRENT",
+        )
+        self.assertEqual(res_scope.status_code, 409)
+        self.assertEqual(calls_scope, [])
+        self.assertEqual(latest_scope["pre_upgrade_snapshot"]["regions"], snap_scope)
+
+        # 7. Modal had task 1 record_id (v6.13.3), but active task changed to new record_id (same version) -> 409, ZERO submits.
+        def normal_read(rname, targets=None, planning=False):
+            return make_resp("Completed" if rname == "A" else "Failed", targets, current_matches=(rname == "A"))
+
+        res_stale_id, calls_stale_id, latest_stale_id, snap_stale_id = self._run_retry_scenario(
+            normal_read,
+            retry_record_id="old-record-same-version",
+            confirmed_retry_regions="B",
+            retry_batch_id="CURRENT",
+        )
+        self.assertEqual(res_stale_id.status_code, 409)
+        self.assertEqual(calls_stale_id, [])
+        self.assertEqual(latest_stale_id["pre_upgrade_snapshot"]["regions"], snap_stale_id)
+
+        # 8. A still Upgrading + newly added cluster C -> only B submitted, C excluded, rollback history kept.
+        def upgrading_a(rname, targets=None, planning=False):
+            if rname == "A":
+                return make_resp("Upgrading", targets)
+            return make_resp("Failed", targets)
+
+        def add_rollback_history(store, eid):
+            rec = store.load_latest(eid)
+            store.start_rollback_execution(
+                enterprise_id=eid,
+                record_id=rec["record_id"],
+                rollback_regions=["B"],
+                rollback_targets_by_region={"B": rec["pre_upgrade_snapshot"]["regions"]["B"]},
+                rollback_results=[{"region_name": "B", "targets": {}, "success": False, "error": "rb err"}],
+                success=False,
+                message="initial rollback failed",
+            )
+
+        res3, calls3, latest3, snap3 = self._run_retry_scenario(
+            upgrading_a,
+            retry_regions=("A", "B", "C"),
+            mutate_record_before_retry=add_rollback_history,
+            retry_record_id="CURRENT",
+            confirmed_retry_regions="B",
+            retry_batch_id="CURRENT",
+        )
+        self.assertEqual(res3.status_code, 200)
+        self.assertEqual(calls3, ["B"])
+        self.assertEqual(latest3["expected_regions"], ["A", "B"])
+        self.assertEqual(latest3["pre_upgrade_snapshot"]["regions"], snap3)
+        self.assertEqual(len(latest3.get("rollback_history", [])), 1)
+        self.assertEqual(latest3["rollback_history"][0]["message"], "initial rollback failed")
+
+        # 9. Concurrent task completion during planning -> claim_submission rejects with 409 and submits nothing.
+        mutated = [False]
+
+        def mutate_to_completed(store, eid, rname):
+            if rname == "B" and not mutated[0]:
+                mutated[0] = True
+                rec = store.load_latest(eid)
+                store.mark_status(eid, "complete", record_id=rec["record_id"])
+
+        res4, calls4, _, _ = self._run_retry_scenario(
+            normal_read,
+            mutate_record_during_plan=mutate_to_completed,
+            retry_record_id="CURRENT",
+            confirmed_retry_regions="B",
+            retry_batch_id="CURRENT",
+        )
+        self.assertEqual(res4.status_code, 409)
+        self.assertEqual(calls4, [])
+
+        # 10. B recovered to Completed before planning finishes -> 409 NO_FAILED_REGIONS_TO_RETRY, ZERO submits.
+        def both_completed(rname, targets=None, planning=False):
+            return make_resp("Completed", targets, current_matches=True)
+
+        res5, calls5, _, _ = self._run_retry_scenario(
+            both_completed,
+            retry_record_id="CURRENT",
+            confirmed_retry_regions="B",
+            retry_batch_id="CURRENT",
+        )
+        self.assertEqual(res5.status_code, 409)
+        self.assertEqual(res5.data["data"]["bean"]["preflight_code"], "NO_FAILED_REGIONS_TO_RETRY")
+        self.assertEqual(calls5, [])
+
+        # 11. Two-admin stale modal test: same record_id, round 1 -> Admin 1 retries B -> B rolls back (round 2) ->
+        #     Admin 2's stale modal (round 1 batch_id) MUST be rejected with 409 and ZERO submits;
+        #     after refreshing to round 2 batch_id, re-confirming succeeds and retries only B!
+        eid = "retry-two-admins-" + uuid.uuid4().hex[:10]
+        orig_user = self.view.user
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.dict(os.environ, {"PLATFORM_UPGRADE_RECORD_DIR": tmp, "DB_TYPE": "mysql"}):
+            store = UpgradeRecordStore()
+            store._db_table_usable = mock.Mock(return_value=False)
+            store._load_db_record = mock.Mock(return_value=None)
+            self.view.user = SimpleNamespace(enterprise_id=eid)
+            try:
+                with mock.patch.object(upgrade_view, "upgrade_record_store", store), \
+                        mock.patch.object(upgrade_view.region_repo, "get_regions_by_enterprise_id") as get_regions, \
+                        mock.patch.object(upgrade_view.region_api, "list_upgrade_status") as list_status, \
+                        mock.patch.object(upgrade_view.region_api, "upgrade_region") as upgrade_region:
+                    get_regions.return_value = [SimpleNamespace(region_name=n) for n in ("A", "B")]
+                    sends = []
+                    live = {}
+                    attempts = {"A": 0, "B": 0}
+
+                    def two_admin_read(rname, targets=None, planning=False):
+                        done = rname in live and live[rname]["phase"] == "Completed"
+                        resp = make_resp("Completed" if done else "Failed", targets, current_matches=done)
+                        if rname in live:
+                            resp["bean"]["supervisor_state"] = dict(live[rname])
+                        return resp
+
+                    def two_admin_submit(rname, images, **kwargs):
+                        sends.append(rname)
+                        attempts[rname] += 1
+                        receipt = accepted_upgrade_receipt(images)
+                        receipt["bean"]["upgrade_id"] = rname + str(attempts[rname])
+                        receipt["bean"]["watchdog_status"] = "launched"
+                        return receipt
+
+                    def mark_phase(rname, phase):
+                        live[rname] = {
+                            "phase": phase,
+                            "upgrade_id": rname + str(attempts[rname]),
+                            "target_version": "6.13.3",
+                            "old_version_available": phase == "RolledBack",
+                        }
+                        store.sync_supervisor_observation(eid, rname, live[rname])
+
+                    list_status.side_effect = two_admin_read
+                    upgrade_region.side_effect = two_admin_submit
+                    init_res = self.view.post(SimpleNamespace(
+                        data=dict(TARGETS), META={"HTTP_X_UPGRADE_VERSION": "6.13.3"}, query_params={}
+                    ))
+                    self.assertEqual(init_res.status_code, 200)
+                    mark_phase("A", "Completed")
+                    mark_phase("B", "RolledBack")
+                    round1 = store.load_latest(eid)
+                    self.assertEqual(round1["status"], "partial_failed")
+                    round1_snap = dict(round1["pre_upgrade_snapshot"]["regions"])
+
+                    def make_dialog_req(rec):
+                        return SimpleNamespace(
+                            data=dict(TARGETS),
+                            META={
+                                "HTTP_X_UPGRADE_VERSION": "6.13.3",
+                                "HTTP_X_UPGRADE_RETRY_FAILED": "true",
+                                "HTTP_X_UPGRADE_RECORD_ID": rec["record_id"],
+                                "HTTP_X_UPGRADE_BATCH_ID": rec["submission"]["batch_id"],
+                                "HTTP_X_UPGRADE_RETRY_REGIONS": "B",
+                            },
+                            query_params={"retry_failed_only": "true"},
+                        )
+
+                    admin1_req = make_dialog_req(round1)
+                    admin2_stale_req = make_dialog_req(round1)
+                    sends.clear()
+                    r1_res = self.view.post(admin1_req)
+                    self.assertEqual(r1_res.status_code, 200)
+                    self.assertEqual(sends, ["B"])
+
+                    # Round 2 rolls back on B -> record_id unchanged, batch_id changed.
+                    mark_phase("B", "RolledBack")
+                    round2 = store.load_latest(eid)
+                    self.assertEqual(round2["record_id"], round1["record_id"])
+                    self.assertNotEqual(round2["submission"]["batch_id"], round1["submission"]["batch_id"])
+
+                    # Admin 2 submits stale round 1 dialog -> 409 RETRY_FAILED_BATCH_MISMATCH, ZERO submits!
+                    sends.clear()
+                    stale_res = self.view.post(admin2_stale_req)
+                    self.assertEqual(stale_res.status_code, 409)
+                    self.assertEqual(stale_res.data["data"]["bean"]["preflight_code"], "RETRY_FAILED_BATCH_MISMATCH")
+                    self.assertEqual(sends, [])
+
+                    # Legacy page omitting record_id/batch_id/retry_regions on round 2 RolledBack -> 409, ZERO submits!
+                    sends.clear()
+                    legacy_stale_req = SimpleNamespace(
+                        data=dict(TARGETS),
+                        META={"HTTP_X_UPGRADE_VERSION": "6.13.3", "HTTP_X_UPGRADE_RETRY_FAILED": "true"},
+                        query_params={"retry_failed_only": "true"},
+                    )
+                    legacy_res = self.view.post(legacy_stale_req)
+                    self.assertEqual(legacy_res.status_code, 409)
+                    self.assertEqual(legacy_res.data["data"]["bean"]["preflight_code"], "RETRY_FAILED_BATCH_REQUIRED")
+                    self.assertEqual(sends, [])
+
+                    # After refreshing to round 2 and re-confirming -> 200, retries only B, snapshot intact!
+                    sends.clear()
+                    fresh_res = self.view.post(make_dialog_req(round2))
+                    self.assertEqual(fresh_res.status_code, 200)
+                    self.assertEqual(sends, ["B"])
+                    self.assertEqual(store.load_latest(eid)["pre_upgrade_snapshot"]["regions"], round1_snap)
+            finally:
+                self.view.user = orig_user
