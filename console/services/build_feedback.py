@@ -393,10 +393,21 @@ _HTTP_404_RE = re.compile(
     r"|\b404\s+not\s+found\b",
     re.IGNORECASE,
 )
+_HTTP_5XX_RE = re.compile(
+    r"(?:\bhttp(?:/\d(?:\.\d)?)?\s+|\bstatus(?:\s+code)?\s*[:=]?\s*|\bcode\s*[:=]?\s*|\breturned\s+)50[0234]\b"
+    r"|\b50[0234]\s+(?:internal\s+server\s+error|bad\s+gateway|service\s+unavailable|gateway\s+time-?out)\b",
+    re.IGNORECASE,
+)
 _TS_ERROR_RE = re.compile(r"\bts\d{4}\s*:", re.IGNORECASE)
 _RUST_ERROR_RE = re.compile(r"\berror\[e\d{4}\]", re.IGNORECASE)
 _SCHEDULING_NODES_RE = re.compile(r"\b0/\d+\s+nodes?\s+are\s+available\b", re.IGNORECASE)
 _GO_VERSION_REQ_RE = re.compile(r"\b(?:requires\s+go\s+1\.|go\.mod\s+file\s+indicates\s+go\s+1\.)", re.IGNORECASE)
+_DEP_RECOVERY_RE = re.compile(
+    r"\badded\s+\d+\s+packages?\b|\baudited\s+\d+\s+packages?\b|\bup\s+to\s+date\s+in\b"
+    r"|\bsuccessfully\s+installed\b|\bfinished\s+downloading\b|\ball\s+dependencies\s+resolved\b",
+    re.IGNORECASE,
+)
+_VALID_GIT_URL_PREFIXES = ("http://", "https://", "ssh://", "git@", "svn://", "svn+ssh://", "/")
 
 
 def _infer_stage_from_line(entry: Dict[str, Optional[str]]) -> Optional[str]:
@@ -490,7 +501,20 @@ def _infer_stage_from_line(entry: Dict[str, Optional[str]]) -> Optional[str]:
         "compiling ",
         "mvn ",
         "buildkit",
-    )):
+        "npm run build",
+        "yarn build",
+        "pnpm build",
+        "vite build",
+        "next build",
+        "nuxt build",
+        "webpack",
+        "go build",
+        "cargo build",
+        "gradle build",
+        "dotnet build",
+        "tsc ",
+        "> tsc",
+    )) or _has_concrete_compile_error(lower) or _has_tool_version_conflict(lower):
         return "compile"
 
     return None
@@ -593,6 +617,45 @@ _PUSH_DENIED_MARKERS = (
     "access denied",
     "身份验证失败",
     "没有访问",
+)
+_PUSH_INFRA_FAILURE_MARKERS = (
+    "x509",
+    "certificate",
+    "tls handshake",
+    "no such host",
+    "connection refused",
+    "network is unreachable",
+    "unexpected eof",
+    "server gave http response to https client",
+)
+_DEP_FETCH_FAILURE_MARKERS = (
+    "e401",
+    "e403",
+    "e404",
+    "unauthorized",
+    "forbidden",
+    "checksum",
+    "integrity check failed",
+    "shasum check failed",
+    "could not find artifact",
+    "no matching distribution found",
+    "unknown revision",
+    "non-resolvable parent pom",
+    "is not in this registry",
+)
+_LANGUAGE_DETECT_FAILURE_MARKERS = (
+    "no buildpack groups passed detection",
+    "unable to detect",
+    "could not detect",
+    "language not supported",
+    "unrecognized language",
+    "dockerfile not found",
+    "no dockerfile",
+    "cannot find dockerfile",
+    "未识别到项目语言",
+    "不支持的语言",
+    "未检测到支持的开发语言",
+    "找不到 dockerfile",
 )
 
 _PULL_ACTION_MARKERS = (
@@ -793,6 +856,18 @@ def _slice_after_recovery(
     return entries[cut:] if cut < len(entries) else []
 
 
+def _slice_after_regex_recovery(
+    entries: List[Dict[str, Optional[str]]],
+    pattern: Any,
+) -> List[Dict[str, Optional[str]]]:
+    cut = 0
+    for idx, entry in enumerate(entries):
+        clean = entry.get("clean") or ""
+        if pattern.search(clean):
+            cut = idx + 1
+    return entries[cut:] if cut < len(entries) else []
+
+
 def _find_concrete_error_index(entries: List[Dict[str, Optional[str]]]) -> int:
     """Return the FIRST concrete non-boilerplate error line in the final failing window."""
     error_tokens = ("error", "err!", "fatal", "exception", "failed", "unauthorized", "denied", "timed out", "失败", "超时")
@@ -943,6 +1018,28 @@ def diagnose_failed_build_logs(
                     evidence=evidence,
                     next_action="check_registry" if can_manage_registry else "contact_admin",
                 )
+        for idx, entry in enumerate(push_window):
+            lower = (entry.get("clean") or "").lower()
+            if (
+                _HTTP_5XX_RE.search(lower)
+                or any(m in lower for m in _PUSH_INFRA_FAILURE_MARKERS)
+                or any(t in lower for t in _TIMEOUT_MARKERS)
+            ):
+                evidence = _build_evidence_slice(push_window, idx, count_scope=attempt_entries)
+                if "x509" in lower or "certificate" in lower or "tls" in lower:
+                    summary = "镜像推送失败，目标镜像仓库证书或 TLS 校验异常"
+                elif _HTTP_5XX_RE.search(lower):
+                    summary = "镜像推送失败，目标镜像仓库服务返回异常（5xx）"
+                else:
+                    summary = "镜像推送失败，连接目标镜像仓库超时或网络异常"
+                return "push_image", last_output_at, _diagnosis_payload(
+                    kind="target_push_failed",
+                    summary=summary,
+                    first_responder="请对应仓库管理员或平台运维核对目标镜像仓库运行状态、TLS 证书及构建节点到目标仓的网络连通性。",
+                    handoff="确认目标镜像仓库服务与网络正常后，若平台选错目标仓库或未应用已保存配置，再反馈 Rainbond。",
+                    evidence=evidence,
+                    next_action="check_registry" if can_manage_registry else "contact_admin",
+                )
 
     # Rule 5: git_fetch_failed (Git action or explicit Git failure in fetch_source stage).
     git_action_seen = stage == "fetch_source" or any(
@@ -1022,18 +1119,20 @@ def diagnose_failed_build_logs(
                     next_action="check_source",
                 )
 
-    # Rule 7: dependency_timeout (dependency download action + timeout; excludes whole-build timeout).
-    dep_action_seen = any(
+    # Rule 7: dependency_timeout & dependency_fetch_failed
+    # (only inside unrecovered dependency window and NOT after logs have transitioned into compile).
+    dep_window = _slice_after_regex_recovery(final_window, _DEP_RECOVERY_RE)
+    dep_action_seen = stage != "compile" and any(
         any(m in (e.get("clean") or "").lower() for m in _DEP_ACTION_MARKERS)
-        for e in final_window
+        for e in dep_window
     )
     if dep_action_seen:
-        for idx, entry in enumerate(final_window):
+        for idx, entry in enumerate(dep_window):
             lower = (entry.get("clean") or "").lower()
             if any(w in lower for w in _WHOLE_BUILD_TIMEOUT_MARKERS):
                 continue
             if any(m in lower for m in _TIMEOUT_MARKERS):
-                evidence = _build_evidence_slice(final_window, idx, count_scope=attempt_entries)
+                evidence = _build_evidence_slice(dep_window, idx, count_scope=attempt_entries)
                 if is_dockerfile:
                     return "dependencies", last_output_at, _diagnosis_payload(
                         kind="dependency_timeout",
@@ -1051,6 +1150,58 @@ def diagnose_failed_build_logs(
                     evidence=evidence,
                     next_action="check_source",
                 )
+        for idx, entry in enumerate(dep_window):
+            lower = (entry.get("clean") or "").lower()
+            if _is_generic_boilerplate(lower):
+                continue
+            if (
+                any(m in lower for m in _DEP_FETCH_FAILURE_MARKERS)
+                or _HTTP_401_403_RE.search(lower)
+                or _HTTP_404_RE.search(lower)
+            ):
+                evidence = _build_evidence_slice(dep_window, idx, count_scope=attempt_entries)
+                if (
+                    _HTTP_401_403_RE.search(lower)
+                    or "e401" in lower
+                    or "e403" in lower
+                    or "unauthorized" in lower
+                    or "forbidden" in lower
+                ):
+                    summary = "依赖下载失败，依赖仓库未通过认证或权限校验"
+                elif "checksum" in lower or "integrity" in lower or "shasum" in lower:
+                    summary = "依赖下载失败，依赖包完整性校验未通过"
+                else:
+                    summary = "依赖下载失败，未找到对应依赖包或版本"
+                return "dependencies", last_output_at, _diagnosis_payload(
+                    kind="dependency_fetch_failed",
+                    summary=summary,
+                    first_responder=(
+                        "请应用开发者核对依赖声明版本号及私有依赖源配置；私有仓库授权问题请由对应仓库管理员核对。"
+                        if not is_dockerfile
+                        else "请配置人回代码仓库核对 Dockerfile 内的依赖版本、镜像源地址与访问凭证。"
+                    ),
+                    handoff="确认依赖包存在、权限与源地址无误后，若平台未应用已保存的依赖源配置，再反馈 Rainbond。",
+                    evidence=evidence,
+                    next_action="view_log" if is_dockerfile else "check_source",
+                )
+
+    # Rule 8: language_detect_failed (unrecognized project language or missing Dockerfile).
+    for idx, entry in enumerate(final_window):
+        lower = (entry.get("clean") or "").lower()
+        if any(m in lower for m in _LANGUAGE_DETECT_FAILURE_MARKERS):
+            evidence = _build_evidence_slice(final_window, idx, count_scope=attempt_entries)
+            resolved_stage = stage if stage != "unknown" else "compile"
+            return resolved_stage, last_output_at, _diagnosis_payload(
+                kind="language_detect_failed",
+                summary="未能识别项目语言或构建方式",
+                first_responder=(
+                    "请应用开发者核对代码仓库根目录结构、语言特征文件（如 pom.xml、package.json、Dockerfile）"
+                    "以及构建源中的子目录或 Dockerfile 路径配置。"
+                ),
+                handoff="确认仓库目录结构、语言文件与构建源路径正确且属于平台支持语言后，再反馈 Rainbond。",
+                evidence=evidence,
+                next_action="check_source",
+            )
 
     # Rule 8: tool_version_mismatch (explicit language/tool version conflict).
     for idx, entry in enumerate(final_window):
@@ -1096,6 +1247,86 @@ def diagnose_failed_build_logs(
         evidence=evidence,
         next_action="view_log" if evidence else "none",
     )
+
+
+def evaluate_build_preflight(service: Any) -> Dict[str, Any]:
+    """Run deterministic, zero-network read-only pre-build configuration checks.
+
+    Deterministic syntax/missing-required-field issues return level="error" (blocking).
+    Ambiguous or mutable settings return level="warning" (advisory, still allowed to proceed).
+    Never performs external network calls from Console to avoid false blocks on private networks.
+    """
+    if not is_supported_manual_build_service(service):
+        return {"eligible": False, "can_proceed": True, "items": []}
+
+    source = str(getattr(service, "service_source", "") or "").strip().lower()
+    items: List[Dict[str, str]] = []
+
+    if source == "source_code":
+        git_url = str(getattr(service, "git_url", "") or "").strip()
+        code_version = str(getattr(service, "code_version", "") or "").strip()
+        if not git_url:
+            items.append({
+                "level": "error",
+                "code": "missing_git_url",
+                "title": "未配置代码仓库地址",
+                "detail": "请先在构建源中填写有效的代码仓库地址后再发起构建。",
+                "action": "check_source",
+            })
+        elif any(ch.isspace() for ch in git_url) or not git_url.lower().startswith(_VALID_GIT_URL_PREFIXES):
+            items.append({
+                "level": "error",
+                "code": "invalid_git_url",
+                "title": "代码仓库地址格式无效",
+                "detail": "仓库地址包含空白字符或缺少有效协议前缀（如 https://、git@、ssh://），请先在构建源修正。",
+                "action": "check_source",
+            })
+        if not code_version:
+            items.append({
+                "level": "warning",
+                "code": "empty_code_version",
+                "title": "未指定构建分支或标签",
+                "detail": "当前未明确填写分支或标签，将按默认分支拉取；如非预期可先前往构建源核对，也可直接继续构建。",
+                "action": "check_source",
+            })
+    elif source in ("docker_image", "docker_run", "docker_compose"):
+        image = str(getattr(service, "image", "") or "").strip()
+        if not image:
+            items.append({
+                "level": "error",
+                "code": "missing_image",
+                "title": "未配置源镜像地址",
+                "detail": "请先在构建源中填写源镜像地址后再发起构建。",
+                "action": "check_source",
+            })
+        elif any(ch.isspace() for ch in image):
+            items.append({
+                "level": "error",
+                "code": "invalid_image",
+                "title": "源镜像地址格式无效",
+                "detail": "源镜像地址包含空白字符，请先在构建源修正后再发起构建。",
+                "action": "check_source",
+            })
+        else:
+            last_segment = image.rsplit("/", 1)[-1]
+            has_digest = "@sha256:" in image.lower()
+            has_tag = ":" in last_segment
+            is_latest = has_tag and last_segment.rsplit(":", 1)[-1].lower() == "latest"
+            if not has_digest and (not has_tag or is_latest):
+                items.append({
+                    "level": "warning",
+                    "code": "mutable_image_tag",
+                    "title": "源镜像未锁定固定版本标签",
+                    "detail": "当前镜像未指定固定标签或使用 latest，构建结果可能随上游镜像变动；可先修改构建源，也可直接继续构建。",
+                    "action": "check_source",
+                })
+
+    has_blocking = any(item["level"] == "error" for item in items)
+    return {
+        "eligible": True,
+        "can_proceed": not has_blocking,
+        "items": items,
+    }
 
 
 def _detect_upgrade_dispatch_failure(event: Dict[str, Any], raw_logs: Optional[Sequence[Any]] = None) -> bool:

@@ -8,6 +8,7 @@ from console.services.build_feedback import (
     build_deploy_response_bean,
     capture_deploy_submission,
     diagnose_failed_build_logs,
+    evaluate_build_preflight,
     extract_observed_stages,
     map_region_event_to_build_state,
     map_version_status_to_build_state,
@@ -387,6 +388,102 @@ class BuildDiagnosisRulesTests(TestCase):
             {"clean": "Start clone source code from https://example.com/a.git", "step": "clone_code"},
         ]
         self.assertEqual(extract_observed_stages(entries), ["fetch_source"])
+
+    def test_npm_timeout_retried_successfully_then_ts_compile_error(self):
+        logs = [
+            {"time": "2026-12-30T17:00:01+08:00", "message": "npm ci"},
+            {
+                "time": "2026-12-30T17:00:15+08:00",
+                "message": "npm warn retry will retry, error on last attempt: Error: connect ETIMEDOUT registry.npmjs.org",
+            },
+            {"time": "2026-12-30T17:00:30+08:00", "message": "added 420 packages in 28s"},
+            {"time": "2026-12-30T17:00:31+08:00", "message": "> tsc && vite build"},
+            {
+                "time": "2026-12-30T17:00:35+08:00",
+                "message": "src/App.tsx(12,5): error TS2322: Type 'string' is not assignable to type 'number'.",
+            },
+        ]
+        stage, _, diag = diagnose_failed_build_logs(logs)
+        self.assertEqual(stage, "compile")
+        self.assertEqual(diag["kind"], "compile_error")
+        primary = [e for e in diag["evidence"] if e.get("is_primary")][0]
+        self.assertIn("TS2322", primary["message"])
+
+    def test_dependency_fetch_failed_target_push_failed_and_language_detect_failed(self):
+        # 1. Dependency 401/404/checksum
+        dep_404 = [
+            {"time": "2026-12-30T17:01:01+08:00", "message": "npm install"},
+            {"time": "2026-12-30T17:01:03+08:00", "message": "npm ERR! code E404"},
+            {
+                "time": "2026-12-30T17:01:03+08:00",
+                "message": "npm ERR! 404 Not Found - GET https://registry.npmjs.org/@corp/pkg",
+            },
+        ]
+        stage, _, diag = diagnose_failed_build_logs(dep_404)
+        self.assertEqual(stage, "dependencies")
+        self.assertEqual(diag["kind"], "dependency_fetch_failed")
+        self.assertEqual(diag["next_action"], "check_source")
+
+        # 2. Target push 5xx / cert
+        push_503 = [
+            {"time": "2026-12-30T17:02:01+08:00", "step": "pushimage", "message": "开始推送镜像：goodrain.me/app:v1"},
+            {
+                "time": "2026-12-30T17:02:05+08:00",
+                "step": "pushimage",
+                "message": "received unexpected HTTP 503 Service Unavailable",
+            },
+        ]
+        stage, _, diag = diagnose_failed_build_logs(push_503, can_manage_registry=True)
+        self.assertEqual(stage, "push_image")
+        self.assertEqual(diag["kind"], "target_push_failed")
+        self.assertIn("5xx", diag["summary"])
+        self.assertEqual(diag["next_action"], "check_registry")
+
+        # 3. Language detection failure
+        lang_fail = [
+            {"time": "2026-12-30T17:03:01+08:00", "message": "===> DETECTING"},
+            {"time": "2026-12-30T17:03:02+08:00", "message": "ERROR: No buildpack groups passed detection."},
+        ]
+        stage, _, diag = diagnose_failed_build_logs(lang_fail)
+        self.assertEqual(stage, "compile")
+        self.assertEqual(diag["kind"], "language_detect_failed")
+        self.assertEqual(diag["next_action"], "check_source")
+
+    def test_evaluate_build_preflight_blocks_only_deterministic_errors_and_never_blocks_warnings(self):
+        invalid_git = SimpleNamespace(
+            service_source="source_code", extend_method="stateless_multiple", git_url="not a valid url", code_version="main"
+        )
+        res_err = evaluate_build_preflight(invalid_git)
+        self.assertTrue(res_err["eligible"])
+        self.assertFalse(res_err["can_proceed"])
+        self.assertEqual(res_err["items"][0]["code"], "invalid_git_url")
+
+        warn_branch = SimpleNamespace(
+            service_source="source_code",
+            extend_method="stateless_multiple",
+            git_url="https://git.internal.corp/team/app.git",
+            code_version="",
+        )
+        res_warn = evaluate_build_preflight(warn_branch)
+        self.assertTrue(res_warn["can_proceed"])
+        self.assertEqual(res_warn["items"][0]["level"], "warning")
+
+        latest_img = SimpleNamespace(
+            service_source="docker_image", extend_method="stateless_multiple", image="nginx:latest"
+        )
+        res_img = evaluate_build_preflight(latest_img)
+        self.assertTrue(res_img["can_proceed"])
+        self.assertEqual(res_img["items"][0]["code"], "mutable_image_tag")
+
+        ok_img = SimpleNamespace(
+            service_source="docker_image", extend_method="stateless_multiple", image="nginx:1.25.4"
+        )
+        res_ok = evaluate_build_preflight(ok_img)
+        self.assertTrue(res_ok["can_proceed"])
+        self.assertEqual(res_ok["items"], [])
+
+        market = SimpleNamespace(service_source="market", extend_method="stateless_multiple", git_url="")
+        self.assertFalse(evaluate_build_preflight(market)["eligible"])
 
 
 class ComponentBuildFeedbackServiceTests(TestCase):

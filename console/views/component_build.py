@@ -8,6 +8,7 @@ from rest_framework.response import Response
 from console.services.build_feedback import (
     BuildFeedbackError,
     component_build_feedback_service,
+    evaluate_build_preflight,
 )
 from console.utils.cache_decorators import never_cache
 from console.views.app_config.base import AppBaseView
@@ -44,3 +45,11 @@ class ComponentBuildDetailView(AppBaseView):
         except BuildFeedbackError as exc:
             result = general_message(exc.status_code, exc.msg, exc.msg_show)
             return Response(result, status=exc.status_code)
+
+
+class ComponentBuildPreflightView(AppBaseView):
+    @never_cache
+    def get(self, request: Request, *args: Any, **kwargs: Any) -> Response:
+        bean = evaluate_build_preflight(self.service)
+        result = general_message(200, "success", "查询成功", bean=bean)
+        return Response(result, status=200)
