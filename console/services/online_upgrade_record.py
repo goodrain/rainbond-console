@@ -793,6 +793,10 @@ class UpgradeRecordStore:
         idempotency_key: str = "",
         allow_retry_failed: bool = False,
         require_recovery_point: Optional[bool] = None,
+        expected_record_id: str = "",
+        expected_submission_batch_id: str = "",
+        expected_retry_regions: Optional[List[str]] = None,
+        expected_rollback_history_count: Optional[int] = None,
     ) -> Tuple[_LeaseHandle, Dict[str, Any]]:
         """Atomically acquire lease, check duplicates/conflicts, and persist pre-mutation snapshot."""
         lease = self.acquire_lease(enterprise_id)
@@ -806,6 +810,118 @@ class UpgradeRecordStore:
 
         try:
             existing = self.get_active_record(enterprise_id)
+            if allow_retry_failed:
+                if existing is None or existing.get("status") not in ("partial_failed", "upgrading"):
+                    raise UpgradeSubmissionConflictError(
+                        "RETRY_FAILED_TASK_CHANGED",
+                        "原升级任务状态已变化，无法执行仅重试失败集群，请刷新页面核实最新状态",
+                        record=existing,
+                    )
+                if expected_record_id and existing.get("record_id") != expected_record_id:
+                    raise UpgradeSubmissionConflictError(
+                        "RETRY_FAILED_TASK_CHANGED",
+                        "原升级任务已变更，请刷新页面核实最新状态后再重试",
+                        record=existing,
+                    )
+                if existing.get("original_targets") != original_targets:
+                    raise UpgradeSubmissionConflictError(
+                        "RETRY_FAILED_TASK_CHANGED",
+                        "原升级任务的目标组件镜像已变化，请刷新页面核实后再重试",
+                        record=existing,
+                    )
+                if existing.get("expected_regions") != expected_regions:
+                    raise UpgradeSubmissionConflictError(
+                        "RETRY_FAILED_TASK_CHANGED",
+                        "原升级任务的集群名单已变化，请刷新页面核实后再重试",
+                        record=existing,
+                    )
+                existing_version = existing.get("version")
+                if version and isinstance(existing_version, str) and existing_version and existing_version != version:
+                    raise UpgradeSubmissionConflictError(
+                        "RETRY_FAILED_TASK_CHANGED",
+                        "原升级任务的目标版本已变化，请刷新页面核实后再重试",
+                        record=existing,
+                    )
+                existing_sub = existing.get("submission")
+                raw_cur_batch = existing_sub.get("batch_id") if isinstance(existing_sub, dict) else ""
+                raw_cur_sub_at = existing_sub.get("submitted_at") if isinstance(existing_sub, dict) else ""
+                current_batch_id = (
+                    raw_cur_batch.strip()
+                    if isinstance(raw_cur_batch, str) and raw_cur_batch.strip()
+                    else (raw_cur_sub_at.strip() if isinstance(raw_cur_sub_at, str) else "")
+                )
+                if expected_submission_batch_id:
+                    if current_batch_id != expected_submission_batch_id:
+                        raise UpgradeSubmissionConflictError(
+                            "RETRY_FAILED_BATCH_MISMATCH",
+                            "原升级任务的执行批次已变化，请刷新页面核实最新结果后重新确认",
+                            record=existing,
+                        )
+                elif current_batch_id:
+                    raise UpgradeSubmissionConflictError(
+                        "RETRY_FAILED_BATCH_REQUIRED",
+                        "缺少打开确认窗口时的执行批次标识，请刷新页面核实最新结果后重新确认",
+                        record=existing,
+                    )
+                if expected_rollback_history_count is not None:
+                    raw_hist = existing.get("rollback_history")
+                    cur_hist_len = len(raw_hist) if isinstance(raw_hist, list) else 0
+                    if cur_hist_len != expected_rollback_history_count:
+                        raise UpgradeSubmissionConflictError(
+                            "RETRY_FAILED_TASK_CHANGED",
+                            "原升级任务期间发生了新的回退记录，请刷新页面重新确认后再试",
+                            record=existing,
+                        )
+                if expected_retry_regions is not None:
+                    retry_set = set(expected_retry_regions)
+                    if not retry_set or not retry_set.issubset(set(expected_regions)):
+                        raise UpgradeSubmissionConflictError(
+                            "RETRY_FAILED_SCOPE_CHANGED",
+                            "确认重试的集群名单与当前任务不一致，请刷新页面重新确认",
+                            record=existing,
+                        )
+                    # Cross-check persisted matched supervisor observations under the lock so a newly
+                    # failed or rollback-incomplete cluster is never silently absorbed or retried.
+                    expected_uids = _extract_region_upgrade_ids(existing)
+                    raw_obs = existing.get("supervisor_observations")
+                    if isinstance(raw_obs, dict):
+                        for rname in expected_regions:
+                            obs = raw_obs.get(rname)
+                            if not isinstance(obs, dict):
+                                continue
+                            obs_uid = obs.get("upgrade_id")
+                            obs_phase = obs.get("phase")
+                            exp_uid = expected_uids.get(rname, "")
+                            if not (isinstance(obs_phase, str) and obs_phase):
+                                continue
+                            if exp_uid and isinstance(obs_uid, str) and obs_uid.strip() and obs_uid.strip() != exp_uid:
+                                raise UpgradeSubmissionConflictError(
+                                    "RETRY_FAILED_TASK_CONFLICT",
+                                    "集群 {0} 任务编号已变化，请刷新页面核实后再试".format(rname),
+                                    record=existing,
+                                )
+                            if obs_phase == "RollbackFailed":
+                                raise UpgradeSubmissionConflictError(
+                                    "RETRY_FAILED_ROLLBACK_INCOMPLETE",
+                                    "集群 {0} 的回退尚未完成，不能直接重升，请先核实回退状态".format(rname),
+                                    record=existing,
+                                )
+                            if rname in retry_set and (obs_phase == "Completed" or obs_phase in SUPERVISOR_ACTIVE_PHASES):
+                                raise UpgradeSubmissionConflictError(
+                                    "RETRY_FAILED_SCOPE_CHANGED",
+                                    "待重试集群 {0} 状态已变更为 {1}，请刷新页面重新确认".format(rname, obs_phase),
+                                    record=existing,
+                                )
+                            if (rname not in retry_set
+                                    and exp_uid
+                                    and isinstance(obs_uid, str)
+                                    and obs_uid.strip() == exp_uid
+                                    and obs_phase in ("AbortedBeforeCutover", "RolledBack")):
+                                raise UpgradeSubmissionConflictError(
+                                    "RETRY_FAILED_SCOPE_CHANGED",
+                                    "集群 {0} 已新增失败，为避免擅自扩大重试范围，请刷新页面重新确认".format(rname),
+                                    record=existing,
+                                )
             if existing is not None:
                 status = existing.get("status")
                 if status == "rolling_back":
@@ -873,13 +989,17 @@ class UpgradeRecordStore:
             missing_prev: List[str] = []
             snap_regions = snapshot.get("regions", {})
             for plan in plans:
-                rname = plan.get("region_name")
+                plan_region_name = plan.get("region_name")
                 raw_rtargets = plan.get("targets")
                 rtargets: Dict[str, Any] = raw_rtargets if isinstance(raw_rtargets, dict) else {}
-                rmap = snap_regions.get(rname, {}) if isinstance(snap_regions, dict) and isinstance(rname, str) else {}
+                rmap = (
+                    snap_regions.get(plan_region_name, {})
+                    if isinstance(snap_regions, dict) and isinstance(plan_region_name, str)
+                    else {}
+                )
                 for cname in rtargets:
                     if not (isinstance(rmap, dict) and isinstance(rmap.get(cname), str) and rmap.get(cname)):
-                        missing_prev.append("{0}/{1}".format(rname, cname))
+                        missing_prev.append("{0}/{1}".format(plan_region_name, cname))
             snapshot["recovery_point_complete"] = len(missing_prev) == 0
             snapshot["missing_previous_images"] = missing_prev
             if enforce_recovery_point and missing_prev:
@@ -923,6 +1043,13 @@ class UpgradeRecordStore:
                 "created_at": str(existing.get("created_at")) if reuse_snapshot and existing is not None and existing.get("created_at") else now,
                 "updated_at": now,
             }
+            if reuse_snapshot and existing is not None:
+                if isinstance(existing.get("rollback_history"), list):
+                    record["rollback_history"] = copy.deepcopy(existing["rollback_history"])
+                if isinstance(existing.get("rollback_state"), dict):
+                    record["rollback_state"] = copy.deepcopy(existing["rollback_state"])
+                if isinstance(existing.get("supervisor_observations"), dict):
+                    record["supervisor_observations"] = copy.deepcopy(existing["supervisor_observations"])
             saved = self.save(
                 enterprise_id,
                 record,
@@ -982,6 +1109,7 @@ class UpgradeRecordStore:
 
         record["status"] = "upgrading" if success else "partial_failed"
         record["submission"] = {
+            "batch_id": uuid.uuid4().hex,
             "success": success,
             "http_status": http_status,
             "message": message,
@@ -1168,6 +1296,7 @@ class UpgradeRecordStore:
                 sub_ok = False
 
             fresh["submission"] = {
+                "batch_id": uuid.uuid4().hex,
                 "success": sub_ok,
                 "http_status": http_code,
                 "message": msg,

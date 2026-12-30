@@ -1315,3 +1315,632 @@ class OfflineRecoveryScriptTests(TestCase):
                     active = store.get_active_record("ent-sup-multi")
                     self.assertIsNotNone(active)
                     self.assertEqual(active["status"], "partial_failed")
+
+
+class RetryFailedScopeSafetyTests(TestCase):
+    # capability_id: console.upgrade.retry-failed-scope-safety
+    def test_classify_live_status_separates_failed_upgrading_completed_and_unknown(self):
+        from console.services.online_upgrade_plan import classify_live_region_upgrade_status
+
+        targets = {
+            "rbd-api": "reg/rbd-api:v6.13.3",
+            "rbd-worker": "reg/rbd-worker:v6.13.3",
+        }
+        self.assertEqual(classify_live_region_upgrade_status(None, targets), "unknown")
+        self.assertEqual(classify_live_region_upgrade_status({"list": []}, targets), "unknown")
+        # Incomplete component list or target_image mismatch MUST be unknown, never failed.
+        self.assertEqual(
+            classify_live_region_upgrade_status(
+                {"list": [{"name": "rbd-api", "target_image": targets["rbd-api"], "status": "Failed"}]},
+                targets,
+            ),
+            "unknown",
+        )
+        self.assertEqual(
+            classify_live_region_upgrade_status(
+                {
+                    "list": [
+                        {"name": "rbd-api", "target_image": "reg/rbd-api:v6.13.2", "status": "Failed"},
+                        {"name": "rbd-worker", "target_image": targets["rbd-worker"], "status": "Completed"},
+                    ]
+                },
+                targets,
+            ),
+            "unknown",
+        )
+        self.assertEqual(
+            classify_live_region_upgrade_status(
+                {
+                    "list": [
+                        {"name": "rbd-api", "target_image": targets["rbd-api"], "status": "Completed"},
+                        {"name": "rbd-worker", "target_image": targets["rbd-worker"], "status": "Completed"},
+                    ]
+                },
+                targets,
+            ),
+            "completed",
+        )
+        self.assertEqual(
+            classify_live_region_upgrade_status(
+                {
+                    "list": [
+                        {"name": "rbd-api", "target_image": targets["rbd-api"], "status": "Completed"},
+                        {"name": "rbd-worker", "target_image": targets["rbd-worker"], "status": "Upgrading"},
+                    ]
+                },
+                targets,
+            ),
+            "upgrading",
+        )
+        # Mixed Failed + Upgrading MUST be upgrading (wait for rollout to settle, never retry mid-rollout).
+        self.assertEqual(
+            classify_live_region_upgrade_status(
+                {
+                    "list": [
+                        {"name": "rbd-api", "target_image": targets["rbd-api"], "status": "Upgrading"},
+                        {"name": "rbd-worker", "target_image": targets["rbd-worker"], "status": "Failed"},
+                    ]
+                },
+                targets,
+            ),
+            "upgrading",
+        )
+        self.assertEqual(
+            classify_live_region_upgrade_status(
+                {
+                    "list": [
+                        {"name": "rbd-api", "target_image": targets["rbd-api"], "status": "Completed"},
+                        {"name": "rbd-worker", "target_image": targets["rbd-worker"], "status": "Failed"},
+                    ]
+                },
+                targets,
+            ),
+            "failed",
+        )
+        # Matched watchdog phase takes precedence (e.g. CandidateVerifying while live components still old).
+        self.assertEqual(
+            classify_live_region_upgrade_status(
+                {
+                    "bean": {"supervisor_state": {"upgrade_id": "upg-1", "phase": "CandidateVerifying"}},
+                    "list": [
+                        {"name": "rbd-api", "target_image": targets["rbd-api"], "status": "Failed"},
+                        {"name": "rbd-worker", "target_image": targets["rbd-worker"], "status": "Failed"},
+                    ],
+                },
+                targets,
+                expected_upgrade_id="upg-1",
+            ),
+            "upgrading",
+        )
+        # Active watchdog WITHOUT recorded expected_upgrade_id (lost submit response) MUST still be upgrading.
+        self.assertEqual(
+            classify_live_region_upgrade_status(
+                {
+                    "bean": {"supervisor_state": {"upgrade_id": "b-active", "phase": "RollingOut"}},
+                    "list": [
+                        {"name": "rbd-api", "target_image": targets["rbd-api"], "status": "Failed"},
+                        {"name": "rbd-worker", "target_image": targets["rbd-worker"], "status": "Failed"},
+                    ],
+                },
+                targets,
+                expected_upgrade_id="",
+            ),
+            "upgrading",
+        )
+        # Different upgrade_id than expected MUST be conflict (never fall through to Failed list rows!).
+        self.assertEqual(
+            classify_live_region_upgrade_status(
+                {
+                    "bean": {"supervisor_state": {"upgrade_id": "a-new", "phase": "RollingOut"}},
+                    "list": [
+                        {"name": "rbd-api", "target_image": targets["rbd-api"], "status": "Failed"},
+                        {"name": "rbd-worker", "target_image": targets["rbd-worker"], "status": "Failed"},
+                    ],
+                },
+                targets,
+                expected_upgrade_id="a-old",
+            ),
+            "conflict",
+        )
+        # Incomplete rollback MUST NOT be classified as retryable failed.
+        self.assertEqual(
+            classify_live_region_upgrade_status(
+                {"bean": {"supervisor_state": {"upgrade_id": "upg-1", "phase": "RollbackFailed"}}, "list": []},
+                targets,
+                expected_upgrade_id="upg-1",
+            ),
+            "rollback_failed",
+        )
+        self.assertEqual(
+            classify_live_region_upgrade_status(
+                {"bean": {"supervisor_state": {"upgrade_id": "upg-1", "phase": "RolledBack"}}, "list": []},
+                targets,
+                expected_upgrade_id="upg-1",
+            ),
+            "failed",
+        )
+        self.assertEqual(
+            classify_live_region_upgrade_status(
+                {"bean": {"supervisor_state": {"upgrade_id": "upg-1", "phase": "Completed"}}, "list": []},
+                targets,
+                expected_upgrade_id="upg-1",
+            ),
+            "completed",
+        )
+
+    def test_resolve_retry_scope_handles_transient_timeout_empty_list_upgrading_and_new_clusters(self):
+        from console.services.online_upgrade_plan import (
+            RetryScopeError,
+            parse_confirmed_retry_regions,
+            resolve_retry_failed_regions,
+        )
+
+        targets = {
+            "rbd-api": "reg/rbd-api:v6.13.3",
+            "rbd-worker": "reg/rbd-worker:v6.13.3",
+        }
+
+        self.assertIsNone(parse_confirmed_retry_regions(None))
+        self.assertIsNone(parse_confirmed_retry_regions("  "))
+        self.assertEqual(parse_confirmed_retry_regions("B"), ["B"])
+        self.assertEqual(parse_confirmed_retry_regions('["B", "A"]'), ["B", "A"])
+        with self.assertRaises(RetryScopeError):
+            parse_confirmed_retry_regions("B,B")
+
+        def make_rec(status="partial_failed", b_success=False, version="6.13.3", a_uid="a-old"):
+            return {
+                "record_id": "rec-retry-1",
+                "status": status,
+                "version": version,
+                "expected_regions": ["A", "B"],
+                "original_targets": dict(targets),
+                "plan": {
+                    "regions": [
+                        {"region_name": "A", "namespace": "rbd-system", "targets": dict(targets), "omitted_components": []},
+                        {"region_name": "B", "namespace": "rbd-system", "targets": dict(targets), "omitted_components": []},
+                    ]
+                },
+                "submission": {
+                    "batch_id": "batch-1",
+                    "regions": [
+                        {
+                            "region_name": "A",
+                            "namespace": "rbd-system",
+                            "targets": dict(targets),
+                            "omitted_components": [],
+                            "success": True,
+                            "upgrade_id": a_uid,
+                            "components": [],
+                        },
+                        {
+                            "region_name": "B",
+                            "namespace": "rbd-system",
+                            "targets": dict(targets),
+                            "omitted_components": [],
+                            "success": b_success,
+                            "submission_outcome": "unconfirmed" if not b_success else "accepted",
+                            "components": [],
+                        },
+                    ]
+                },
+            }
+
+        def comp_resp(comp_status):
+            return {
+                "list": [
+                    {"name": n, "target_image": img, "status": comp_status}
+                    for n, img in targets.items()
+                ]
+            }
+
+        # 1. A first read times out, second read returns Completed; B returns Failed -> only B is retried.
+        calls_a = []
+
+        class _TimeoutThenCompleteClient:
+            def list_upgrade_status(self, region_name, targets=None, planning=False):
+                if region_name == "A":
+                    calls_a.append(region_name)
+                    if len(calls_a) == 1:
+                        raise TimeoutError("transient timeout")
+                    return comp_resp("Completed")
+                return comp_resp("Failed")
+
+        resolved = resolve_retry_failed_regions(
+            make_rec(),
+            targets,
+            ["A", "B"],
+            _TimeoutThenCompleteClient(),
+            target_version="6.13.3",
+            expected_record_id="rec-retry-1",
+            confirmed_retry_regions=["B"],
+            expected_batch_id="batch-1",
+        )
+        self.assertEqual(resolved["retry_subset"], ["B"])
+        self.assertIn("A", resolved["preserved_succeeded"])
+        self.assertEqual(calls_a, ["A", "A"])
+
+        # 1b. Stale batch_id MUST be rejected even when record_id and retry regions still match!
+        with self.assertRaises(RetryScopeError) as batch_ctx:
+            resolve_retry_failed_regions(
+                make_rec(),
+                targets,
+                ["A", "B"],
+                _TimeoutThenCompleteClient(),
+                target_version="6.13.3",
+                expected_record_id="rec-retry-1",
+                confirmed_retry_regions=["B"],
+                expected_batch_id="batch-old",
+            )
+        self.assertEqual(batch_ctx.exception.code, "RETRY_FAILED_BATCH_MISMATCH")
+
+        # 1c. Request omitting expected_batch_id (with or without record_id/retry_regions) MUST fail closed
+        #     whenever the active record already carries a submission batch_id!
+        with self.assertRaises(RetryScopeError) as req_batch_ctx:
+            resolve_retry_failed_regions(
+                make_rec(),
+                targets,
+                ["A", "B"],
+                _TimeoutThenCompleteClient(),
+                target_version="6.13.3",
+                expected_record_id="rec-retry-1",
+                confirmed_retry_regions=["B"],
+            )
+        self.assertEqual(req_batch_ctx.exception.code, "RETRY_FAILED_BATCH_REQUIRED")
+
+        with self.assertRaises(RetryScopeError) as legacy_req_ctx:
+            resolve_retry_failed_regions(
+                make_rec(),
+                targets,
+                ["A", "B"],
+                _TimeoutThenCompleteClient(),
+                target_version="6.13.3",
+            )
+        self.assertEqual(legacy_req_ctx.exception.code, "RETRY_FAILED_BATCH_REQUIRED")
+
+        # 2. A first read returns empty list, second read returns Completed -> only B is retried.
+        empty_calls = []
+
+        class _EmptyThenCompleteClient:
+            def list_upgrade_status(self, region_name, targets=None, planning=False):
+                if region_name == "A":
+                    empty_calls.append(region_name)
+                    return {"list": []} if len(empty_calls) == 1 else comp_resp("Completed")
+                return comp_resp("Failed")
+
+        resolved_empty = resolve_retry_failed_regions(
+            make_rec(),
+            targets,
+            ["A", "B"],
+            _EmptyThenCompleteClient(),
+            target_version="6.13.3",
+            expected_record_id="rec-retry-1",
+            confirmed_retry_regions=["B"],
+            expected_batch_id="batch-1",
+        )
+        self.assertEqual(resolved_empty["retry_subset"], ["B"])
+        self.assertEqual(empty_calls, ["A", "A"])
+
+        # 3. B lost submit response and live list is empty -> MUST abort unknown (never resubmit B).
+        class _EmptyBClient:
+            def list_upgrade_status(self, region_name, targets=None, planning=False):
+                return comp_resp("Completed") if region_name == "A" else {"list": []}
+
+        with self.assertRaises(RetryScopeError) as unk_ctx:
+            resolve_retry_failed_regions(
+                make_rec(),
+                targets,
+                ["A", "B"],
+                _EmptyBClient(),
+                target_version="6.13.3",
+                expected_record_id="rec-retry-1",
+                confirmed_retry_regions=["B"],
+                expected_batch_id="batch-1",
+            )
+        self.assertEqual(unk_ctx.exception.code, "RETRY_FAILED_REGION_STATUS_UNKNOWN")
+
+        # 4. B lost submit response but watchdog is actively RollingOut while list says Failed -> NO retry!
+        class _ActiveWatchdogBClient:
+            def list_upgrade_status(self, region_name, targets=None, planning=False):
+                if region_name == "A":
+                    return comp_resp("Completed")
+                resp = comp_resp("Failed")
+                resp["bean"] = {"supervisor_state": {"upgrade_id": "b-active", "phase": "RollingOut"}}
+                return resp
+
+        with self.assertRaises(RetryScopeError) as active_b_ctx:
+            resolve_retry_failed_regions(
+                make_rec(),
+                targets,
+                ["A", "B"],
+                _ActiveWatchdogBClient(),
+                target_version="6.13.3",
+                expected_record_id="rec-retry-1",
+                confirmed_retry_regions=["B"],
+                expected_batch_id="batch-1",
+            )
+        self.assertEqual(active_b_ctx.exception.code, "NO_FAILED_REGIONS_TO_RETRY")
+
+        # 5. B has mixed Upgrading + Failed components -> treated as still upgrading, NO retry!
+        class _MixedBClient:
+            def list_upgrade_status(self, region_name, targets=None, planning=False):
+                if region_name == "A":
+                    return comp_resp("Completed")
+                return {
+                    "list": [
+                        {"name": "rbd-api", "target_image": targets["rbd-api"], "status": "Upgrading"},
+                        {"name": "rbd-worker", "target_image": targets["rbd-worker"], "status": "Failed"},
+                    ]
+                }
+
+        with self.assertRaises(RetryScopeError) as mixed_ctx:
+            resolve_retry_failed_regions(
+                make_rec(),
+                targets,
+                ["A", "B"],
+                _MixedBClient(),
+                target_version="6.13.3",
+                expected_record_id="rec-retry-1",
+                confirmed_retry_regions=["B"],
+                expected_batch_id="batch-1",
+            )
+        self.assertEqual(mixed_ctx.exception.code, "NO_FAILED_REGIONS_TO_RETRY")
+
+        # 6. A returns a different upgrade_id running -> task conflict abort (never submits A!).
+        class _ConflictAClient:
+            def list_upgrade_status(self, region_name, targets=None, planning=False):
+                resp = comp_resp("Failed")
+                if region_name == "A":
+                    resp["bean"] = {"supervisor_state": {"upgrade_id": "a-new", "phase": "RollingOut"}}
+                return resp
+
+        with self.assertRaises(RetryScopeError) as conflict_ctx:
+            resolve_retry_failed_regions(
+                make_rec(),
+                targets,
+                ["A", "B"],
+                _ConflictAClient(),
+                target_version="6.13.3",
+                expected_record_id="rec-retry-1",
+                confirmed_retry_regions=["B"],
+                expected_batch_id="batch-1",
+            )
+        self.assertEqual(conflict_ctx.exception.code, "RETRY_FAILED_TASK_CONFLICT")
+
+        # 7. B has RollbackFailed -> incomplete rollback blocks automatic re-upgrade!
+        class _RollbackFailedBClient:
+            def list_upgrade_status(self, region_name, targets=None, planning=False):
+                if region_name == "A":
+                    return comp_resp("Completed")
+                resp = comp_resp("Failed")
+                resp["bean"] = {"supervisor_state": {"upgrade_id": "b-1", "phase": "RollbackFailed"}}
+                return resp
+
+        with self.assertRaises(RetryScopeError) as rb_ctx:
+            resolve_retry_failed_regions(
+                make_rec(),
+                targets,
+                ["A", "B"],
+                _RollbackFailedBClient(),
+                target_version="6.13.3",
+                expected_record_id="rec-retry-1",
+                confirmed_retry_regions=["B"],
+                expected_batch_id="batch-1",
+            )
+        self.assertEqual(rb_ctx.exception.code, "RETRY_FAILED_ROLLBACK_INCOMPLETE")
+
+        # 8. A is still Upgrading -> A preserved untouched, only B retried.
+        class _UpgradingAClient:
+            def list_upgrade_status(self, region_name, targets=None, planning=False):
+                return comp_resp("Upgrading") if region_name == "A" else comp_resp("Failed")
+
+        resolved_upg = resolve_retry_failed_regions(
+            make_rec(),
+            targets,
+            ["A", "B"],
+            _UpgradingAClient(),
+            target_version="6.13.3",
+            expected_record_id="rec-retry-1",
+            confirmed_retry_regions=["B"],
+            expected_batch_id="batch-1",
+        )
+        self.assertEqual(resolved_upg["retry_subset"], ["B"])
+        self.assertIn("A", resolved_upg["preserved_succeeded"])
+
+        # 9. Newly added cluster C during retry -> C is excluded from task scope and never retried.
+        queried = []
+
+        class _TrackRegionsClient:
+            def list_upgrade_status(self, region_name, targets=None, planning=False):
+                queried.append(region_name)
+                return comp_resp("Completed") if region_name == "A" else comp_resp("Failed")
+
+        resolved_new_cluster = resolve_retry_failed_regions(
+            make_rec(),
+            targets,
+            ["A", "B", "C"],
+            _TrackRegionsClient(),
+            target_version="6.13.3",
+            expected_record_id="rec-retry-1",
+            confirmed_retry_regions=["B"],
+            expected_batch_id="batch-1",
+        )
+        self.assertEqual(resolved_new_cluster["task_region_names"], ["A", "B"])
+        self.assertEqual(resolved_new_cluster["retry_subset"], ["B"])
+        self.assertNotIn("C", queried)
+
+        # 10. User confirmed ONLY ['B'], but A also failed before confirmation -> MUST NOT silently add A!
+        class _BothFailedClient:
+            def list_upgrade_status(self, region_name, targets=None, planning=False):
+                return comp_resp("Failed")
+
+        with self.assertRaises(RetryScopeError) as scope_ctx:
+            resolve_retry_failed_regions(
+                make_rec(),
+                targets,
+                ["A", "B"],
+                _BothFailedClient(),
+                target_version="6.13.3",
+                expected_record_id="rec-retry-1",
+                confirmed_retry_regions=["B"],
+                expected_batch_id="batch-1",
+            )
+        self.assertEqual(scope_ctx.exception.code, "RETRY_FAILED_SCOPE_CHANGED")
+
+        # 11. Version or record_id mismatch -> rejected safely.
+        with self.assertRaises(RetryScopeError) as ver_ctx:
+            resolve_retry_failed_regions(
+                make_rec(version="6.13.3"), targets, ["A", "B"], _TrackRegionsClient(), target_version="6.13.4"
+            )
+        self.assertEqual(ver_ctx.exception.code, "RETRY_FAILED_TASK_MISMATCH")
+
+        with self.assertRaises(RetryScopeError) as rid_ctx:
+            resolve_retry_failed_regions(
+                make_rec(), targets, ["A", "B"], _TrackRegionsClient(), expected_record_id="rec-other", expected_batch_id="batch-1"
+            )
+        self.assertEqual(rid_ctx.exception.code, "RETRY_FAILED_TASK_MISMATCH")
+
+    def test_retry_claim_submission_validates_task_change_and_preserves_rollback_history(self):
+        from console.services.online_upgrade_record import UpgradeRecordStore, UpgradeSubmissionConflictError
+
+        targets = {"rbd-api": "reg/rbd-api:v6.13.3"}
+        prev = {"rbd-api": "reg/rbd-api:v6.13.2"}
+        plans = [
+            {"region_name": "A", "namespace": "rbd-system", "targets": targets, "omitted_components": []},
+            {"region_name": "B", "namespace": "rbd-system", "targets": targets, "omitted_components": []},
+        ]
+        with tempfile.TemporaryDirectory(prefix="upg-retry-hist-") as tmp:
+            with mock.patch.dict("os.environ", {"PLATFORM_UPGRADE_RECORD_DIR": tmp}, clear=False):
+                store = UpgradeRecordStore()
+                with mock.patch.object(store, "_db_table_usable", return_value=False):
+                    lease, rec = store.claim_submission(
+                        enterprise_id="ent-retry-hist",
+                        version="6.13.3",
+                        original_targets=targets,
+                        expected_regions=["A", "B"],
+                        plans=plans,
+                        observed_by_region={"A": prev, "B": prev},
+                        require_recovery_point=True,
+                    )
+                    saved_first = store.finish_submission(
+                        enterprise_id="ent-retry-hist",
+                        record=rec,
+                        owner_token=lease.owner_token,
+                        success=False,
+                        http_status=502,
+                        message="B failed",
+                        results=[
+                            {
+                                "region_name": "A", "targets": targets, "previous_targets": prev,
+                                "namespace": "rbd-system", "omitted_components": [], "phase": "submit",
+                                "success": True, "upgrade_id": "upg-a1", "components": [], "error": "",
+                            },
+                            {
+                                "region_name": "B", "targets": targets, "previous_targets": prev,
+                                "namespace": "rbd-system", "omitted_components": [], "phase": "submit",
+                                "success": False, "components": [], "error": "B failed",
+                            },
+                        ],
+                    )
+                    store.release_lease(lease)
+                    batch_id = saved_first["submission"]["batch_id"]
+
+                    # Record an earlier failed rollback attempt on the same task.
+                    store.start_rollback_execution(
+                        enterprise_id="ent-retry-hist",
+                        record_id=rec["record_id"],
+                        rollback_regions=["B"],
+                        rollback_targets_by_region={"B": prev},
+                        rollback_results=[{"region_name": "B", "targets": prev, "success": False, "error": "timeout"}],
+                        success=False,
+                        message="earlier rollback attempt failed",
+                    )
+
+                    # Mismatched record_id, version, batch_id, or rollback_history_count MUST be rejected!
+                    with self.assertRaises(UpgradeSubmissionConflictError) as rid_err:
+                        store.claim_submission(
+                            enterprise_id="ent-retry-hist",
+                            version="6.13.3",
+                            original_targets=targets,
+                            expected_regions=["A", "B"],
+                            plans=plans,
+                            observed_by_region={"B": prev},
+                            allow_retry_failed=True,
+                            expected_record_id="stale-record-id",
+                        )
+                    self.assertEqual(rid_err.exception.code, "RETRY_FAILED_TASK_CHANGED")
+
+                    with self.assertRaises(UpgradeSubmissionConflictError) as ver_err:
+                        store.claim_submission(
+                            enterprise_id="ent-retry-hist",
+                            version="6.13.4",
+                            original_targets=targets,
+                            expected_regions=["A", "B"],
+                            plans=plans,
+                            observed_by_region={"B": prev},
+                            allow_retry_failed=True,
+                            expected_record_id=rec["record_id"],
+                        )
+                    self.assertEqual(ver_err.exception.code, "RETRY_FAILED_TASK_CHANGED")
+
+                    with self.assertRaises(UpgradeSubmissionConflictError) as batch_err:
+                        store.claim_submission(
+                            enterprise_id="ent-retry-hist",
+                            version="6.13.3",
+                            original_targets=targets,
+                            expected_regions=["A", "B"],
+                            plans=plans,
+                            observed_by_region={"B": prev},
+                            allow_retry_failed=True,
+                            expected_record_id=rec["record_id"],
+                            expected_submission_batch_id="stale-batch",
+                        )
+                    self.assertEqual(batch_err.exception.code, "RETRY_FAILED_BATCH_MISMATCH")
+
+                    with self.assertRaises(UpgradeSubmissionConflictError) as missing_batch_err:
+                        store.claim_submission(
+                            enterprise_id="ent-retry-hist",
+                            version="6.13.3",
+                            original_targets=targets,
+                            expected_regions=["A", "B"],
+                            plans=plans,
+                            observed_by_region={"B": prev},
+                            allow_retry_failed=True,
+                            expected_record_id=rec["record_id"],
+                        )
+                    self.assertEqual(missing_batch_err.exception.code, "RETRY_FAILED_BATCH_REQUIRED")
+
+                    with self.assertRaises(UpgradeSubmissionConflictError) as hist_err:
+                        store.claim_submission(
+                            enterprise_id="ent-retry-hist",
+                            version="6.13.3",
+                            original_targets=targets,
+                            expected_regions=["A", "B"],
+                            plans=plans,
+                            observed_by_region={"B": prev},
+                            allow_retry_failed=True,
+                            expected_record_id=rec["record_id"],
+                            expected_submission_batch_id=batch_id,
+                            expected_rollback_history_count=0,
+                        )
+                    self.assertEqual(hist_err.exception.code, "RETRY_FAILED_TASK_CHANGED")
+
+                    # Valid retry preserves original record_id, pre_upgrade_snapshot AND rollback_history!
+                    lease2, retry_rec = store.claim_submission(
+                        enterprise_id="ent-retry-hist",
+                        version="6.13.3",
+                        original_targets=targets,
+                        expected_regions=["A", "B"],
+                        plans=plans,
+                        observed_by_region={"B": {"rbd-api": "reg/rbd-api:v6.13.3"}},
+                        allow_retry_failed=True,
+                        expected_record_id=rec["record_id"],
+                        expected_submission_batch_id=batch_id,
+                        expected_retry_regions=["B"],
+                        expected_rollback_history_count=1,
+                    )
+                    self.assertEqual(retry_rec["record_id"], rec["record_id"])
+                    self.assertEqual(retry_rec["pre_upgrade_snapshot"]["regions"]["A"], prev)
+                    self.assertEqual(retry_rec["pre_upgrade_snapshot"]["regions"]["B"], prev)
+                    self.assertEqual(len(retry_rec.get("rollback_history", [])), 1)
+                    self.assertEqual(retry_rec["rollback_history"][0]["message"], "earlier rollback attempt failed")
+                    store.release_lease(lease2)
