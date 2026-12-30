@@ -288,8 +288,10 @@ class BuildDiagnosisRulesTests(TestCase):
         self.assertEqual(diag["kind"], "git_fetch_failed")
         self.assertEqual(diag["summary"], "拉取代码失败，无法访问 Git 仓库")
         self.assertEqual(diag["next_action"], "check_source")
-        self.assertIn("当前编译尚未开始", diag["first_responder"])
-        self.assertIn("反馈 Rainbond", diag["handoff"])
+        self.assertIn("核对仓库地址", diag["first_responder"])
+        self.assertEqual(diag["handoff"], "")
+        self.assertNotIn("反馈 Rainbond", diag["first_responder"])
+        self.assertNotIn("反馈 Rainbond", diag["handoff"])
         primary_items = [e for e in diag["evidence"] if e.get("is_primary")]
         self.assertEqual(len(primary_items), 1)
         self.assertEqual(primary_items[0]["count"], 3)

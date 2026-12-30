@@ -935,8 +935,8 @@ def diagnose_failed_build_logs(
         return stage, last_output_at, _diagnosis_payload(
             kind="unknown",
             summary="暂未获取到可分析的构建日志，未能自动识别具体原因",
-            first_responder="缺少可分析的构建日志，请尝试重新获取诊断或由平台运维核对构建事件与日志服务。",
-            handoff="若日志持续缺失且影响排查，请携带事件编号反馈 Rainbond。",
+            first_responder="暂未获取到可分析的构建日志，请尝试重新获取诊断，或联系平台运维核对构建事件与日志服务。",
+            handoff="平台构建日志服务可能存在异常，如重试后仍无法获取，请复制诊断信息并联系平台技术支持。",
             evidence=[],
             next_action="none",
         )
@@ -962,8 +962,8 @@ def diagnose_failed_build_logs(
                 return "scheduling", last_output_at, _diagnosis_payload(
                     kind="pod_scheduling_failed",
                     summary="构建任务调度失败，未能为构建 Pod 分配可用节点",
-                    first_responder="请集群管理员按调度事件核对资源申请量、候选节点余量及污点/亲和性配置。",
-                    handoff="核对集群节点容量与调度约束后，若平台生成的资源请求或调度约束与已保存配置不一致，再反馈 Rainbond。",
+                    first_responder="当前没有满足资源要求的构建节点，请联系集群管理员检查节点资源余量、污点及调度配置。",
+                    handoff="",
                     evidence=evidence,
                     next_action="contact_admin",
                 )
@@ -978,8 +978,8 @@ def diagnose_failed_build_logs(
             return stage, last_output_at, _diagnosis_payload(
                 kind="build_oom_killed",
                 summary="构建容器因内存限制被终止",
-                first_responder="请运维核对构建容器内存限额，并请应用开发者配合核对编译阶段内存用量。",
-                handoff="确认限额配置与编译用量后，若限额未按配置生效或常规空载项目即触发终止，再反馈 Rainbond。",
+                first_responder="构建过程超出容器内存限制，请联系运维核对构建容器内存限额，并结合应用开发者排查编译阶段内存用量。",
+                handoff="",
                 evidence=evidence,
                 next_action="contact_admin",
             )
@@ -992,8 +992,8 @@ def diagnose_failed_build_logs(
             return stage, last_output_at, _diagnosis_payload(
                 kind="build_disk_full",
                 summary="构建写入时提示空间不足",
-                first_responder="请运维核对构建容器临时存储限额、缓存目录和实际写入位置空间，并请开发者核对产物与缓存体积。",
-                handoff="确认实际写入位置与限额空间充足后仍稳定复现，再反馈 Rainbond。",
+                first_responder="构建写入空间不足，请联系运维核对构建容器临时存储限额与缓存目录空间，并排查构建产物及缓存体积。",
+                handoff="",
                 evidence=evidence,
                 next_action="contact_admin",
             )
@@ -1013,8 +1013,8 @@ def diagnose_failed_build_logs(
                 return "push_image", last_output_at, _diagnosis_payload(
                     kind="target_push_denied",
                     summary="镜像推送失败，目标仓库拒绝了推送请求",
-                    first_responder="请对应仓库管理员或平台运维核对目标镜像仓库地址、实际使用身份及推送权限。",
-                    handoff="核对目标仓库、使用身份与网络正常后，若平台选错目标仓库或未应用已保存配置，再反馈 Rainbond。",
+                    first_responder="目标镜像仓库拒绝了推送请求，请联系仓库管理员或平台运维核对目标仓地址、推送账号及写权限。",
+                    handoff="",
                     evidence=evidence,
                     next_action="check_registry" if can_manage_registry else "contact_admin",
                 )
@@ -1035,8 +1035,8 @@ def diagnose_failed_build_logs(
                 return "push_image", last_output_at, _diagnosis_payload(
                     kind="target_push_failed",
                     summary=summary,
-                    first_responder="请对应仓库管理员或平台运维核对目标镜像仓库运行状态、TLS 证书及构建节点到目标仓的网络连通性。",
-                    handoff="确认目标镜像仓库服务与网络正常后，若平台选错目标仓库或未应用已保存配置，再反馈 Rainbond。",
+                    first_responder="目标镜像仓库服务或网络连接异常，请联系仓库管理员或平台运维检查目标仓状态、TLS 证书及网络连通性。",
+                    handoff="",
                     evidence=evidence,
                     next_action="check_registry" if can_manage_registry else "contact_admin",
                 )
@@ -1062,19 +1062,16 @@ def diagnose_failed_build_logs(
                 if is_net_err:
                     summary = "拉取代码失败，构建环境无法连接 Git 仓库"
                     first_responder = (
-                        "请应用开发者先核对仓库路径，并请运维核对构建环境对目标仓库的网络连通性与 DNS 解析。当前编译尚未开始。"
+                        "构建环境无法连接目标 Git 仓库，请先核对仓库地址；若地址正确，请联系运维人员检查构建环境的网络连通性与 DNS 解析。"
                     )
                 else:
                     summary = "拉取代码失败，无法访问 Git 仓库"
-                    first_responder = "请应用开发者先核对仓库路径、分支和项目读取权限。当前编译尚未开始。"
+                    first_responder = "请核对仓库地址、分支及访问权限。若配置正确，请联系运维人员检查构建环境的网络连通性。"
                 return "fetch_source", last_output_at, _diagnosis_payload(
                     kind="git_fetch_failed",
                     summary=summary,
                     first_responder=first_responder,
-                    handoff=(
-                        "地址和权限确认无误后仍失败，请运维核对构建环境能否读取同一仓库和分支。"
-                        "相同网络和授权条件下能读，平台实际拉取的地址与保存值不一致或仍可稳定复现，再反馈 Rainbond。"
-                    ),
+                    handoff="",
                     evidence=evidence,
                     next_action="check_source",
                 )
@@ -1110,11 +1107,8 @@ def diagnose_failed_build_logs(
                 return "pull_image", last_output_at, _diagnosis_payload(
                     kind="source_image_pull_failed",
                     summary=summary,
-                    first_responder="请应用开发者先核对源镜像路径与标签；如为私有仓库，请仓库管理员核对拉取权限。",
-                    handoff=(
-                        "镜像路径和权限确认无误后，若构建节点解析或连接失败请转运维；"
-                        "若平台实际拉取的地址或配置与保存值不一致，再反馈 Rainbond。"
-                    ),
+                    first_responder="请核对源镜像地址与标签；如为私有镜像仓库，请联系仓库管理员确认拉取权限及网络连通性。",
+                    handoff="",
                     evidence=evidence,
                     next_action="check_source",
                 )
@@ -1137,16 +1131,16 @@ def diagnose_failed_build_logs(
                     return "dependencies", last_output_at, _diagnosis_payload(
                         kind="dependency_timeout",
                         summary="Dockerfile 内依赖下载超时",
-                        first_responder="请配置人先回代码仓库核对 Dockerfile 内的依赖源地址；如使用共享源，请运维核对构建节点网络。",
-                        handoff="确认依赖源地址与节点网络正常后仍稳定复现，再反馈 Rainbond。",
+                        first_responder="请核对代码仓库 Dockerfile 中的依赖源地址；若使用共享源或需代理出网，请联系运维检查构建环境网络。",
+                        handoff="",
                         evidence=evidence,
                         next_action="view_log",
                     )
                 return "dependencies", last_output_at, _diagnosis_payload(
                     kind="dependency_timeout",
                     summary="依赖下载超时",
-                    first_responder="自定义依赖源请配置人先核对构建源配置；共享源或节点出网问题请由对应运维核对网络与代理。",
-                    handoff="核对依赖源与节点网络正常后，若平台未应用已保存的依赖源配置，再反馈 Rainbond。",
+                    first_responder="请核对构建源中的依赖源配置；若使用共享源或需要代理访问外网，请联系运维检查构建环境网络。",
+                    handoff="",
                     evidence=evidence,
                     next_action="check_source",
                 )
@@ -1176,11 +1170,11 @@ def diagnose_failed_build_logs(
                     kind="dependency_fetch_failed",
                     summary=summary,
                     first_responder=(
-                        "请应用开发者核对依赖声明版本号及私有依赖源配置；私有仓库授权问题请由对应仓库管理员核对。"
+                        "请核对项目依赖声明版本与构建源中的私有依赖源配置；涉及私库授权时请联系仓库管理员核对。"
                         if not is_dockerfile
-                        else "请配置人回代码仓库核对 Dockerfile 内的依赖版本、镜像源地址与访问凭证。"
+                        else "请核对代码仓库 Dockerfile 中的依赖版本号、源地址与访问凭证。"
                     ),
-                    handoff="确认依赖包存在、权限与源地址无误后，若平台未应用已保存的依赖源配置，再反馈 Rainbond。",
+                    handoff="",
                     evidence=evidence,
                     next_action="view_log" if is_dockerfile else "check_source",
                 )
@@ -1195,10 +1189,10 @@ def diagnose_failed_build_logs(
                 kind="language_detect_failed",
                 summary="未能识别项目语言或构建方式",
                 first_responder=(
-                    "请应用开发者核对代码仓库根目录结构、语言特征文件（如 pom.xml、package.json、Dockerfile）"
-                    "以及构建源中的子目录或 Dockerfile 路径配置。"
+                    "请核对代码仓库根目录结构、语言特征文件（如 pom.xml、package.json、Dockerfile）"
+                    "以及构建源中的子目录或 Dockerfile 路径。"
                 ),
-                handoff="确认仓库目录结构、语言文件与构建源路径正确且属于平台支持语言后，再反馈 Rainbond。",
+                handoff="",
                 evidence=evidence,
                 next_action="check_source",
             )
@@ -1212,8 +1206,8 @@ def diagnose_failed_build_logs(
             return resolved_stage, last_output_at, _diagnosis_payload(
                 kind="tool_version_mismatch",
                 summary="构建工具或语言版本与项目要求冲突",
-                first_responder="请应用开发者对照项目要求的版本与构建源中的实际工具版本，调整后再构建。",
-                handoff="若平台实际执行的工具版本偏离已确认保存的配置，再反馈 Rainbond。",
+                first_responder="当前编译环境与项目要求的工具或语言版本不匹配，请前往构建源调整对应版本后重新构建。",
+                handoff="",
                 evidence=evidence,
                 next_action="check_source",
             )
@@ -1228,8 +1222,8 @@ def diagnose_failed_build_logs(
                 return resolved_stage, last_output_at, _diagnosis_payload(
                     kind="compile_error",
                     summary="代码编译或打包失败，日志中存在明确报错",
-                    first_responder="请应用开发者先查看首个有效编译错误，对照项目代码、依赖声明与实际工具版本核查。",
-                    handoff="确认同版本工具在本地正常且平台实际执行环境偏离配置时，再反馈 Rainbond。",
+                    first_responder="代码编译或打包阶段存在明确报错，请应用开发者查看首个有效报错信息，核对代码、依赖声明与构建工具版本。",
+                    handoff="",
                     evidence=evidence,
                     next_action="view_log",
                 )
@@ -1242,8 +1236,8 @@ def diagnose_failed_build_logs(
     return stage, last_output_at, _diagnosis_payload(
         kind="unknown",
         summary=summary,
-        first_responder="请先对照上方关键报错与原始日志核对构建配置和环境；若缺少日志、权限或状态信息，请平台运维协助排查。",
-        handoff="排除配置与环境问题后仍可稳定复现，或存在平台日志与状态缺失时，再反馈 Rainbond。",
+        first_responder="请对照上方关键报错与下方原始日志核对构建配置和运行环境；如需进一步排查，请联系运维协助检查。",
+        handoff="",
         evidence=evidence,
         next_action="view_log" if evidence else "none",
     )
