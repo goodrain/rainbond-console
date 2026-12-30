@@ -8,6 +8,7 @@ from console.services.build_feedback import (
     build_deploy_response_bean,
     capture_deploy_submission,
     diagnose_failed_build_logs,
+    extract_observed_stages,
     map_region_event_to_build_state,
     map_version_status_to_build_state,
     record_deploy_submission,
@@ -260,6 +261,132 @@ class BuildDiagnosisRulesTests(TestCase):
         self.assertNotIn("token=xyz", cleaned)
         self.assertNotIn("mysecret", cleaned)
         self.assertNotIn("\x1b", cleaned)
+
+    def test_git_fetch_failed_replays_real_screenshot_and_merges_repeated_evidence(self):
+        logs = [
+            {"time": "2026-12-30T16:24:06+08:00", "message": "Build app version from source code start"},
+            {
+                "time": "2026-12-30T16:24:06+08:00",
+                "message": "Start clone source code from https://gitee.com/rainbond/sourcecode-exaples.git",
+            },
+            {
+                "time": "2026-12-30T16:24:06+08:00",
+                "message": "访问仓库失败。可能的原因：① 仓库地址错误或不存在；② 仓库为私有，需要配置访问凭证；③ 分支名称错误。请检查仓库地址和分支名称，或配置用户名和密码/Access Token",
+            },
+            {
+                "time": "2026-12-30T16:24:06+08:00",
+                "message": "访问仓库失败。可能的原因：① 仓库地址错误或不存在；② 仓库为私有，需要配置访问凭证；③ 分支名称错误。请检查仓库地址和分支名称，或配置用户名和密码/Access Token",
+            },
+            {
+                "time": "2026-12-30T16:24:06+08:00",
+                "message": "访问仓库失败。可能的原因：① 仓库地址错误或不存在；② 仓库为私有，需要配置访问凭证；③ 分支名称错误。请检查仓库地址和分支名称，或配置用户名和密码/Access Token",
+            },
+        ]
+        stage, _, diag = diagnose_failed_build_logs(logs)
+        self.assertEqual(stage, "fetch_source")
+        self.assertEqual(diag["kind"], "git_fetch_failed")
+        self.assertEqual(diag["summary"], "拉取代码失败，无法访问 Git 仓库")
+        self.assertEqual(diag["next_action"], "check_source")
+        self.assertIn("当前编译尚未开始", diag["first_responder"])
+        self.assertIn("反馈 Rainbond", diag["handoff"])
+        primary_items = [e for e in diag["evidence"] if e.get("is_primary")]
+        self.assertEqual(len(primary_items), 1)
+        self.assertEqual(primary_items[0]["count"], 3)
+
+    def test_bare_http_numbers_without_request_context_do_not_false_match(self):
+        logs = [
+            {"time": "2026-12-30T14:20:01+08:00", "step": "pushimage", "message": "开始推送镜像：goodrain.me/app:v401"},
+            {"time": "2026-12-30T14:20:02+08:00", "step": "pushimage", "message": "layer sha256:403abcd401 uploaded"},
+            {"time": "2026-12-30T14:20:05+08:00", "message": "Build failed, please check build logs"},
+        ]
+        stage, _, diag = diagnose_failed_build_logs(logs)
+        self.assertEqual(stage, "push_image")
+        self.assertEqual(diag["kind"], "unknown")
+        self.assertIn("推送镜像", diag["summary"])
+
+    def test_scheduling_oom_disk_version_and_compile_rules_respect_strict_guardrails(self):
+        # 1. Scheduling failure
+        sched_logs = [
+            {
+                "time": "2026-12-30T14:20:01+08:00",
+                "message": (
+                    "[BUILD STATUS] Kubernetes event: FailedScheduling: "
+                    "0/3 nodes are available: 3 Insufficient memory."
+                ),
+            },
+        ]
+        stage, _, diag = diagnose_failed_build_logs(sched_logs)
+        self.assertEqual(stage, "scheduling")
+        self.assertEqual(diag["kind"], "pod_scheduling_failed")
+        self.assertEqual(diag["next_action"], "contact_admin")
+
+        # 2. Explicit OOM vs bare exit code 137
+        oom_logs = [
+            {"time": "2026-12-30T14:20:01+08:00", "message": "===> BUILDING"},
+            {
+                "time": "2026-12-30T14:20:30+08:00",
+                "message": "[BUILD STATUS] build container state: Failed; build: OOMKilled (exit code 137)",
+            },
+        ]
+        stage, _, diag = diagnose_failed_build_logs(oom_logs)
+        self.assertEqual(stage, "compile")
+        self.assertEqual(diag["kind"], "build_oom_killed")
+
+        bare_137_logs = [
+            {"time": "2026-12-30T14:20:01+08:00", "message": "===> BUILDING"},
+            {"time": "2026-12-30T14:20:30+08:00", "message": "command exited with code 137"},
+        ]
+        stage, _, diag = diagnose_failed_build_logs(bare_137_logs)
+        self.assertEqual(stage, "compile")
+        self.assertEqual(diag["kind"], "unknown")
+
+        # 3. Disk full does not blame whole node blindly
+        disk_logs = [
+            {"time": "2026-12-30T14:20:01+08:00", "message": "===> EXPORTING"},
+            {"time": "2026-12-30T14:20:30+08:00", "message": "write /cache/layer.tar: no space left on device"},
+        ]
+        stage, _, diag = diagnose_failed_build_logs(disk_logs)
+        self.assertEqual(stage, "push_image")
+        self.assertEqual(diag["kind"], "build_disk_full")
+        self.assertNotIn("整台节点", diag["summary"])
+
+        # 4. Tool version mismatch
+        ver_logs = [
+            {"time": "2026-12-30T14:20:01+08:00", "message": "Start compiling the source code"},
+            {"time": "2026-12-30T14:20:10+08:00", "message": "[ERROR] Fatal error compiling: error: invalid target release: 21"},
+        ]
+        stage, _, diag = diagnose_failed_build_logs(ver_logs)
+        self.assertEqual(stage, "compile")
+        self.assertEqual(diag["kind"], "tool_version_mismatch")
+        self.assertEqual(diag["next_action"], "check_source")
+
+        # 5. Concrete compile error anchors on first error; bare exit code 1 stays unknown
+        comp_logs = [
+            {"time": "2026-12-30T14:20:01+08:00", "message": "Start compiling the source code"},
+            {"time": "2026-12-30T14:20:10+08:00", "message": "[ERROR] /src/App.java:[12,5] cannot find symbol"},
+            {"time": "2026-12-30T14:20:11+08:00", "message": "[ERROR] /src/App.java:[20,5] cannot find symbol"},
+            {"time": "2026-12-30T14:20:12+08:00", "message": "exit status 1"},
+        ]
+        stage, _, diag = diagnose_failed_build_logs(comp_logs)
+        self.assertEqual(stage, "compile")
+        self.assertEqual(diag["kind"], "compile_error")
+        primary = [e for e in diag["evidence"] if e.get("is_primary")][0]
+        self.assertIn("[12,5]", primary["message"])
+
+        bare_exit_logs = [
+            {"time": "2026-12-30T14:20:01+08:00", "message": "Start compiling the source code"},
+            {"time": "2026-12-30T14:20:12+08:00", "message": "exit status 1"},
+        ]
+        stage, _, diag = diagnose_failed_build_logs(bare_exit_logs)
+        self.assertEqual(stage, "compile")
+        self.assertEqual(diag["kind"], "unknown")
+
+    def test_observed_stages_only_includes_evidenced_stages(self):
+        entries = [
+            {"clean": "Build app version from source code start", "step": ""},
+            {"clean": "Start clone source code from https://example.com/a.git", "step": "clone_code"},
+        ]
+        self.assertEqual(extract_observed_stages(entries), ["fetch_source"])
 
 
 class ComponentBuildFeedbackServiceTests(TestCase):
