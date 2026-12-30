@@ -14426,6 +14426,24 @@
       "status": "active"
     },
     {
+      "id": "console.upgrade.completed-record-summary",
+      "title": "Identify completed upgrades when restoring browser progress",
+      "title_zh": "恢复浏览器进度时核对已完成的升级记录",
+      "interface_type": "view_endpoint",
+      "interface": "GET /console/update/record",
+      "code_paths": [
+        "console/views/upgrade.py",
+        "console/services/online_upgrade_record.py"
+      ],
+      "tests": [
+        {
+          "path": "console/tests/sqlite_upgrade_safety_test.py"
+        }
+      ],
+      "test_type": "regression",
+      "status": "active"
+    },
+    {
       "id": "console.upgrade.enterprise-access",
       "title": "Restrict platform upgrade and status to enterprise administrators and owned regions",
       "title_zh": "Restrict platform upgrade and status to enterprise administrators and owned regions",
