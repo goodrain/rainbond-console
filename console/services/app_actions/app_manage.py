@@ -441,6 +441,8 @@ class AppManageService(AppManageBase):
             # NOTE: re is non-None here at runtime (the prior branch returns when re is falsy /
             # bean missing), but mypy does not narrow it; index access is safe.
             event_id = re["bean"].get("event_id", "")  # type: ignore[index]
+            from console.services.build_feedback import record_deploy_submission
+            record_deploy_submission(event_id=event_id, action=body["action"], kind=kind)
         except region_api.CallApiError as e:
             if e.status == 400:
                 logger.warning("failed to deploy service: {}".format(e))

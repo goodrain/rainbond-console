@@ -12,6 +12,7 @@ from rest_framework.request import Request
 from rest_framework.response import Response
 
 from console.repositories.virtual_machine import vm_repo
+from console.services.build_feedback import select_latest_build_summary
 from console.views.app_config.base import AppBaseView
 from www.apiclient.regionapi import RegionInvokeApi
 from www.utils.return_message import general_message
@@ -65,6 +66,7 @@ class AppVersionsView(AppBaseView):
                     success_num += 1
                 else:
                     failure_num += 1
+        latest_build = select_latest_build_summary(build_version_sort)
         build_version_sort.sort(key=operator.itemgetter('build_version'), reverse=True)
         paginator = Paginator(build_version_sort, page_size)
         build_version_list = paginator.page(int(page)).object_list
@@ -135,7 +137,8 @@ class AppVersionsView(AppBaseView):
             "is_upgrade": is_upgrade,
             "current_version": run_version,
             "success_num": str(success_num),
-            "failure_num": str(failure_num)
+            "failure_num": str(failure_num),
+            "latest_build": latest_build,
         }
         result = general_message(200, "success", "查询成功", bean=bean, list=res_versions, total=str(total_num))
         return Response(result, status=result["code"])

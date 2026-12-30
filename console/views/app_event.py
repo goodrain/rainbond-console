@@ -313,10 +313,26 @@ class AppEventsLogView(RegionTenantHeaderView):
         try:
             event_id = kwargs.get("eventId", "")
             if event_id == "":
-                result = general_message(200, "error", "event_id is required")
-                return Response(result, status=result["code"])
+                result = general_message(400, "error", "event_id is required")
+                return Response(result, status=400)
+            from console.services.build_feedback import (
+                BuildFeedbackError,
+                component_build_feedback_service,
+            )
+            component_build_feedback_service.verify_event_log_access(
+                user=self.user,
+                tenant=self.tenant,
+                region_name=self.response_region,
+                event_id=event_id,
+                is_enterprise_admin=bool(getattr(self, "is_enterprise_admin", False)),
+                perm_apps=getattr(self, "perm_apps", None),
+                service_alias=request.GET.get("service_alias"),
+            )
             log_content = event_service.get_event_log(self.tenant, self.response_region, event_id)
             result = general_message(200, "success", "查询成功", list=log_content)
+        except BuildFeedbackError as e:
+            result = general_message(e.status_code, e.msg, e.msg_show)
+            return Response(result, status=e.status_code)
         except Exception as e:
             logger.exception(e)
             result = error_message(
