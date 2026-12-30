@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 import json
 import logging
-from typing import Any, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlsplit, urlunsplit
 
 from www.models.main import TenantServiceInfo, Tenants
@@ -298,20 +298,26 @@ class BaseService(object):
             return None
 
     def get_enterprise_group_services(self, enterprise_id: str) -> Any:
-        where = 'WHERE group_id IN (SELECT ID FROM service_group WHERE tenant_id IN (SELECT tenant_id FROM ' \
-                'tenant_info WHERE enterprise_id="{enterprise_id}")) '.format(enterprise_id=enterprise_id)
-        group_by = "GROUP BY group_id"
+        from addict import Dict as AddictDict
+        from django.db import connection
+
         sql = """
-            SELECT
-                group_id,
-                CONCAT('[', GROUP_CONCAT(CONCAT('"', service_id, '"')), ']') as service_ids
+            SELECT group_id, service_id
             FROM service_group_relation
+            WHERE group_id IN (
+                SELECT ID FROM service_group
+                WHERE tenant_id IN (
+                    SELECT tenant_id FROM tenant_info WHERE enterprise_id = %s
+                )
+            )
+            ORDER BY group_id
         """
-        sql += where
-        sql += group_by
-        conn = BaseConnection()
-        result = conn.query(sql)
-        return result
+        grouped: Dict[Any, List[Any]] = {}
+        with connection.cursor() as cursor:
+            cursor.execute(sql, [enterprise_id])
+            for group_id, service_id in cursor.fetchall():
+                grouped.setdefault(group_id, []).append(service_id)
+        return [AddictDict(group_id=group_id, service_ids=json.dumps(service_ids)) for group_id, service_ids in grouped.items()]
 
     def get_build_infos(self, tenant: Tenants, service_ids: Any) -> dict:
         from console.repositories.service_repo import service_repo

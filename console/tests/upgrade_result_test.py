@@ -26,6 +26,7 @@ class UpgradeResultTests(TestCase):
         self.addCleanup(self.region_access.stop)
 
     def post(self, responses, names=("region-a", "region-b")):
+        upgrade_view.upgrade_record_store.mark_status(self.view.user.enterprise_id, "dismiss")
         regions = [SimpleNamespace(region_name=name) for name in names]
         with mock.patch.object(upgrade_view.region_repo, "get_regions_by_enterprise_id", return_value=regions), \
                 mock.patch.object(upgrade_view.region_api, "list_upgrade_status", return_value=managed_planning_response()), \

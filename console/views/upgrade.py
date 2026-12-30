@@ -1,3 +1,4 @@
+import inspect
 import json
 import logging
 import math
@@ -11,12 +12,19 @@ import requests
 from django.http import JsonResponse
 from console.utils.cache_decorators import never_cache
 
+from console.services.auth.authentication import AgentRuntimeAuthentication
 from console.services.online_upgrade_plan import (PLANNING_COMPONENTS, UpgradePlanningError, collect_region_upgrade_plans,
                                                   validate_planning_metadata)
+from console.services.online_upgrade_record import (UpgradeRecordPersistenceError, UpgradeSubmissionConflictError,
+                                                    extract_observed_current_images, response_has_active_rollout,
+                                                    upgrade_record_store)
+from console.utils.jwt_issuer import issue_upgrade_probe_jwt
+from scripts.backup_sqlite_before_migrate import check_backup_disk_space
 from console.utils.offline import is_cloud_market_disabled
 from console.views.base import JWTAuthApiView
 from www.apiclient.regionapi import RegionInvokeApi
 from console.repositories.region_repo import region_repo
+from www.models.main import TenantEnterprise
 from www.utils.return_message import general_message
 from rest_framework.exceptions import PermissionDenied
 from rest_framework.request import Request
@@ -89,6 +97,36 @@ def upgrade_region_result(response: Any, targets: dict) -> Tuple[bool, list, str
     return False, [], "集群未返回有效升级结果"
 
 
+def extract_previous_targets(components: Any, targets: Dict[str, str]) -> Dict[str, str]:
+    """Extract verified pre-upgrade component images, including partial failures."""
+    if not isinstance(components, list) or not isinstance(targets, dict) or not targets:
+        return {}
+    previous: Dict[str, str] = {}
+    for item in components:
+        if not isinstance(item, dict):
+            continue
+        name = item.get("name")
+        prev_image = item.get("previous_image")
+        if (isinstance(name, str) and name in targets and isinstance(prev_image, str) and prev_image
+                and valid_online_upgrade_targets({name: prev_image})):
+            previous[name] = prev_image
+    return previous
+
+
+def _console_sqlite_backup_preflight(targets: Dict[str, str]) -> Optional[Dict[str, Any]]:
+    """Verify standalone Console SQLite has disk headroom for mandatory backup BEFORE any cluster mutates."""
+    if os.getenv("DB_TYPE", "").strip().lower() == "mysql":
+        return None
+    if "rbd-app-ui" not in targets:
+        return None
+    db_path = os.getenv("SQLITE_DB_PATH", "/app/data/db.sqlite3").strip() or "/app/data/db.sqlite3"
+    backup_dir = os.getenv("SQLITE_BACKUP_DIR", "").strip() or None
+    report = check_backup_disk_space(db_path=db_path, backup_dir=backup_dir)
+    if report.get("ok"):
+        return None
+    return report
+
+
 def upgrade_plan_response(region_names: List[str], plans: List[dict]) -> Response:
     success = bool(plans) and all(plan["success"] for plan in plans)
     status = 200 if success else 400 if plans and all(plan["http_status"] == 400 for plan in plans) else 409
@@ -130,56 +168,287 @@ class UpgradeView(UpgradeAdminView):
         if not valid_online_upgrade_targets(request.data):
             return Response(general_message(400, "invalid upgrade targets", "请提供支持的非空平台组件镜像集合", success=False), status=400)
         original_targets = dict(request.data)
+        meta = getattr(request, "META", None)
+        query_params = getattr(request, "query_params", None)
+        target_version = ""
+        idempotency_key = ""
+        if isinstance(meta, dict):
+            raw_ver = meta.get("HTTP_X_UPGRADE_VERSION", "")
+            if isinstance(raw_ver, str):
+                target_version = raw_ver.strip()[:64]
+            raw_key = meta.get("HTTP_X_UPGRADE_IDEMPOTENCY_KEY", "")
+            if isinstance(raw_key, str):
+                idempotency_key = raw_key.strip()[:128]
+        if not target_version and isinstance(query_params, dict):
+            raw_qver = query_params.get("version", "")
+            if isinstance(raw_qver, str):
+                target_version = raw_qver.strip()[:64]
+
         region_names = [region.region_name for region in region_repo.get_regions_by_enterprise_id(enterprise_id)]
-        plans = collect_region_upgrade_plans(region_names, original_targets, region_api)
+        retry_failed_only = False
+        if isinstance(query_params, dict) and str(query_params.get("retry_failed_only", "")).lower() in ("1", "true", "yes"):
+            retry_failed_only = True
+        elif isinstance(meta, dict) and str(meta.get("HTTP_X_UPGRADE_RETRY_FAILED", "")).lower() in ("1", "true", "yes"):
+            retry_failed_only = True
+
+        preserved_succeeded: Dict[str, Dict[str, Any]] = {}
+        target_region_names = list(region_names)
+        if retry_failed_only:
+            active_rec = upgrade_record_store.get_active_record(enterprise_id)
+            prev_sub = active_rec.get("submission") if isinstance(active_rec, dict) else None
+            prev_regions = prev_sub.get("regions") if isinstance(prev_sub, dict) else None
+            if (not isinstance(active_rec, dict)
+                    or active_rec.get("status") not in ("partial_failed", "upgrading")
+                    or active_rec.get("original_targets") != original_targets
+                    or not isinstance(prev_regions, list)):
+                return Response(
+                    general_message(
+                        409,
+                        "retry failed regions unavailable",
+                        "未找到匹配的活跃升级记录，无法执行仅重试失败集群，已拦截以避免重复更新全部集群",
+                        bean={"preflight_code": "RETRY_FAILED_NO_ACTIVE_RECORD"},
+                        success=False,
+                        preflight_code="RETRY_FAILED_NO_ACTIVE_RECORD",
+                    ),
+                    status=409,
+                )
+            # Combine submission-time failures AND live post-Accepted rollout failures!
+            prev_by_name = {
+                item["region_name"]: dict(item)
+                for item in prev_regions
+                if isinstance(item, dict) and isinstance(item.get("region_name"), str)
+            }
+            retry_subset: List[str] = []
+            for rname in region_names:
+                prev_item = prev_by_name.get(rname)
+                if prev_item is None or prev_item.get("success") is not True:
+                    retry_subset.append(rname)
+                    continue
+                # Previously Accepted at submit time: verify live rollout status before assuming healthy!
+                rtargets = prev_item.get("targets") if isinstance(prev_item.get("targets"), dict) else original_targets
+                region_failed_live = False
+                try:
+                    live_resp = region_api.list_upgrade_status(rname, targets=rtargets, planning=True)
+                    live_items = live_resp.get("list") if isinstance(live_resp, dict) else None
+                    if not isinstance(live_items, list) or not live_items:
+                        region_failed_live = True
+                    elif any(isinstance(c, dict) and c.get("status") == "Failed" for c in live_items):
+                        region_failed_live = True
+                except Exception:
+                    region_failed_live = True
+                if region_failed_live:
+                    retry_subset.append(rname)
+                else:
+                    preserved_succeeded[rname] = prev_item
+            if not retry_subset:
+                return Response(
+                    general_message(
+                        409,
+                        "no failed regions to retry",
+                        "当前所有集群均已完成或正在正常滚动，没有需要重试的失败集群",
+                        bean={"preflight_code": "NO_FAILED_REGIONS_TO_RETRY"},
+                        success=False,
+                        preflight_code="NO_FAILED_REGIONS_TO_RETRY",
+                    ),
+                    status=409,
+                )
+            target_region_names = retry_subset
+
+        sqlite_space_err = _console_sqlite_backup_preflight(original_targets)
+        if sqlite_space_err is not None:
+            msg = "控制台单机数据库所在磁盘空间不足，无法在升级前创建必选恢复点（可用 {0}B，需 {1}B），已拦截本次升级".format(
+                sqlite_space_err.get("free_bytes", 0),
+                sqlite_space_err.get("required_bytes", 0),
+            )
+            failed_plans = [{
+                "region_name": name,
+                "success": False,
+                "phase": "preflight",
+                "preflight_code": "CONSOLE_BACKUP_DISK_LOW",
+                "targets": {},
+                "omitted_components": [],
+                "components": [],
+                "http_status": 409,
+                "error": msg,
+            } for name in region_names]
+            return upgrade_plan_response(region_names, failed_plans)
+
+        raw_observations: Dict[str, Any] = {}
+        plans = collect_region_upgrade_plans(
+            target_region_names,
+            original_targets,
+            region_api,
+            raw_observations=raw_observations,
+            allow_unready_regions=set(target_region_names) if retry_failed_only else None,
+        )
         if not plans or any(not plan["success"] for plan in plans):
-            return upgrade_plan_response(region_names, plans)
-        body = {}
-        results = []
-        for plan in plans:
-            region_name = plan["region_name"]
-            http_status = None
-            preflight_code = ""
-            try:
-                response = region_api.upgrade_region(region_name, plan["targets"])
-                success, components, error = upgrade_region_result(response, plan["targets"])
-                if isinstance(response, dict):
-                    http_status = response.get("http_status", 200)
-                    bean = response.get("bean")
-                    if isinstance(bean, dict) and isinstance(bean.get("preflight_code"), str):
-                        preflight_code = bean["preflight_code"]
-                body[region_name] = response
-            except Exception:
-                # Transport exceptions may contain server URLs or authentication headers.
-                success, components, error = False, [], "无法获取集群升级结果，请检查集群连接"
-                body[region_name] = {"msg": error}
-            results.append({
-                "region_name": region_name,
-                "targets": plan["targets"],
-                "namespace": plan["namespace"],
-                "omitted_components": plan["omitted_components"],
-                "phase": "submit",
-                "success": success,
-                "components": components,
-                "error": error,
-                "http_status": http_status,
-                "preflight_code": preflight_code
-            })
-        success = bool(results) and all(item["success"] for item in results)
-        invalid_input = (bool(results) and all(item["http_status"] == 400 for item in results) and
-                         not any(component.get("status") == "Accepted" for item in results for component in item["components"]))
-        status = 200 if success else 400 if invalid_input else 502
-        message = "升级请求已接受，请查看滚动状态" if success else "目标组件镜像无效" if invalid_input else "部分或全部集群升级请求失败"
-        result = general_message(
-            status,
-            "success" if success else "invalid upgrade targets" if invalid_input else "upgrade request failed",
-            message,
-            bean=body,
-            success=success,
-            plan_version=1,
-            expected_regions=region_names,
-            regions=results)
-        return Response(result, status=status)
+            return upgrade_plan_response(target_region_names, plans)
+
+        live_rollout_active = any(
+            response_has_active_rollout(raw_observations.get(plan["region_name"]), plan["targets"])
+            for plan in plans
+        )
+        observed_by_region: Dict[str, Dict[str, str]] = {
+            plan["region_name"]: extract_observed_current_images(
+                raw_observations.get(plan["region_name"]), plan["targets"]
+            )
+            for plan in plans
+        }
+        operator = str(getattr(self.user, "nick_name", "") or getattr(self.user, "username", "") or "")
+        full_plans_for_record: List[Dict[str, Any]] = []
+        plan_by_name = {plan["region_name"]: plan for plan in plans}
+        for rname in region_names:
+            if rname in plan_by_name:
+                full_plans_for_record.append(plan_by_name[rname])
+            elif rname in preserved_succeeded:
+                prev_item = preserved_succeeded[rname]
+                full_plans_for_record.append({
+                    "region_name": rname,
+                    "namespace": prev_item.get("namespace", "rbd-system"),
+                    "targets": dict(prev_item.get("targets", {})),
+                    "omitted_components": list(prev_item.get("omitted_components", [])),
+                })
+
+        has_modern_core = any(plan.get("preflight_status") != "legacy_core_no_preflight" for plan in plans)
+        try:
+            lease, record = upgrade_record_store.claim_submission(
+                enterprise_id=enterprise_id,
+                version=target_version,
+                original_targets=original_targets,
+                expected_regions=region_names,
+                plans=full_plans_for_record,
+                observed_by_region=observed_by_region,
+                live_rollout_active=live_rollout_active,
+                operator=operator,
+                idempotency_key=idempotency_key,
+                allow_retry_failed=retry_failed_only,
+                require_recovery_point=has_modern_core,
+            )
+        except UpgradeSubmissionConflictError as conflict:
+            return Response(
+                general_message(
+                    409,
+                    "upgrade submission conflict",
+                    str(conflict),
+                    bean={"preflight_code": conflict.code, "upgrade_record": conflict.record},
+                    success=False,
+                    plan_version=1,
+                    expected_regions=region_names,
+                    preflight_code=conflict.code,
+                    upgrade_record=conflict.record,
+                ),
+                status=409,
+            )
+        except UpgradeRecordPersistenceError as persist_err:
+            return Response(
+                general_message(
+                    503,
+                    "upgrade record persistence failed",
+                    str(persist_err) or "无法持久化升级前记录与原镜像快照，已拦截本次升级，未修改任何集群",
+                    bean={"preflight_code": "UPGRADE_RECORD_PERSIST_FAILED"},
+                    success=False,
+                    plan_version=1,
+                    expected_regions=region_names,
+                    preflight_code="UPGRADE_RECORD_PERSIST_FAILED",
+                ),
+                status=503,
+            )
+
+        probe_jwt: Optional[str] = None
+        try:
+            if getattr(self.user, "user_id", None) is not None:
+                probe_jwt = issue_upgrade_probe_jwt(self.user, lifetime_minutes=30)
+        except Exception:
+            probe_jwt = None
+        supports_probe_kwarg = False
+        try:
+            sig = inspect.signature(region_api.upgrade_region)
+            supports_probe_kwarg = "probe_token" in sig.parameters
+        except (TypeError, ValueError):
+            supports_probe_kwarg = False
+
+        try:
+            body: Dict[str, Any] = {}
+            results: List[Dict[str, Any]] = []
+            for rname in region_names:
+                if rname in preserved_succeeded and rname not in plan_by_name:
+                    # Keep already-succeeded region untouched during isolated failed-region retry.
+                    results.append(preserved_succeeded[rname])
+                    body[rname] = {"bean": {"success": True, "components": preserved_succeeded[rname].get("components", [])}}
+                    continue
+                plan = plan_by_name[rname]
+                region_name = plan["region_name"]
+                http_status = None
+                preflight_code = ""
+                upgrade_id = ""
+                watchdog_status = ""
+                watchdog_job = ""
+                try:
+                    if supports_probe_kwarg and probe_jwt:
+                        response = region_api.upgrade_region(region_name, plan["targets"], probe_token=probe_jwt)
+                    else:
+                        response = region_api.upgrade_region(region_name, plan["targets"])
+                    success, components, error = upgrade_region_result(response, plan["targets"])
+                    if isinstance(response, dict):
+                        http_status = response.get("http_status", 200)
+                        bean = response.get("bean")
+                        if isinstance(bean, dict):
+                            if isinstance(bean.get("preflight_code"), str):
+                                preflight_code = bean["preflight_code"]
+                            if isinstance(bean.get("upgrade_id"), str):
+                                upgrade_id = bean["upgrade_id"]
+                            if isinstance(bean.get("watchdog_status"), str):
+                                watchdog_status = bean["watchdog_status"]
+                            if isinstance(bean.get("watchdog_job"), str):
+                                watchdog_job = bean["watchdog_job"]
+                    body[region_name] = response
+                except Exception:
+                    # Transport exceptions may contain server URLs or authentication headers.
+                    success, components, error = False, [], "无法获取集群升级结果，请检查集群连接"
+                    body[region_name] = {"msg": error}
+                results.append({
+                    "region_name": region_name,
+                    "targets": plan["targets"],
+                    "previous_targets": extract_previous_targets(components, plan["targets"]),
+                    "namespace": plan["namespace"],
+                    "omitted_components": plan["omitted_components"],
+                    "phase": "submit",
+                    "success": success,
+                    "components": components,
+                    "error": error,
+                    "http_status": http_status,
+                    "preflight_code": preflight_code,
+                    **({"upgrade_id": upgrade_id} if upgrade_id else {}),
+                    **({"watchdog_status": watchdog_status} if watchdog_status else {}),
+                    **({"watchdog_job": watchdog_job} if watchdog_job else {}),
+                })
+            success = bool(results) and all(item["success"] for item in results)
+            invalid_input = (bool(results) and all(item["http_status"] == 400 for item in results) and
+                             not any(component.get("status") == "Accepted" for item in results for component in item["components"]))
+            status = 200 if success else 400 if invalid_input else 502
+            message = "升级请求已接受，请查看滚动状态" if success else "目标组件镜像无效" if invalid_input else "部分或全部集群升级请求失败"
+            saved_record = upgrade_record_store.finish_submission(
+                enterprise_id=enterprise_id,
+                record=record,
+                owner_token=lease.owner_token,
+                success=success,
+                http_status=status,
+                message=message,
+                results=results,
+            )
+            result = general_message(
+                status,
+                "success" if success else "invalid upgrade targets" if invalid_input else "upgrade request failed",
+                message,
+                bean=body,
+                success=success,
+                plan_version=1,
+                expected_regions=region_names,
+                regions=results,
+                upgrade_record=saved_record)
+            return Response(result, status=status)
+        finally:
+            upgrade_record_store.release_lease(lease)
 
     def get(self, request: Request, region_name: Optional[str] = None, *args: Any, **kwargs: Any) -> Response:
         enterprise_id = self.user.enterprise_id
@@ -203,6 +472,24 @@ class UpgradeView(UpgradeAdminView):
                 return Response(general_message(400, "invalid upgrade targets", "请提供升级规划模式及支持的平台组件镜像", success=False),
                                 status=400)
             region_names = [region.region_name for region in region_repo.get_regions_by_enterprise_id(enterprise_id)]
+            sqlite_space_err = _console_sqlite_backup_preflight(dict(targets))
+            if sqlite_space_err is not None:
+                msg = "控制台单机数据库所在磁盘空间不足，无法在升级前创建必选恢复点（可用 {0}B，需 {1}B），已拦截本次升级".format(
+                    sqlite_space_err.get("free_bytes", 0),
+                    sqlite_space_err.get("required_bytes", 0),
+                )
+                failed_plans = [{
+                    "region_name": name,
+                    "success": False,
+                    "phase": "preflight",
+                    "preflight_code": "CONSOLE_BACKUP_DISK_LOW",
+                    "targets": {},
+                    "omitted_components": [],
+                    "components": [],
+                    "http_status": 409,
+                    "error": msg,
+                } for name in region_names]
+                return upgrade_plan_response(region_names, failed_plans)
             plans = collect_region_upgrade_plans(region_names, dict(targets), region_api)
             return upgrade_plan_response(region_names, plans)
         try:
@@ -231,6 +518,12 @@ class UpgradeView(UpgradeAdminView):
                 return Response(general_message(502, "invalid upgrade planning metadata", "集群升级管理信息无效", success=False),
                                 status=502)
             metadata["target_planning"] = bean["target_planning"]
+        if isinstance(bean, dict) and isinstance(bean.get("supervisor_state"), dict):
+            metadata["supervisor_state"] = bean["supervisor_state"]
+            try:
+                upgrade_record_store.sync_supervisor_observation(enterprise_id, region_name, bean["supervisor_state"])
+            except Exception:
+                logger.warning("failed to sync supervisor observation for region %s", region_name)
         result = general_message(200,
                                  "success",
                                  "请求成功",
@@ -285,6 +578,263 @@ class UpgradeVersionRView(UpgradeAdminView):
             return JsonResponse({}, status=200, safe=False)
         version_detail = next((item["detail"] for item in data if item["version"] == version), None)
         return JsonResponse(version_detail or {}, status=200, safe=False)
+
+
+class UpgradeRecordView(UpgradeAdminView):
+    @never_cache
+    def get(self, request: Request, *args: Any, **kwargs: Any) -> Response:
+        enterprise_id = self.user.enterprise_id
+        if not enterprise_id:
+            raise PermissionDenied("enterprise context required")
+        record = upgrade_record_store.get_active_record(enterprise_id)
+        if record is not None and record.get("status") == "submitting":
+            record = upgrade_record_store.reconcile_submitting_record(enterprise_id, region_api)
+        if record is not None and record.get("status") == "upgrading":
+            record = upgrade_record_store.reconcile_upgrading_record(enterprise_id, region_api)
+        return Response(general_message(200, "success", "查询成功", bean=record, record=record), status=200)
+
+    @never_cache
+    def post(self, request: Request, *args: Any, **kwargs: Any) -> Response:
+        enterprise_id = self.user.enterprise_id
+        if not enterprise_id:
+            raise PermissionDenied("enterprise context required")
+        data = request.data if isinstance(request.data, dict) else {}
+        action = data.get("action")
+        raw_rid = data.get("record_id")
+        record_id: str = raw_rid if isinstance(raw_rid, str) else ""
+        if action == "rollback_complete":
+            ok, msg, updated = upgrade_record_store.complete_rollback_execution(
+                enterprise_id,
+                record_id=record_id,
+                client=region_api,
+            )
+            return Response(
+                general_message(
+                    200 if ok else 409,
+                    "success" if ok else "rollback not verified",
+                    msg,
+                    bean=updated,
+                    record=updated,
+                    success=ok,
+                ),
+                status=200 if ok else 409,
+            )
+        if action not in ("complete", "dismiss", "abort", "auto_rolled_back"):
+            return Response(
+                general_message(
+                    400,
+                    "invalid action",
+                    "仅支持 complete、dismiss、abort、auto_rolled_back 或 rollback_complete 操作",
+                    success=False,
+                ),
+                status=400,
+            )
+        ok, msg, updated = upgrade_record_store.finalize_terminal_status(
+            enterprise_id,
+            action,
+            record_id=record_id,
+            client=region_api,
+        )
+        return Response(
+            general_message(
+                200 if ok else 409,
+                "success" if ok else "record status conflict",
+                msg,
+                bean=updated,
+                record=updated,
+                success=ok,
+            ),
+            status=200 if ok else 409,
+        )
+
+
+class UpgradeRollbackView(UpgradeAdminView):
+    """Execute a safe, page-driven image rollback using server-pinned pre-upgrade snapshots."""
+
+    @never_cache
+    def post(self, request: Request, *args: Any, **kwargs: Any) -> Response:
+        enterprise_id = self.user.enterprise_id
+        if not enterprise_id:
+            raise PermissionDenied("enterprise context required")
+        record = upgrade_record_store.get_active_record(enterprise_id)
+        if not isinstance(record, dict):
+            return Response(
+                general_message(409, "no active upgrade record", "没有可回退的升级记录", success=False),
+                status=409,
+            )
+        data = request.data if isinstance(request.data, dict) else {}
+        req_record_id = data.get("record_id")
+        rec_id_raw = record.get("record_id")
+        rec_id_str: str = rec_id_raw if isinstance(rec_id_raw, str) else ""
+        if isinstance(req_record_id, str) and req_record_id.strip() and rec_id_str and req_record_id.strip() != rec_id_str:
+            return Response(
+                general_message(
+                    409,
+                    "record id mismatch",
+                    "回退请求的任务 ID 与当前活跃升级记录不一致，请刷新页面后核实",
+                    bean={"preflight_code": "UPGRADE_RECORD_ID_MISMATCH", "upgrade_record": record},
+                    success=False,
+                    preflight_code="UPGRADE_RECORD_ID_MISMATCH",
+                ),
+                status=409,
+            )
+        raw_policy = record.get("recovery_policy")
+        policy: Dict[str, Any] = raw_policy if isinstance(raw_policy, dict) else {}
+        if not policy.get("image_only_rollback_safe"):
+            raw_reason = policy.get("reason")
+            reason = raw_reason if isinstance(raw_reason, str) and raw_reason else (
+                "控制台镜像可能已发生数据库变更，为避免覆盖新增数据，当前不可自动仅回退镜像"
+            )
+            return Response(
+                general_message(
+                    409,
+                    "rollback requires db safety check",
+                    reason,
+                    bean={"preflight_code": "ROLLBACK_REQUIRES_DB_SAFETY_CHECK", "recovery_policy": policy},
+                    success=False,
+                    preflight_code="ROLLBACK_REQUIRES_DB_SAFETY_CHECK",
+                ),
+                status=409,
+            )
+        raw_snapshot = record.get("pre_upgrade_snapshot")
+        snapshot: Dict[str, Any] = raw_snapshot if isinstance(raw_snapshot, dict) else {}
+        raw_snap_regions = snapshot.get("regions")
+        snap_regions: Dict[str, Any] = raw_snap_regions if isinstance(raw_snap_regions, dict) else {}
+        if not snap_regions:
+            return Response(
+                general_message(409, "missing rollback snapshot", "缺少升级前原镜像快照，无法执行回退", success=False),
+                status=409,
+            )
+
+        raw_requested = data.get("regions")
+        if raw_requested is not None:
+            if not isinstance(raw_requested, list) or not raw_requested or any(not isinstance(r, str) for r in raw_requested):
+                return Response(
+                    general_message(400, "invalid rollback regions", "回退集群参数格式无效", success=False),
+                    status=400,
+                )
+            out_of_scope = [r for r in raw_requested if r not in snap_regions]
+            if out_of_scope:
+                return Response(
+                    general_message(
+                        400,
+                        "rollback regions out of scope",
+                        "指定回退的集群不在本次升级快照范围内: {0}".format(", ".join(out_of_scope)),
+                        success=False,
+                    ),
+                    status=400,
+                )
+            region_list: List[str] = list(dict.fromkeys(raw_requested))
+        else:
+            region_list = [r for r in snap_regions.keys() if isinstance(r, str)]
+        if not region_list:
+            return Response(
+                general_message(400, "no valid rollback regions", "未指定可回退的有效集群", success=False),
+                status=400,
+            )
+
+        rollback_results: List[Dict[str, Any]] = []
+        rollback_targets_by_region: Dict[str, Dict[str, str]] = {}
+        body: Dict[str, Any] = {}
+        for rname in region_list:
+            raw_prev = snap_regions.get(rname)
+            if not isinstance(raw_prev, dict):
+                continue
+            # Never touch rbd-mq during online rollback!
+            prev_targets = {
+                k: v for k, v in raw_prev.items()
+                if isinstance(k, str) and k != "rbd-mq" and isinstance(v, str) and v
+            }
+            if not prev_targets or not valid_online_upgrade_targets(prev_targets):
+                continue
+            rollback_targets_by_region[rname] = prev_targets
+            try:
+                resp = region_api.upgrade_region(rname, prev_targets)
+                ok, comps, err = upgrade_region_result(resp, prev_targets)
+                body[rname] = resp
+            except Exception:
+                ok, comps, err = False, [], "回退请求失败，请检查集群连接"
+                body[rname] = {"msg": err}
+            rollback_results.append({
+                "region_name": rname,
+                "targets": prev_targets,
+                "phase": "rollback",
+                "success": ok,
+                "components": comps,
+                "error": err,
+            })
+
+        all_ok = bool(rollback_results) and all(item["success"] for item in rollback_results)
+        msg = "已向目标集群发起安全回退，正在持续核实旧版本镜像与服务恢复就绪" if all_ok else "部分集群回退请求失败，请检查集群结果"
+        try:
+            updated = upgrade_record_store.start_rollback_execution(
+                enterprise_id=enterprise_id,
+                record_id=rec_id_str,
+                rollback_regions=list(rollback_targets_by_region.keys()),
+                rollback_targets_by_region=rollback_targets_by_region,
+                rollback_results=rollback_results,
+                success=all_ok,
+                message=msg,
+            )
+        except UpgradeSubmissionConflictError as conflict:
+            return Response(
+                general_message(
+                    409,
+                    "rollback conflict",
+                    str(conflict),
+                    bean={"preflight_code": conflict.code, "upgrade_record": conflict.record},
+                    success=False,
+                    preflight_code=conflict.code,
+                ),
+                status=409,
+            )
+        except UpgradeRecordPersistenceError as persist_err:
+            return Response(
+                general_message(503, "rollback record persist failed", str(persist_err), success=False),
+                status=503,
+            )
+        return Response(
+            general_message(
+                200 if all_ok else 502,
+                "success" if all_ok else "rollback failed",
+                msg,
+                bean=body,
+                success=all_ok,
+                regions=rollback_results,
+                upgrade_record=updated,
+            ),
+            status=200 if all_ok else 502,
+        )
+
+
+class UpgradeAuthVerifyView(UpgradeAdminView):
+    """Cluster-internal post-cutover verification of real JWT auth, token issuance, and DB reads."""
+
+    @never_cache
+    def post(self, request: Request, *args: Any, **kwargs: Any) -> Response:
+        if not AgentRuntimeAuthentication._is_cluster_internal(request):
+            raise PermissionDenied("upgrade auth verification is restricted to cluster-internal requests")
+        enterprise_id = self.user.enterprise_id
+        if not enterprise_id or not TenantEnterprise.objects.filter(enterprise_id=enterprise_id).exists():
+            return Response(
+                general_message(500, "enterprise lookup failed", "企业上下文核查失败", success=False),
+                status=500,
+            )
+        fresh_token = issue_upgrade_probe_jwt(self.user, lifetime_minutes=10)
+        return Response(
+            general_message(
+                200,
+                "success",
+                "登录认证与令牌签发核实通过",
+                bean={
+                    "login_pipeline_ok": True,
+                    "token": fresh_token,
+                    "user_id": self.user.user_id,
+                    "enterprise_id": enterprise_id,
+                },
+            ),
+            status=200,
+        )
 
 
 class UpgradeVersionImagesView(UpgradeAdminView):

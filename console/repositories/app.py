@@ -5,7 +5,7 @@
 import json
 import logging
 import os
-from typing import Any, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from console.exception.main import ServiceHandleException
 from console.models.main import (AppMarket, RainbondCenterAppTag, RainbondCenterAppTagsRelation, ServiceRecycleBin,
@@ -182,61 +182,79 @@ class TenantServiceInfoRepository(object):
     def create(self, service_base: dict) -> None:
         TenantServiceInfo(**service_base).save()
 
-    def get_app_list(self, tenant_ids: Any, name: str, page: int, page_size: int) -> Any:
-        where = 'WHERE A.tenant_id in ({}) '.format(','.join(['"' + x + '"' for x in tenant_ids]))
+    def _query_apps_with_services(self, tenant_ids: Any, name: Optional[str]) -> List[Any]:
+        from addict import Dict as AddictDict
+
+        if isinstance(tenant_ids, str):
+            normalized_ids = [tenant_ids]
+        else:
+            normalized_ids = [str(x) for x in (tenant_ids or [])]
+        if not normalized_ids:
+            return []
+
+        placeholders = ", ".join(["%s"] * len(normalized_ids))
+        params: List[Any] = list(normalized_ids)
+        where = "WHERE A.tenant_id IN ({0})".format(placeholders)
         if name:
-            where += 'AND (A.group_name LIKE "{}%" OR C.service_cname LIKE "{}%") '.format(name, name)
-        limit = "LIMIT {page}, {page_size}".format(page=page - 1, page_size=page_size)
-        conn = BaseConnection()
+            like_pattern = "{0}%".format(name)
+            where += " AND (A.group_name LIKE %s OR C.service_cname LIKE %s)"
+            params.extend([like_pattern, like_pattern])
+
         sql = """
-        SELECT
-            A.ID,
-            A.group_name,
-            A.tenant_id,
-            CONCAT('[',
-                GROUP_CONCAT(
-                CONCAT('{"service_cname":"',C.service_cname,'"'),',',
-                CONCAT('"service_id":"',C.service_id,'"'),',',
-                CONCAT('"service_key":"',C.service_key,'"'),',',
-                CONCAT('"service_alias":"',C.service_alias),'"}')
-            ,']') AS service_list
-        FROM service_group A
-        LEFT JOIN service_group_relation B
-        ON A.ID = B.group_id AND A.tenant_id = B.tenant_id
-        LEFT JOIN tenant_service C
-        ON B.service_id = C.service_id AND B.tenant_id = C.tenant_id
-        """
-        sql += where + "GROUP BY A.ID "
-        sql += limit
-        result = conn.query(sql)
-        return result
+            SELECT
+                A.ID,
+                A.group_name,
+                A.tenant_id,
+                C.service_cname,
+                C.service_id,
+                C.service_key,
+                C.service_alias
+            FROM service_group A
+            LEFT JOIN service_group_relation B
+                ON A.ID = B.group_id AND A.tenant_id = B.tenant_id
+            LEFT JOIN tenant_service C
+                ON B.service_id = C.service_id AND B.tenant_id = C.tenant_id
+            {where}
+            ORDER BY A.ID
+        """.format(where=where)
+        conn = BaseConnection()
+        rows = conn.query(sql, params)
+        apps_by_id: Dict[Any, Dict[str, Any]] = {}
+        order: List[Any] = []
+        for row in rows:
+            app_id = row["ID"]
+            if app_id not in apps_by_id:
+                apps_by_id[app_id] = {
+                    "ID": app_id,
+                    "group_name": row["group_name"],
+                    "tenant_id": row["tenant_id"],
+                    "services": [],
+                }
+                order.append(app_id)
+            if row["service_id"] is not None:
+                apps_by_id[app_id]["services"].append({
+                    "service_cname": row["service_cname"],
+                    "service_id": row["service_id"],
+                    "service_key": row["service_key"],
+                    "service_alias": row["service_alias"],
+                })
+        return [
+            AddictDict(
+                ID=apps_by_id[app_id]["ID"],
+                group_name=apps_by_id[app_id]["group_name"],
+                tenant_id=apps_by_id[app_id]["tenant_id"],
+                service_list=json.dumps(apps_by_id[app_id]["services"]) if apps_by_id[app_id]["services"] else None,
+            ) for app_id in order
+        ]
+
+    def get_app_list(self, tenant_ids: Any, name: str, page: int, page_size: int) -> Any:
+        apps = self._query_apps_with_services(tenant_ids, name)
+        start = max(int(page) - 1, 0)
+        size = max(int(page_size), 0)
+        return apps[start:start + size]
 
     def get_app_count(self, tenant_ids: Any, name: str) -> Any:
-        where = 'WHERE A.tenant_id in ({}) '.format(','.join(['"' + x + '"' for x in tenant_ids]))
-        if name:
-            where += ' AND (A.group_name LIKE "{}%" OR C.service_cname LIKE "{}%")'.format(name, name)
-        conn = BaseConnection()
-        sql = """
-        SELECT
-            A.ID,
-            A.group_name,
-            A.tenant_id,
-            CONCAT('[',
-            GROUP_CONCAT(
-                CONCAT('{"service_cname":"',C.service_cname,'"'),',',
-                CONCAT('"service_id":"',C.service_id,'"'),',',
-                CONCAT('"service_key":"',C.service_key,'"'),',',
-                CONCAT('"service_alias":"',C.service_alias),'"}')
-            ,']') AS service_list
-        FROM service_group A
-        LEFT JOIN service_group_relation B
-        ON A.ID = B.group_id AND A.tenant_id = B.tenant_id
-        LEFT JOIN tenant_service C
-        ON B.service_id = C.service_id AND B.tenant_id = C.tenant_id
-        """
-        sql += where + "GROUP BY A.ID "
-        result = conn.query(sql)
-        return result
+        return self._query_apps_with_services(tenant_ids, name)
 
     def get_services_by_team_and_region(self, team_id: str, region_name: str) -> "QuerySet[TenantServiceInfo]":
         return TenantServiceInfo.objects.filter(tenant_id=team_id, service_region=region_name).all()

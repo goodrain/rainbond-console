@@ -28,7 +28,7 @@ jobs:
       - name: Install native dependencies
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends gcc git make default-libmysqlclient-dev sqlite3 curl
+          apt-get install -y --no-install-recommends gcc git make default-libmysqlclient-dev default-mysql-client sqlite3 curl
 
       - name: Install Python dependencies
         run: |
@@ -44,6 +44,65 @@ jobs:
 
       - name: Check test manifest
         run: make test-manifest-check
+
+      - name: Check SQLite/MySQL SQL compatibility
+        run: python scripts/check_sql_compat.py
+
+  upgrade-gate:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        backend: [sqlite, mysql]
+    container: python:3.11-bookworm
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: root
+          MYSQL_DATABASE: console
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -uroot -proot"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=15
+    env:
+      PIP_SRC: /tmp/pip-src
+      MYSQL_HOST: mysql
+      MYSQL_PORT: "3306"
+      MYSQL_USER: root
+      MYSQL_PASS: root
+      MYSQL_DB: console
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Cache pip
+        uses: actions/cache@v4
+        with:
+          path: /root/.cache/pip
+          key: pip-${{ runner.os }}-py311-${{ hashFiles('requirements.txt', 'requirements-typing.txt') }}
+          restore-keys: |
+            pip-${{ runner.os }}-py311-
+
+      - name: Install native dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends gcc git make default-libmysqlclient-dev default-mysql-client sqlite3 curl
+
+      - name: Install Python dependencies
+        run: |
+          mkdir -p "$PIP_SRC"
+          python -m pip install --upgrade pip 'setuptools<70'
+          pip install -r requirements.txt
+
+      - name: Install openapi-client
+        run: bash scripts/install_openapi_client.sh
+
+      - name: Run Console startup migration, idempotency and API smoke (${{ matrix.backend }})
+        run: python scripts/verify_console_upgrade_smoke.py --backend ${{ matrix.backend }}
 
   typecheck:
     runs-on: ubuntu-latest
@@ -78,7 +137,7 @@ jobs:
       - name: Install native dependencies
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends gcc git make default-libmysqlclient-dev sqlite3 curl
+          apt-get install -y --no-install-recommends gcc git make default-libmysqlclient-dev default-mysql-client sqlite3 curl
 
       - name: Install Python dependencies
         run: |

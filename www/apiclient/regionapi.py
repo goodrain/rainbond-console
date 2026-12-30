@@ -4138,12 +4138,15 @@ class RegionInvokeApi(RegionApiBaseHttpClient):
                 return True
         return False
 
-    def upgrade_region(self, region_name: str, data: dict) -> Optional[Dict[str, Any]]:
+    def upgrade_region(self, region_name: str, data: dict, probe_token: Optional[str] = None) -> Optional[Dict[str, Any]]:
         url, token = self.__get_region_access_info(None, region_name)
         url = url + "/v2/cluster/rbd-upgrade"
         self._set_headers(token)
+        headers = dict(self.default_headers)
+        if isinstance(probe_token, str) and probe_token.strip():
+            headers["X-Upgrade-Probe-Token"] = probe_token.strip()
         try:
-            res, body = self._post(url, self.default_headers, region=region_name, body=json.dumps(data))
+            res, body = self._post(url, headers, region=region_name, body=json.dumps(data))
         except (self.CallApiError, self.CallApiFrequentError) as error:
             # A structured upgrade preflight uses 409 without the shared client's msg.
             # Preserve only its upgrade receipt, never opaque transport metadata.
@@ -4163,7 +4166,8 @@ class RegionInvokeApi(RegionApiBaseHttpClient):
                     "components": [{
                         key: value
                         for key, value in item.items()
-                        if key in ("name", "target_image", "status", "message", "generation") and isinstance(value, (str, int))
+                        if key in ("name", "target_image", "previous_image", "status", "message", "generation")
+                        and isinstance(value, (str, int))
                     } for item in components]
                 }
                 if isinstance(bean.get("preflight_code"), str):
