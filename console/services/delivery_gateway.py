@@ -594,6 +594,35 @@ class DeliveryGateway:
         return {**task.result, "catalog_id": task.template_id.hex, "destination": destination, "published_manifest": manifest,
                 **({"market_app_name": metadata["name"]} if destination["type"] == "market" else {})}
 
+    def notify_catalog_published(self, task):
+        from console.models.main import RainbondCenterAppVersion
+        from console.services.share_services import share_service
+        destination = (task.payload or {}).get("destination") or {}
+        if destination.get("type", "local") == "market":
+            return
+        if not task.version or not task.template or not task.template.region_name:
+            return
+        app_version = RainbondCenterAppVersion.objects.filter(
+            app_id=task.template_id.hex,
+            version=task.version.version,
+            enterprise_id=task.template.enterprise_id,
+            scope="enterprise",
+            is_complete=True,
+        ).first()
+        if not app_version:
+            return
+        tenant = SimpleNamespace(
+            enterprise_id=task.template.enterprise_id,
+            tenant_name=task.template.team_name,
+        )
+        share_service._handle_pipeline_plugin_for_enterprise(
+            tenant,
+            app_version,
+            None,
+            str(task.actor_id),
+            task.template.region_name,
+        )
+
     @staticmethod
     def apply_artifact_result(component, result):
         if result.get("image_name"):

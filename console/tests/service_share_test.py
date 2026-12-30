@@ -1157,6 +1157,112 @@ class PipelineTemplateTriggerTestCase(TestCase):
             for message in logs
         ))
 
+    def test_pipeline_trigger_prefers_region_api_plugin_backend_proxy(self):
+        proxy_body = {
+            "code": 200,
+            "message": "success",
+            "data": {
+                "triggeredCount": 1,
+                "workflows": [{
+                    "templateUuid": "workflow-uuid",
+                    "executionId": "wf-remote-x86",
+                    "success": True,
+                }],
+            },
+        }
+        with mock.patch.object(
+                share_services_module.region_api,
+                "request_plugin_backend",
+                return_value=(200, proxy_body),
+        ) as proxy_mock, mock.patch.object(share_services_module.requests, "post") as post_mock, \
+                self.assertLogs(share_services_module.logger, level="INFO") as logs:
+            share_service_instance._call_pipeline_plugin_api(
+                tenant=mock.Mock(enterprise_id="enterprise-1"),
+                app_version=mock.Mock(app_id="template-id", version="2.0.0"),
+                share_record=None,
+                user_id="user-id",
+                region_name="agi",
+                pipeline_plugin_info={
+                    "name": "rainbond-enterprise-pipeline",
+                    "backend": self.BACKEND_URL,
+                },
+            )
+
+        proxy_mock.assert_called_once_with(
+            "enterprise-1",
+            "agi",
+            "rainbond-enterprise-pipeline",
+            "POST",
+            "/api/v1/workflows/templates/template-id/trigger-by-template-version",
+            timeout=10,
+        )
+        post_mock.assert_not_called()
+        self.assertTrue(any("wf-remote-x86" in message for message in logs.output))
+
+    def test_pipeline_trigger_falls_back_to_direct_backend_when_region_proxy_errors(self):
+        response = mock.Mock(status_code=200)
+        response.json.return_value = {
+            "code": 200,
+            "message": "success",
+            "data": {
+                "triggeredCount": 1,
+                "workflows": [{
+                    "templateUuid": "workflow-uuid",
+                    "executionId": "wf-fallback",
+                    "success": True,
+                }],
+            },
+        }
+        with mock.patch.object(
+                share_services_module.region_api,
+                "request_plugin_backend",
+                side_effect=RuntimeError("proxy unavailable"),
+        ) as proxy_mock, mock.patch.object(
+                share_services_module.requests, "post", return_value=response) as post_mock, \
+                self.assertLogs(share_services_module.logger, level="INFO") as logs:
+            share_service_instance._call_pipeline_plugin_api(
+                tenant=mock.Mock(enterprise_id="enterprise-1"),
+                app_version=mock.Mock(app_id="template-id", version="2.0.0"),
+                share_record=None,
+                user_id="user-id",
+                region_name="rainbond",
+                pipeline_plugin_info={
+                    "name": "rainbond-enterprise-pipeline",
+                    "backend": self.BACKEND_URL,
+                },
+            )
+
+        proxy_mock.assert_called_once()
+        post_mock.assert_called_once_with(
+            self.BACKEND_URL + "/api/v1/workflows/templates/template-id/trigger-by-template-version",
+            headers={"Content-Type": "application/json"},
+            timeout=10,
+        )
+        self.assertTrue(any("wf-fallback" in message for message in logs.output))
+
+    def test_pipeline_trigger_does_not_fallback_on_region_proxy_upstream_error(self):
+        with mock.patch.object(
+                share_services_module.region_api,
+                "request_plugin_backend",
+                return_value=(502, "bad gateway"),
+        ) as proxy_mock, mock.patch.object(share_services_module.requests, "post") as post_mock, \
+                self.assertLogs(share_services_module.logger, level="ERROR") as logs:
+            share_service_instance._call_pipeline_plugin_api(
+                tenant=mock.Mock(enterprise_id="enterprise-1"),
+                app_version=mock.Mock(app_id="template-id", version="2.0.0"),
+                share_record=None,
+                user_id="user-id",
+                region_name="agi",
+                pipeline_plugin_info={
+                    "name": "rainbond-enterprise-pipeline",
+                    "backend": self.BACKEND_URL,
+                },
+            )
+
+        proxy_mock.assert_called_once()
+        post_mock.assert_not_called()
+        self.assertTrue(any("status_code=502" in message for message in logs.output))
+
 
 class ShareServiceVMPublishMetadataTestCase(TestCase):
     # capability_id: console.service-share.vm-qcow2-publish

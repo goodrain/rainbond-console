@@ -1,5 +1,6 @@
 """Template lifecycle. No snapshot APIs, models, IDs or browser-side state."""
 import copy
+import logging
 import time
 import uuid
 from urllib.parse import quote
@@ -9,6 +10,8 @@ from django.utils import timezone
 from console.repositories.delivery_template_repo import DeliveryRepository
 from console.services.delivery_manifest import (DeliveryError, baseline, compare, digest, prepare, public_manifest,
                                                 freeze_manifest, template_metadata, retain_artifacts)
+
+logger = logging.getLogger("default")
 
 
 def actor(user):
@@ -163,6 +166,7 @@ class DeliveryService:
         if self.m.DeliveryTask.objects.filter(id=task_id, kind='vm_prepare').exists():
             from console.services.vm_delivery_preparation import VMDeliveryPreparation
             return VMDeliveryPreparation(self).advance(task_id)
+        notify_task = None
         with transaction.atomic():
             hint = self.m.DeliveryTask.objects.filter(id=task_id).first()
             if hint and hint.kind == "catalog_publish" and hint.version_id:
@@ -216,6 +220,14 @@ class DeliveryService:
                     "succeeded": "published",
                     "failed": "failed"
                 }.get(task.status, "publishing"))
+                destination = (task.payload or {}).get("destination") or {}
+                if task.status == "succeeded" and destination.get("type", "local") != "market":
+                    notify_task = task
+        if notify_task is not None and hasattr(self.gateway, "notify_catalog_published"):
+            try:
+                self.gateway.notify_catalog_published(notify_task)
+            except Exception:
+                logger.exception("Error notifying pipeline after delivery catalog publish: task_id=%s", notify_task.id)
 
     def _advance_sync(self, task):
         task.status = "running"

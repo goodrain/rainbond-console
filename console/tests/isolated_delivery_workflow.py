@@ -1818,6 +1818,117 @@ class DeliveryWorkflowTest(unittest.TestCase):
         version.refresh_from_db()
         self.assertEqual(version.manifest["annotations"]["details"], "Full introduction\nFeatures\nUsage")
 
+    def test_local_catalog_publish_notifies_pipeline_hook_after_listing_published(self):
+        version = self.create_version(PAYLOAD)
+        listing = self.service.listing(USER, SCOPE, version.id, {"reason": "Publish"})
+        self.service.review(USER, listing.id, "approved", "", admin=True)
+        listing.refresh_from_db()
+        observed = []
+
+        def on_published(task):
+            current_listing = models.DeliveryListingRequest.objects.get(id=listing.id)
+            current_task = models.DeliveryTask.objects.get(id=task.id)
+            observed.append((task.id, current_task.status, current_listing.publication_status))
+
+        self.gateway.notify_catalog_published = on_published
+        self.service.advance(listing.publication_task_id)
+        self.assertEqual(observed, [])
+        self.service.advance(listing.publication_task_id)
+        self.assertEqual(observed, [(listing.publication_task_id, "succeeded", "published")])
+        # Advancing an already succeeded task must not trigger the pipeline hook again.
+        self.service.advance(listing.publication_task_id)
+        self.assertEqual(len(observed), 1)
+
+    def test_local_catalog_publish_hook_error_does_not_fail_publication(self):
+        from console.services import delivery_templates as delivery_templates_module
+        version = self.create_version(PAYLOAD)
+        listing = self.service.listing(USER, SCOPE, version.id, {"reason": "Publish"})
+        self.service.review(USER, listing.id, "approved", "", admin=True)
+        listing.refresh_from_db()
+
+        def failing_hook(_task):
+            raise RuntimeError("pipeline timeout")
+
+        self.gateway.notify_catalog_published = failing_hook
+        self.service.advance(listing.publication_task_id)
+        with self.assertLogs(delivery_templates_module.logger, level="ERROR") as logs:
+            self.service.advance(listing.publication_task_id)
+        listing.refresh_from_db()
+        task = models.DeliveryTask.objects.get(id=listing.publication_task_id)
+        self.assertEqual(task.status, "succeeded")
+        self.assertEqual(listing.publication_status, "published")
+        self.assertTrue(any("Error notifying pipeline" in line for line in logs.output))
+
+    def test_market_catalog_publish_does_not_trigger_local_pipeline_hook(self):
+        version = self.create_version(PAYLOAD)
+        listing = self.service.listing(USER, SCOPE, version.id, {
+            "reason": "",
+            "destination": {
+                "type": "market",
+                "market_id": "store",
+                "mode": "new",
+            },
+        })
+        called = []
+        self.gateway.notify_catalog_published = lambda task: called.append(task.id)
+        self.service.advance(listing.publication_task_id)
+        self.service.advance(listing.publication_task_id)
+        listing.refresh_from_db()
+        self.assertEqual(listing.publication_status, "published")
+        self.assertEqual(called, [])
+
+    def test_gateway_notify_catalog_published_triggers_enterprise_pipeline_for_local_version(self):
+        import sys
+        import types
+        from unittest import mock
+        from console.services.delivery_gateway import DeliveryGateway
+        version = self.create_version(PAYLOAD)
+        task = models.DeliveryTask.objects.create(template=version.template,
+                                                  version=version,
+                                                  kind="catalog_publish",
+                                                  actor_id=7,
+                                                  actor_name="Reviewer",
+                                                  request_key="local-pipeline-hook",
+                                                  payload={"destination": {"type": "local"}})
+        app_version = SimpleNamespace(ID=42, app_id=version.template.id.hex, version=version.version)
+        main = types.ModuleType("console.models.main")
+        main.RainbondCenterAppVersion = mock.Mock()
+        main.RainbondCenterAppVersion.objects.filter.return_value.first.return_value = app_version
+        share_module = types.ModuleType("console.services.share_services")
+        share_module.share_service = mock.Mock()
+
+        with mock.patch.dict(sys.modules, {"console.models.main": main, "console.services.share_services": share_module}):
+            DeliveryGateway().notify_catalog_published(task)
+            main.RainbondCenterAppVersion.objects.filter.assert_called_once_with(
+                app_id=version.template.id.hex,
+                version=version.version,
+                enterprise_id=version.template.enterprise_id,
+                scope="enterprise",
+                is_complete=True,
+            )
+            share_module.share_service._handle_pipeline_plugin_for_enterprise.assert_called_once()
+            tenant_arg, version_arg, record_arg, user_id_arg, region_arg = (
+                share_module.share_service._handle_pipeline_plugin_for_enterprise.call_args.args
+            )
+            self.assertEqual(tenant_arg.enterprise_id, version.template.enterprise_id)
+            self.assertEqual(tenant_arg.tenant_name, version.template.team_name)
+            self.assertIs(version_arg, app_version)
+            self.assertIsNone(record_arg)
+            self.assertEqual(user_id_arg, "7")
+            self.assertEqual(region_arg, version.template.region_name)
+
+            # Market destination is ignored.
+            share_module.share_service._handle_pipeline_plugin_for_enterprise.reset_mock()
+            task.payload = {"destination": {"type": "market", "market_id": "store"}}
+            DeliveryGateway().notify_catalog_published(task)
+            share_module.share_service._handle_pipeline_plugin_for_enterprise.assert_not_called()
+
+            # Missing catalog version skips cleanly.
+            task.payload = {"destination": {"type": "local"}}
+            main.RainbondCenterAppVersion.objects.filter.return_value.first.return_value = None
+            DeliveryGateway().notify_catalog_published(task)
+            share_module.share_service._handle_pipeline_plugin_for_enterprise.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1720,6 +1720,55 @@ class ShareService(object):
             logger.exception("Error handling pipeline plugin for enterprise: {}".format(e))
             # 这里不抛出异常，避免影响主流程
 
+    @staticmethod
+    def _log_pipeline_trigger_response(template_uuid: str, version: str, status_code: int, result: Any,
+                                       raw_text: str = "") -> None:
+        if status_code == 200 and isinstance(result, dict):
+            code = result.get("code", -1)
+            message = result.get("message", "")
+            data = result.get("data", {})
+            if not isinstance(data, dict):
+                data = {}
+
+            if code in (0, 200):
+                workflows = data.get("workflows")
+                if isinstance(workflows, list):
+                    successful_workflows = [workflow for workflow in workflows if workflow.get("success")]
+                    if successful_workflows:
+                        execution_ids = [workflow.get("executionId", "") for workflow in successful_workflows]
+                        logger.info(
+                            "Pipeline workflow triggered: template=%s, version=%s, triggeredCount=%s, executionIds=%s",
+                            template_uuid, version, len(successful_workflows), execution_ids)
+                    elif data.get("triggeredCount", 0) > 0:
+                        errors = [workflow.get("error", "unknown error") for workflow in workflows]
+                        logger.error(
+                            "Pipeline workflow trigger failed: template=%s, version=%s, errors=%s",
+                            template_uuid, version, errors)
+                    else:
+                        logger.info("Pipeline workflow not triggered: template={}, version={}, reason={}".format(
+                            template_uuid, version, data.get("message", "No trigger configured")))
+                else:
+                    # 兼容旧版流水线接口响应
+                    triggered = data.get("triggered", False)
+                    if triggered:
+                        execution_id = data.get("executionId", "")
+                        workflow_cr_name = data.get("workflowCrName", "")
+                        logger.info(
+                            "Pipeline workflow triggered: template=%s, version=%s, executionId=%s, workflowCrName=%s",
+                            template_uuid, version, execution_id, workflow_cr_name)
+                    else:
+                        logger.info("Pipeline workflow not triggered: template={}, version={}, reason={}".format(
+                            template_uuid, version, data.get("message", "No trigger configured")))
+            else:
+                # code != 0 表示错误
+                logger.error("Pipeline workflow trigger failed: template={}, version={}, code={}, message={}".format(
+                    template_uuid, version, code, message))
+        else:
+            # HTTP 状态码非 200 或响应非 JSON
+            response_text = raw_text if raw_text else str(result)
+            logger.error("Pipeline workflow trigger HTTP error: template={}, version={}, status_code={}, response={}".format(
+                template_uuid, version, status_code, response_text))
+
     def _call_pipeline_plugin_api(self, tenant: Any, app_version: Any, share_record: Any, user_id: str,
                                   region_name: str, pipeline_plugin_info: dict) -> None:
         """
@@ -1727,28 +1776,62 @@ class ShareService(object):
         在模板发布成功后，调用此接口触发相关工作流
         """
         try:
-            # 优先使用 backend 字段，如果没有再尝试 urls
+            # 构造完整的 API 路径
+            # POST /api/v1/workflows/templates/{uuid}/trigger-by-template-version
+            template_uuid = app_version.app_id
+            api_path = "/api/v1/workflows/templates/{}/trigger-by-template-version".format(template_uuid)
+            plugin_name = str(pipeline_plugin_info.get("name") or "rainbond-enterprise-pipeline")
+
+            # 优先使用 backend 字段，如果没有再尝试 urls（用于直连兜底）
             backend_url = pipeline_plugin_info.get("backend")
             plugin_urls = pipeline_plugin_info.get("urls", [])
-
             base_url = None
             if backend_url:
-                # 使用 backend 字段
                 base_url = backend_url.rstrip('/')
+            elif plugin_urls:
+                base_url = plugin_urls[0].rstrip('/')
+
+            # 优先通过目标集群 rbd-api 代理转发，兼容多集群对接场景
+            enterprise_id = getattr(tenant, "enterprise_id", "")
+            if isinstance(enterprise_id, str) and enterprise_id and isinstance(region_name, str) and region_name:
+                try:
+                    logger.info(
+                        "Triggering pipeline workflow via region_api proxy: region=%s, plugin=%s, uuid=%s, version=%s",
+                        region_name, plugin_name, template_uuid, app_version.version)
+                    status_code, result = region_api.request_plugin_backend(
+                        enterprise_id,
+                        region_name,
+                        plugin_name,
+                        "POST",
+                        api_path,
+                        timeout=10,
+                    )
+                    if status_code == 404 and not isinstance(result, dict) and base_url:
+                        logger.warning(
+                            "Pipeline trigger via region_api proxy returned 404, falling back to direct URL: region=%s, template=%s",
+                            region_name, template_uuid)
+                    else:
+                        self._log_pipeline_trigger_response(template_uuid, app_version.version, status_code, result)
+                        return
+                except Exception as proxy_error:
+                    if not base_url:
+                        logger.error(
+                            "Pipeline workflow trigger via region_api proxy failed without direct fallback: region=%s, template=%s, version=%s, error=%s",
+                            region_name, template_uuid, app_version.version, str(proxy_error))
+                        return
+                    logger.warning(
+                        "Pipeline trigger via region_api proxy failed, falling back to direct URL: region=%s, template=%s, error=%s",
+                        region_name, template_uuid, str(proxy_error))
+
+            if backend_url:
                 logger.info("Using plugin backend URL: {}".format(base_url))
             elif plugin_urls:
-                # 使用 urls 字段的第一个 URL
-                base_url = plugin_urls[0].rstrip('/')
                 logger.info("Using plugin urls[0]: {}".format(base_url))
             else:
                 logger.warning("Pipeline plugin has no backend or access URLs, skip trigger. plugin: {}".format(
                     pipeline_plugin_info.get("name", "unknown")))
                 return
 
-            # 构造完整的 API 路径
-            # POST /api/v1/workflows/templates/{uuid}/trigger-by-template-version
-            template_uuid = app_version.app_id
-            api_path = "/api/v1/workflows/templates/{}/trigger-by-template-version".format(template_uuid)
             api_url = "{}{}".format(base_url, api_path)
 
             logger.info("Triggering pipeline workflow for template: uuid={}, version={}, url={}".format(
@@ -1761,50 +1844,9 @@ class ShareService(object):
                 timeout=10  # 10秒超时
             )
 
-            # 解析响应
-            if response.status_code == 200:
-                result = response.json()
-                code = result.get("code", -1)
-                message = result.get("message", "")
-                data = result.get("data", {})
-
-                if code in (0, 200):
-                    workflows = data.get("workflows")
-                    if isinstance(workflows, list):
-                        successful_workflows = [workflow for workflow in workflows if workflow.get("success")]
-                        if successful_workflows:
-                            execution_ids = [workflow.get("executionId", "") for workflow in successful_workflows]
-                            logger.info(
-                                "Pipeline workflow triggered: template=%s, version=%s, triggeredCount=%s, executionIds=%s",
-                                template_uuid, app_version.version, len(successful_workflows), execution_ids)
-                        elif data.get("triggeredCount", 0) > 0:
-                            errors = [workflow.get("error", "unknown error") for workflow in workflows]
-                            logger.error(
-                                "Pipeline workflow trigger failed: template=%s, version=%s, errors=%s",
-                                template_uuid, app_version.version, errors)
-                        else:
-                            logger.info("Pipeline workflow not triggered: template={}, version={}, reason={}".format(
-                                template_uuid, app_version.version, data.get("message", "No trigger configured")))
-                    else:
-                        # 兼容旧版流水线接口响应
-                        triggered = data.get("triggered", False)
-                        if triggered:
-                            execution_id = data.get("executionId", "")
-                            workflow_cr_name = data.get("workflowCrName", "")
-                            logger.info(
-                                "Pipeline workflow triggered: template=%s, version=%s, executionId=%s, workflowCrName=%s",
-                                template_uuid, app_version.version, execution_id, workflow_cr_name)
-                        else:
-                            logger.info("Pipeline workflow not triggered: template={}, version={}, reason={}".format(
-                                template_uuid, app_version.version, data.get("message", "No trigger configured")))
-                else:
-                    # code != 0 表示错误
-                    logger.error("Pipeline workflow trigger failed: template={}, version={}, code={}, message={}".format(
-                        template_uuid, app_version.version, code, message))
-            else:
-                # HTTP 状态码非 200
-                logger.error("Pipeline workflow trigger HTTP error: template={}, version={}, status_code={}, response={}".format(
-                    template_uuid, app_version.version, response.status_code, response.text))
+            result = response.json() if response.status_code == 200 else None
+            self._log_pipeline_trigger_response(
+                template_uuid, app_version.version, response.status_code, result, response.text)
 
         except requests.exceptions.Timeout:
             logger.error("Pipeline workflow trigger timeout: template={}, version={}".format(
