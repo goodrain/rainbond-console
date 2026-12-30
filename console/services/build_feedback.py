@@ -374,14 +374,41 @@ def _slice_last_effective_attempt(entries: List[Dict[str, Optional[str]]]) -> Li
     return entries[attempt_start:]
 
 
+_STAGE_LABELS_CN = {
+    "scheduling": "等待调度",
+    "fetch_source": "拉取代码",
+    "pull_image": "拉取镜像",
+    "dependencies": "下载依赖",
+    "compile": "编译构建",
+    "push_image": "推送镜像",
+}
+
+_HTTP_401_403_RE = re.compile(
+    r"(?:\bhttp(?:/\d(?:\.\d)?)?\s+|\bstatus(?:\s+code)?\s*[:=]?\s*|\bcode\s*[:=]?\s*|\breturned\s+)(?:401|403)\b"
+    r"|\b(?:401\s+unauthorized|403\s+forbidden)\b",
+    re.IGNORECASE,
+)
+_HTTP_404_RE = re.compile(
+    r"(?:\bhttp(?:/\d(?:\.\d)?)?\s+|\bstatus(?:\s+code)?\s*[:=]?\s*|\bcode\s*[:=]?\s*|\breturned\s+)404\b"
+    r"|\b404\s+not\s+found\b",
+    re.IGNORECASE,
+)
+_TS_ERROR_RE = re.compile(r"\bts\d{4}\s*:", re.IGNORECASE)
+_RUST_ERROR_RE = re.compile(r"\berror\[e\d{4}\]", re.IGNORECASE)
+_SCHEDULING_NODES_RE = re.compile(r"\b0/\d+\s+nodes?\s+are\s+available\b", re.IGNORECASE)
+_GO_VERSION_REQ_RE = re.compile(r"\b(?:requires\s+go\s+1\.|go\.mod\s+file\s+indicates\s+go\s+1\.)", re.IGNORECASE)
+
+
 def _infer_stage_from_line(entry: Dict[str, Optional[str]]) -> Optional[str]:
     lower = (entry.get("clean") or "").lower()
     step = (entry.get("step") or "").lower()
     if _is_generic_boilerplate(lower):
         return None
 
-    if step == "pushimage" or any(k in lower for k in (
+    if step in ("pushimage", "push_image", "push-image") or any(k in lower for k in (
         "[pushimage]",
+        "开始推送镜像",
+        "成功推送镜像",
         "push image",
         "pushing layer",
         "pushing to",
@@ -391,8 +418,10 @@ def _infer_stage_from_line(entry: Dict[str, Optional[str]]) -> Optional[str]:
     )):
         return "push_image"
 
-    if step == "pullimage" or any(k in lower for k in (
+    if step in ("pullimage", "pull_image", "pull-image") or any(k in lower for k in (
         "[pullimage]",
+        "start get image:",
+        "success pull image",
         "pull image",
         "pulling from",
         "pull access denied",
@@ -421,12 +450,22 @@ def _infer_stage_from_line(entry: Dict[str, Optional[str]]) -> Optional[str]:
     )):
         return "dependencies"
 
-    if step in ("clone-code", "pull-code", "code-version") or any(k in lower for k in (
-        "git clone",
-        "pull or clone code",
-        "checkout svn code",
-        "pull source code",
-    )):
+    if step in ("clone_code", "clone-code", "pull-code", "pull_code", "code-version", "code_version") or any(
+        k in lower for k in (
+            "start clone source code",
+            "git clone",
+            "pull or clone code",
+            "checkout svn code",
+            "update svn code",
+            "pull source code",
+            "访问仓库失败",
+            "仓库不存在",
+            "仓库为空",
+            "分支不存在",
+            "ssh 密钥认证失败",
+            "获取代码超时",
+        )
+    ):
         return "fetch_source"
 
     if any(k in lower for k in (
@@ -435,13 +474,16 @@ def _infer_stage_from_line(entry: Dict[str, Optional[str]]) -> Optional[str]:
         "failedscheduling",
         "insufficient memory",
         "insufficient cpu",
+        "untolerated taint",
         "build container created; waiting for scheduling",
-    )):
+        "build container state: pending",
+    )) or _SCHEDULING_NODES_RE.search(lower):
         return "scheduling"
 
-    if step == "build-code" or any(k in lower for k in (
+    if step in ("build-code", "build_code") or any(k in lower for k in (
         "===> building",
         "===> detecting",
+        "[build stage] starting cnb lifecycle",
         "start compiling the source code",
         "start parse dockerfile",
         "starting cnb build",
@@ -470,28 +512,55 @@ def extract_stage_and_last_output(
     return last_stage, last_output_at
 
 
+def extract_observed_stages(entries: List[Dict[str, Optional[str]]]) -> List[str]:
+    observed: List[str] = []
+    for entry in entries:
+        inferred = _infer_stage_from_line(entry)
+        if inferred and inferred not in observed:
+            observed.append(inferred)
+    return observed
+
+
 def _build_evidence_slice(
     entries: List[Dict[str, Optional[str]]],
     anchor_index: int,
     max_items: int = 3,
-) -> List[Dict[str, Optional[str]]]:
+    count_scope: Optional[List[Dict[str, Optional[str]]]] = None,
+) -> List[Dict[str, Any]]:
     if not entries or anchor_index < 0 or anchor_index >= len(entries):
         return []
-    start = max(0, anchor_index - 1)
-    end = min(len(entries), start + max_items)
-    result: List[Dict[str, Optional[str]]] = []
-    seen = set()
-    for entry in entries[start:end]:
+    scope_entries = count_scope if count_scope is not None else entries
+    counts: Dict[str, int] = {}
+    for entry in scope_entries:
         sanitized = sanitize_log_text(entry.get("clean") or entry.get("message") or "")
-        if not sanitized:
+        if sanitized:
+            counts[sanitized] = counts.get(sanitized, 0) + 1
+
+    # Anchor on the concrete failing line first, then include up to 1 preceding non-boilerplate
+    # context line and 1 following detail line while merging duplicate messages with occurrence count.
+    candidate_indices = [anchor_index]
+    if anchor_index - 1 >= 0:
+        prev_lower = (entries[anchor_index - 1].get("clean") or "").lower()
+        if prev_lower and not _is_generic_boilerplate(prev_lower):
+            candidate_indices.insert(0, anchor_index - 1)
+    if anchor_index + 1 < len(entries) and len(candidate_indices) < max_items:
+        next_lower = (entries[anchor_index + 1].get("clean") or "").lower()
+        if next_lower and not _is_generic_boilerplate(next_lower):
+            candidate_indices.append(anchor_index + 1)
+
+    result: List[Dict[str, Any]] = []
+    seen_messages = set()
+    for idx in candidate_indices:
+        entry = entries[idx]
+        sanitized = sanitize_log_text(entry.get("clean") or entry.get("message") or "")
+        if not sanitized or sanitized in seen_messages:
             continue
-        key = (entry.get("time"), sanitized)
-        if key in seen:
-            continue
-        seen.add(key)
+        seen_messages.add(sanitized)
         result.append({
             "message": sanitized,
             "time": entry.get("time"),
+            "count": counts.get(sanitized, 1),
+            "is_primary": idx == anchor_index,
         })
     return result
 
@@ -507,6 +576,7 @@ _GENERIC_BOILERPLATE_MARKERS = (
 
 _PUSH_ACTION_MARKERS = (
     "pushimage",
+    "开始推送镜像",
     "push image",
     "failed to push",
     "pushing layer",
@@ -516,8 +586,6 @@ _PUSH_ACTION_MARKERS = (
     "write image",
 )
 _PUSH_DENIED_MARKERS = (
-    "401",
-    "403",
     "unauthorized",
     "authentication required",
     "denied",
@@ -529,6 +597,7 @@ _PUSH_DENIED_MARKERS = (
 
 _PULL_ACTION_MARKERS = (
     "pullimage",
+    "start get image:",
     "pull image",
     "pulling ",
     "pulling from",
@@ -540,9 +609,6 @@ _PULL_ACTION_MARKERS = (
     "镜像不存在",
 )
 _PULL_FAILURE_MARKERS = (
-    "401",
-    "403",
-    "404",
     "unauthorized",
     "authentication failed",
     "pull access denied",
@@ -557,6 +623,101 @@ _PULL_FAILURE_MARKERS = (
     "network is unreachable",
     "failed",
     "失败",
+)
+
+_GIT_ACTION_MARKERS = (
+    "start clone source code",
+    "pull or clone code",
+    "git clone",
+    "checkout svn code",
+    "update svn code",
+    "pull source code",
+)
+_GIT_FAILURE_MARKERS = (
+    "访问仓库失败",
+    "仓库不存在",
+    "仓库为空",
+    "分支不存在",
+    "访问权限不足",
+    "用户名或密码错误",
+    "ssh 密钥认证失败",
+    "create ssh public keys error",
+    "获取代码超时",
+    "网络连接失败",
+    "repository not found",
+    "authentication failed",
+    "could not read username",
+    "couldn't find remote ref",
+    "permission denied (publickey)",
+    "fatal: unable to access",
+    "fatal: remote error",
+    "checkout svn code failed",
+    "update svn code failed",
+)
+_GIT_NETWORK_MARKERS = (
+    "网络连接失败",
+    "获取代码超时",
+    "dial tcp",
+    "connection refused",
+    "no route to host",
+    "network is unreachable",
+    "no such host",
+    "i/o timeout",
+    "connection timed out",
+    "context deadline exceeded",
+)
+
+_SCHEDULING_FAILURE_MARKERS = (
+    "unschedulable",
+    "failedscheduling",
+    "insufficient cpu",
+    "insufficient memory",
+    "untolerated taint",
+    "didn't match pod",
+    "didn't match node",
+)
+_OOM_MARKERS = (
+    "oomkilled",
+    "out of memory",
+    "java.lang.outofmemoryerror",
+    "javascript heap out of memory",
+    "cgroup out of memory",
+    "killed process",
+)
+_DISK_FULL_MARKERS = (
+    "no space left on device",
+    "enospc",
+    "diskpressure",
+    "ephemeral-storage",
+    "exceeded its local ephemeral storage limit",
+)
+_TOOL_VERSION_MARKERS = (
+    "unsupportedclassversionerror",
+    "class file has wrong version",
+    "invalid target release",
+    "source option ",
+    "target option ",
+    "unsupported engine",
+    "engine \"node\" is incompatible",
+    "requires a different python",
+    "requires php ",
+)
+_COMPILE_ERROR_MARKERS = (
+    "compilation error",
+    "cannot find symbol",
+    "does not exist",
+    "maven-compiler-plugin",
+    "syntaxerror:",
+    "referenceerror:",
+    "cannot find module",
+    "module not found:",
+    "cannot find package",
+    "syntax error:",
+    "indentationerror:",
+    "modulenotfounderror:",
+    "importerror:",
+    "undefined:",
+    "fatal error:",
 )
 
 _DEP_ACTION_MARKERS = (
@@ -612,15 +773,31 @@ _DOCKERFILE_CONTEXT_MARKERS = (
 
 def _is_generic_boilerplate(lower: str) -> bool:
     stripped = lower.strip()
-    if stripped in ("exit status 1", "exit code: 1", "error"):
+    if stripped in ("exit status 1", "exit code: 1", "error") or re.fullmatch(
+        r"(?:command\s+)?exited\s+with\s+(?:status|code)\s+\d+|exit\s+(?:status|code)\s*:?\s*\d+",
+        stripped,
+    ):
         return True
     return any(marker in stripped for marker in _GENERIC_BOILERPLATE_MARKERS)
 
 
+def _slice_after_recovery(
+    entries: List[Dict[str, Optional[str]]],
+    recovery_markers: Tuple[str, ...],
+) -> List[Dict[str, Optional[str]]]:
+    cut = 0
+    for idx, entry in enumerate(entries):
+        lower = (entry.get("clean") or "").lower()
+        if any(m in lower for m in recovery_markers):
+            cut = idx + 1
+    return entries[cut:] if cut < len(entries) else []
+
+
 def _find_concrete_error_index(entries: List[Dict[str, Optional[str]]]) -> int:
+    """Return the FIRST concrete non-boilerplate error line in the final failing window."""
     error_tokens = ("error", "err!", "fatal", "exception", "failed", "unauthorized", "denied", "timed out", "失败", "超时")
-    for idx in range(len(entries) - 1, -1, -1):
-        lower = (entries[idx].get("clean") or "").lower()
+    for idx, entry in enumerate(entries):
+        lower = (entry.get("clean") or "").lower()
         if not lower or lower.startswith("[build status]") or _is_generic_boilerplate(lower):
             continue
         if any(tok in lower for tok in error_tokens):
@@ -628,12 +805,50 @@ def _find_concrete_error_index(entries: List[Dict[str, Optional[str]]]) -> int:
     return -1
 
 
+def _has_tool_version_conflict(lower: str) -> bool:
+    if any(m in lower for m in _TOOL_VERSION_MARKERS):
+        if "source option " in lower or "target option " in lower:
+            return "no longer supported" in lower
+        return True
+    return bool(_GO_VERSION_REQ_RE.search(lower))
+
+
+def _has_concrete_compile_error(lower: str) -> bool:
+    if _is_generic_boilerplate(lower) or lower.startswith("[build status]"):
+        return False
+    if any(m in lower for m in _COMPILE_ERROR_MARKERS):
+        if "does not exist" in lower and "package " not in lower:
+            return False
+        if "fatal error:" in lower and "no such file" not in lower and "cannot" not in lower:
+            return False
+        return True
+    return bool(_TS_ERROR_RE.search(lower) or _RUST_ERROR_RE.search(lower))
+
+
+def _diagnosis_payload(
+    kind: str,
+    summary: str,
+    first_responder: str,
+    handoff: str,
+    evidence: List[Dict[str, Any]],
+    next_action: str,
+) -> Dict[str, Any]:
+    return {
+        "kind": kind,
+        "summary": summary,
+        "first_responder": first_responder,
+        "handoff": handoff,
+        "evidence": evidence,
+        "next_action": next_action,
+    }
+
+
 def diagnose_failed_build_logs(
     raw_logs: Optional[Sequence[Any]],
     event_message: Optional[str] = None,
     can_manage_registry: bool = False,
 ) -> Tuple[str, Optional[str], Dict[str, Any]]:
-    """Run deterministic Batch 1 diagnosis rules on confirmed failed build logs.
+    """Run deterministic diagnosis rules on confirmed failed build logs.
 
     Returns (stage, last_output_at, diagnosis_dict).
     """
@@ -642,14 +857,15 @@ def diagnose_failed_build_logs(
     stage, last_output_at = extract_stage_and_last_output(attempt_entries)
 
     if not attempt_entries:
-        return stage, last_output_at, {
-            "kind": "unknown",
-            "summary": "暂未获取到可分析的构建日志，未能自动识别具体原因",
-            "evidence": [],
-            "next_action": "none",
-        }
+        return stage, last_output_at, _diagnosis_payload(
+            kind="unknown",
+            summary="暂未获取到可分析的构建日志，未能自动识别具体原因",
+            first_responder="缺少可分析的构建日志，请尝试重新获取诊断或由平台运维核对构建事件与日志服务。",
+            handoff="若日志持续缺失且影响排查，请携带事件编号反馈 Rainbond。",
+            evidence=[],
+            next_action="none",
+        )
 
-    # Check if there is an explicit upgrade dispatch failure after build success.
     all_lower = "\n".join((e.get("clean") or "").lower() for e in attempt_entries)
     is_dockerfile = any(m in all_lower for m in _DOCKERFILE_CONTEXT_MARKERS)
 
@@ -662,93 +878,224 @@ def diagnose_failed_build_logs(
             break
     final_window = attempt_entries[last_stage_start:] if last_stage_start < len(attempt_entries) else attempt_entries
 
-    # Rule 1: target_push_denied (must observe BOTH push action AND denial/auth rejection in final step).
+    # Rule 1: pod_scheduling_failed (only on confirmed failure; pending/running is handled separately).
+    if stage in ("scheduling", "unknown"):
+        for idx, entry in enumerate(final_window):
+            lower = (entry.get("clean") or "").lower()
+            if any(m in lower for m in _SCHEDULING_FAILURE_MARKERS) or _SCHEDULING_NODES_RE.search(lower):
+                evidence = _build_evidence_slice(final_window, idx, count_scope=attempt_entries)
+                return "scheduling", last_output_at, _diagnosis_payload(
+                    kind="pod_scheduling_failed",
+                    summary="构建任务调度失败，未能为构建 Pod 分配可用节点",
+                    first_responder="请集群管理员按调度事件核对资源申请量、候选节点余量及污点/亲和性配置。",
+                    handoff="核对集群节点容量与调度约束后，若平台生成的资源请求或调度约束与已保存配置不一致，再反馈 Rainbond。",
+                    evidence=evidence,
+                    next_action="contact_admin",
+                )
+
+    # Rule 2: build_oom_killed (explicit OOM evidence required; bare exit code 137 MUST NOT match).
+    for idx, entry in enumerate(final_window):
+        lower = (entry.get("clean") or "").lower()
+        if any(m in lower for m in _OOM_MARKERS):
+            if "killed process" in lower and "out of memory" not in lower:
+                continue
+            evidence = _build_evidence_slice(final_window, idx, count_scope=attempt_entries)
+            return stage, last_output_at, _diagnosis_payload(
+                kind="build_oom_killed",
+                summary="构建容器因内存限制被终止",
+                first_responder="请运维核对构建容器内存限额，并请应用开发者配合核对编译阶段内存用量。",
+                handoff="确认限额配置与编译用量后，若限额未按配置生效或常规空载项目即触发终止，再反馈 Rainbond。",
+                evidence=evidence,
+                next_action="contact_admin",
+            )
+
+    # Rule 3: build_disk_full (never claim the entire node disk is full).
+    for idx, entry in enumerate(final_window):
+        lower = (entry.get("clean") or "").lower()
+        if any(m in lower for m in _DISK_FULL_MARKERS):
+            evidence = _build_evidence_slice(final_window, idx, count_scope=attempt_entries)
+            return stage, last_output_at, _diagnosis_payload(
+                kind="build_disk_full",
+                summary="构建写入时提示空间不足",
+                first_responder="请运维核对构建容器临时存储限额、缓存目录和实际写入位置空间，并请开发者核对产物与缓存体积。",
+                handoff="确认实际写入位置与限额空间充足后仍稳定复现，再反馈 Rainbond。",
+                evidence=evidence,
+                next_action="contact_admin",
+            )
+
+    # Rule 4: target_push_denied (push action + denial/HTTP 401/403 in same unrecovered push window).
+    push_window = _slice_after_recovery(final_window, ("成功推送镜像", "success push image"))
     push_action_seen = any(
-        (e.get("step") == "pushimage") or any(m in (e.get("clean") or "").lower() for m in _PUSH_ACTION_MARKERS)
-        for e in final_window
+        (e.get("step") in ("pushimage", "push_image", "push-image"))
+        or any(m in (e.get("clean") or "").lower() for m in _PUSH_ACTION_MARKERS)
+        for e in push_window
     )
     if push_action_seen:
-        for idx in range(len(final_window) - 1, -1, -1):
-            lower = (final_window[idx].get("clean") or "").lower()
-            if any(m in lower for m in _PUSH_DENIED_MARKERS):
-                evidence = _build_evidence_slice(final_window, idx)
-                return "push_image", last_output_at, {
-                    "kind": "target_push_denied",
-                    "summary": "镜像推送失败，目标仓库拒绝了推送请求（认证或授权未通过）",
-                    "evidence": evidence,
-                    "next_action": "check_registry" if can_manage_registry else "contact_admin",
-                }
+        for idx, entry in enumerate(push_window):
+            lower = (entry.get("clean") or "").lower()
+            if any(m in lower for m in _PUSH_DENIED_MARKERS) or _HTTP_401_403_RE.search(lower):
+                evidence = _build_evidence_slice(push_window, idx, count_scope=attempt_entries)
+                return "push_image", last_output_at, _diagnosis_payload(
+                    kind="target_push_denied",
+                    summary="镜像推送失败，目标仓库拒绝了推送请求",
+                    first_responder="请对应仓库管理员或平台运维核对目标镜像仓库地址、实际使用身份及推送权限。",
+                    handoff="核对目标仓库、使用身份与网络正常后，若平台选错目标仓库或未应用已保存配置，再反馈 Rainbond。",
+                    evidence=evidence,
+                    next_action="check_registry" if can_manage_registry else "contact_admin",
+                )
 
-    # Rule 2: source_image_pull_failed (must observe BOTH pull action AND explicit pull failure).
-    pull_action_seen = any(
-        (e.get("step") == "pullimage") or any(m in (e.get("clean") or "").lower() for m in _PULL_ACTION_MARKERS)
+    # Rule 5: git_fetch_failed (Git action or explicit Git failure in fetch_source stage).
+    git_action_seen = stage == "fetch_source" or any(
+        (e.get("step") in ("clone_code", "clone-code", "pull-code", "pull_code", "code-version", "code_version"))
+        or any(m in (e.get("clean") or "").lower() for m in _GIT_ACTION_MARKERS)
         for e in final_window
     )
-    if pull_action_seen and stage not in ("push_image", "dependencies"):
-        for idx in range(len(final_window) - 1, -1, -1):
-            lower = (final_window[idx].get("clean") or "").lower()
+    if git_action_seen and stage in ("fetch_source", "unknown"):
+        for idx, entry in enumerate(final_window):
+            lower = (entry.get("clean") or "").lower()
             if _is_generic_boilerplate(lower):
                 continue
-            has_pull_ctx = (
-                final_window[idx].get("step") == "pullimage"
-                or any(m in lower for m in _PULL_ACTION_MARKERS)
-                or pull_action_seen
-            )
-            if has_pull_ctx and any(m in lower for m in _PULL_FAILURE_MARKERS):
-                evidence = _build_evidence_slice(final_window, idx)
-                if "401" in lower or "unauthorized" in lower or "身份验证失败" in lower:
-                    summary = "拉取源镜像失败，源仓库认证未通过，请核对镜像路径、标签及拉取权限"
-                elif "404" in lower or "not found" in lower or "manifest unknown" in lower or "不存在" in lower:
-                    summary = "拉取源镜像失败，未找到对应镜像或标签，请核对源镜像路径与标签"
-                elif "x509" in lower or "certificate" in lower:
-                    summary = "拉取源镜像失败，目标仓库证书校验未通过，请核对镜像地址与证书配置"
-                elif any(t in lower for t in _TIMEOUT_MARKERS) or "no such host" in lower:
-                    summary = "拉取源镜像失败，连接或解析源镜像仓库异常，请核对镜像地址与节点网络"
+            if (
+                any(m in lower for m in _GIT_FAILURE_MARKERS)
+                or _HTTP_401_403_RE.search(lower)
+                or _HTTP_404_RE.search(lower)
+            ):
+                evidence = _build_evidence_slice(final_window, idx, count_scope=attempt_entries)
+                is_net_err = any(m in lower for m in _GIT_NETWORK_MARKERS)
+                if is_net_err:
+                    summary = "拉取代码失败，构建环境无法连接 Git 仓库"
+                    first_responder = (
+                        "请应用开发者先核对仓库路径，并请运维核对构建环境对目标仓库的网络连通性与 DNS 解析。当前编译尚未开始。"
+                    )
                 else:
-                    summary = "拉取源镜像失败，请核对镜像路径、标签、仓库解析及拉取权限"
-                return "pull_image", last_output_at, {
-                    "kind": "source_image_pull_failed",
-                    "summary": summary,
-                    "evidence": evidence,
-                    "next_action": "check_source",
-                }
+                    summary = "拉取代码失败，无法访问 Git 仓库"
+                    first_responder = "请应用开发者先核对仓库路径、分支和项目读取权限。当前编译尚未开始。"
+                return "fetch_source", last_output_at, _diagnosis_payload(
+                    kind="git_fetch_failed",
+                    summary=summary,
+                    first_responder=first_responder,
+                    handoff=(
+                        "地址和权限确认无误后仍失败，请运维核对构建环境能否读取同一仓库和分支。"
+                        "相同网络和授权条件下能读，平台实际拉取的地址与保存值不一致或仍可稳定复现，再反馈 Rainbond。"
+                    ),
+                    evidence=evidence,
+                    next_action="check_source",
+                )
 
-    # Rule 3: dependency_timeout (must observe BOTH dependency download action AND timeout;
-    # whole-build timeout alone must NOT match).
+    # Rule 6: source_image_pull_failed (pull action + failure in same unrecovered pull window).
+    pull_window = _slice_after_recovery(final_window, ("success pull image", "成功拉取镜像"))
+    pull_action_seen = any(
+        (e.get("step") in ("pullimage", "pull_image", "pull-image"))
+        or any(m in (e.get("clean") or "").lower() for m in _PULL_ACTION_MARKERS)
+        for e in pull_window
+    )
+    if pull_action_seen and stage not in ("push_image", "dependencies", "fetch_source"):
+        for idx, entry in enumerate(pull_window):
+            lower = (entry.get("clean") or "").lower()
+            if _is_generic_boilerplate(lower):
+                continue
+            if (
+                any(m in lower for m in _PULL_FAILURE_MARKERS)
+                or _HTTP_401_403_RE.search(lower)
+                or _HTTP_404_RE.search(lower)
+            ):
+                evidence = _build_evidence_slice(pull_window, idx, count_scope=attempt_entries)
+                if _HTTP_401_403_RE.search(lower) or "unauthorized" in lower or "身份验证失败" in lower:
+                    summary = "拉取源镜像失败，源仓库未通过认证或授权"
+                elif _HTTP_404_RE.search(lower) or "not found" in lower or "manifest unknown" in lower or "不存在" in lower:
+                    summary = "拉取源镜像失败，未找到对应镜像或标签"
+                elif "x509" in lower or "certificate" in lower:
+                    summary = "拉取源镜像失败，源仓库证书校验未通过"
+                elif any(t in lower for t in _TIMEOUT_MARKERS) or "no such host" in lower:
+                    summary = "拉取源镜像失败，连接或解析源镜像仓库异常"
+                else:
+                    summary = "拉取源镜像失败，无法读取源镜像"
+                return "pull_image", last_output_at, _diagnosis_payload(
+                    kind="source_image_pull_failed",
+                    summary=summary,
+                    first_responder="请应用开发者先核对源镜像路径与标签；如为私有仓库，请仓库管理员核对拉取权限。",
+                    handoff=(
+                        "镜像路径和权限确认无误后，若构建节点解析或连接失败请转运维；"
+                        "若平台实际拉取的地址或配置与保存值不一致，再反馈 Rainbond。"
+                    ),
+                    evidence=evidence,
+                    next_action="check_source",
+                )
+
+    # Rule 7: dependency_timeout (dependency download action + timeout; excludes whole-build timeout).
     dep_action_seen = any(
         any(m in (e.get("clean") or "").lower() for m in _DEP_ACTION_MARKERS)
         for e in final_window
     )
     if dep_action_seen:
-        for idx in range(len(final_window) - 1, -1, -1):
-            lower = (final_window[idx].get("clean") or "").lower()
+        for idx, entry in enumerate(final_window):
+            lower = (entry.get("clean") or "").lower()
             if any(w in lower for w in _WHOLE_BUILD_TIMEOUT_MARKERS):
                 continue
             if any(m in lower for m in _TIMEOUT_MARKERS):
-                evidence = _build_evidence_slice(final_window, idx)
+                evidence = _build_evidence_slice(final_window, idx, count_scope=attempt_entries)
                 if is_dockerfile:
-                    return "dependencies", last_output_at, {
-                        "kind": "dependency_timeout",
-                        "summary": "Dockerfile 内依赖下载超时，请回代码仓库核对 Dockerfile 依赖源配置及构建节点网络",
-                        "evidence": evidence,
-                        "next_action": "view_log",
-                    }
-                return "dependencies", last_output_at, {
-                    "kind": "dependency_timeout",
-                    "summary": "依赖下载超时，请核对实际依赖源配置与构建节点网络",
-                    "evidence": evidence,
-                    "next_action": "check_source",
-                }
+                    return "dependencies", last_output_at, _diagnosis_payload(
+                        kind="dependency_timeout",
+                        summary="Dockerfile 内依赖下载超时",
+                        first_responder="请配置人先回代码仓库核对 Dockerfile 内的依赖源地址；如使用共享源，请运维核对构建节点网络。",
+                        handoff="确认依赖源地址与节点网络正常后仍稳定复现，再反馈 Rainbond。",
+                        evidence=evidence,
+                        next_action="view_log",
+                    )
+                return "dependencies", last_output_at, _diagnosis_payload(
+                    kind="dependency_timeout",
+                    summary="依赖下载超时",
+                    first_responder="自定义依赖源请配置人先核对构建源配置；共享源或节点出网问题请由对应运维核对网络与代理。",
+                    handoff="核对依赖源与节点网络正常后，若平台未应用已保存的依赖源配置，再反馈 Rainbond。",
+                    evidence=evidence,
+                    next_action="check_source",
+                )
 
-    # Fallback: unknown (never blame user code; omit locate button when evidence is empty).
+    # Rule 8: tool_version_mismatch (explicit language/tool version conflict).
+    for idx, entry in enumerate(final_window):
+        lower = (entry.get("clean") or "").lower()
+        if _has_tool_version_conflict(lower):
+            evidence = _build_evidence_slice(final_window, idx, count_scope=attempt_entries)
+            resolved_stage = stage if stage != "unknown" else "compile"
+            return resolved_stage, last_output_at, _diagnosis_payload(
+                kind="tool_version_mismatch",
+                summary="构建工具或语言版本与项目要求冲突",
+                first_responder="请应用开发者对照项目要求的版本与构建源中的实际工具版本，调整后再构建。",
+                handoff="若平台实际执行的工具版本偏离已确认保存的配置，再反馈 Rainbond。",
+                evidence=evidence,
+                next_action="check_source",
+            )
+
+    # Rule 9: compile_error (explicit compile/syntax/module error; bare exit code stays unknown).
+    if stage not in ("scheduling", "fetch_source", "pull_image", "push_image"):
+        for idx, entry in enumerate(final_window):
+            lower = (entry.get("clean") or "").lower()
+            if _has_concrete_compile_error(lower):
+                evidence = _build_evidence_slice(final_window, idx, count_scope=attempt_entries)
+                resolved_stage = stage if stage != "unknown" else "compile"
+                return resolved_stage, last_output_at, _diagnosis_payload(
+                    kind="compile_error",
+                    summary="代码编译或打包失败，日志中存在明确报错",
+                    first_responder="请应用开发者先查看首个有效编译错误，对照项目代码、依赖声明与实际工具版本核查。",
+                    handoff="确认同版本工具在本地正常且平台实际执行环境偏离配置时，再反馈 Rainbond。",
+                    evidence=evidence,
+                    next_action="view_log",
+                )
+
+    # Fallback: unknown (preserve confirmed stage; never blame user code or force responsibility).
     err_idx = _find_concrete_error_index(final_window)
-    evidence = _build_evidence_slice(final_window, err_idx) if err_idx >= 0 else []
-    return stage, last_output_at, {
-        "kind": "unknown",
-        "summary": "构建失败，暂未能自动识别明确原因，请查看原始日志进一步核实",
-        "evidence": evidence,
-        "next_action": "view_log" if evidence else "none",
-    }
+    evidence = _build_evidence_slice(final_window, err_idx, count_scope=attempt_entries) if err_idx >= 0 else []
+    stage_cn = _STAGE_LABELS_CN.get(stage)
+    summary = f"在「{stage_cn}」阶段构建失败，暂未能自动识别明确原因" if stage_cn else "构建失败，暂未能自动识别明确原因"
+    return stage, last_output_at, _diagnosis_payload(
+        kind="unknown",
+        summary=summary,
+        first_responder="请先对照上方关键报错与原始日志核对构建配置和环境；若缺少日志、权限或状态信息，请平台运维协助排查。",
+        handoff="排除配置与环境问题后仍可稳定复现，或存在平台日志与状态缺失时，再反馈 Rainbond。",
+        evidence=evidence,
+        next_action="view_log" if evidence else "none",
+    )
 
 
 def _detect_upgrade_dispatch_failure(event: Dict[str, Any], raw_logs: Optional[Sequence[Any]] = None) -> bool:
@@ -926,6 +1273,7 @@ class ComponentBuildFeedbackService(object):
         started_at = normalize_timestamp(_event_field(event, "start_time", "StartTime", "create_time", "CreateTime"))
         finished_at = normalize_timestamp(_event_field(event, "end_time", "EndTime"))
         stage = "unknown"
+        observed_stages: List[str] = []
         last_output_at: Optional[str] = None
         diagnosis: Optional[Dict[str, Any]] = None
         upgrade_dispatch_failed = False
@@ -955,6 +1303,7 @@ class ComponentBuildFeedbackService(object):
             cached = self.cache.get(cache_key)
             if cached is not None:
                 stage = cached["stage"]
+                observed_stages = list(cached.get("observed_stages") or [])
                 last_output_at = cached["last_output_at"]
                 diagnosis = cached["diagnosis"]
             else:
@@ -974,15 +1323,20 @@ class ComponentBuildFeedbackService(object):
                         state = "succeeded"
                         upgrade_dispatch_failed = True
                     elif state == "failed":
+                        attempt_entries = _slice_last_effective_attempt(_normalize_log_entries(raw_logs))
+                        observed_stages = extract_observed_stages(attempt_entries)
                         stage, last_output_at, diagnosis = diagnose_failed_build_logs(
                             raw_logs,
                             event_message=str(_event_field(event, "message", "Message") or ""),
                             can_manage_registry=can_manage_registry,
                         )
+                        if stage != "unknown" and stage not in observed_stages:
+                            observed_stages.append(stage)
                         # Never cache empty/late-arriving logs permanently.
                         if raw_logs:
                             self.cache.set(cache_key, {
                                 "stage": stage,
+                                "observed_stages": observed_stages,
                                 "last_output_at": last_output_at,
                                 "diagnosis": diagnosis,
                             })
@@ -992,6 +1346,7 @@ class ComponentBuildFeedbackService(object):
             "build_version": build_version,
             "state": state,
             "stage": stage,
+            "observed_stages": observed_stages,
             "started_at": started_at,
             "finished_at": finished_at,
             "last_output_at": last_output_at,
