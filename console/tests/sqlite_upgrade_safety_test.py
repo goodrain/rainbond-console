@@ -541,6 +541,23 @@ class SQLCompatScannerTests(TestCase):
 
 
 class UpgradeRecordStoreTests(TestCase):
+    # capability_id: console.upgrade.completed-record-summary
+    def test_completed_record_can_identify_finished_browser_task_without_exposing_submission(self):
+        from console.services.online_upgrade_record import upgrade_record_for_display
+        row = {"record_id": "finished", "status": "completed", "version": "6.13.4",
+               "expected_regions": ["one", "two"], "submission": {"regions": []},
+               "pre_upgrade_snapshot": {"regions": {}}, "original_targets": {"rbd-api": "example.invalid/api:1"}}
+        active, completed = upgrade_record_for_display(row)
+        self.assertIsNone(active)
+        self.assertEqual(completed, {"record_id": "finished", "version": "6.13.4", "expected_regions": ["one", "two"]})
+        for status in ("upgrading", "partial_failed", "rolling_back", "submitting", "unconfirmed"):
+            current = dict(row, status=status)
+            self.assertEqual(upgrade_record_for_display(current), (current, None))
+        for status in ("aborted", "rolled_back", "dismissed", "unknown"):
+            self.assertEqual(upgrade_record_for_display(dict(row, status=status)), (None, None))
+        for record in (None, {}, dict(row, record_id=""), dict(row, version=""), dict(row, expected_regions=[])):
+            self.assertEqual(upgrade_record_for_display(record), (None, None))
+
     def test_pre_upgrade_snapshot_immutable_across_partial_failure_retries_and_blocks_conflicts(self):
         from console.services.online_upgrade_record import (
             UpgradeRecordPersistenceError,

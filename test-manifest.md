@@ -752,6 +752,7 @@
 | console.tool-visibility.standard-user | 向普通用户隐藏企业管理工具 | active | regression | console.services.mcp_query_service.list_tools[standard_user] | console/tests/mcp_query_service_test.py::MCPQueryServiceToolVisibilityTests.test_list_tools_for_non_enterprise_admin_hides_region_and_enterprise_tools |
 | console.topology.batch-status-error-logging | 拓扑批量状态失败仅记录一次真实异常 | active | regression | console.services.topological_services.TopologicalService.get_group_topological_graph | console/tests/app_component_performance_test.py::TopologicalServicePerformanceTests.test_topology_logs_batch_status_failure_once_with_exception_context |
 | console.topology.polling-lifecycle | 拓扑单链轮询及源码一致的实际 iframe 产物 | active | regression | weavescope-topolog.web-api-utils.getNodesDelta | www/static/www/weavescope-topolog-src/app/scripts/utils/topology-polling.node.test.js<br>www/static/www/weavescope-topolog-src/scripts/polling-asset.node.test.cjs |
+| console.upgrade.completed-record-summary | 恢复浏览器进度时核对已完成的升级记录 | active | regression | GET /console/update/record | console/tests/sqlite_upgrade_safety_test.py |
 | console.upgrade.enterprise-access | Restrict platform upgrade and status to enterprise administrators and owned regions | active | regression | UpgradeAdminView.initial; UpgradeView.post/get | console/tests/upgrade_result_test.py::UpgradeEnterpriseAccessTests |
 | console.upgrade.internal-version-feed | Allow explicit internal version feed when cloud marketplace is disabled | active | regression | console.views.upgrade.fetch_json_data | console/tests/upgrade_result_test.py::UpgradeInternalFeedTests |
 | console.upgrade.region-protocol | Preserve partial region upgrade receipts and forward explicit status targets | active | regression | RegionInvokeApi.upgrade_region/list_upgrade_status | console/tests/upgrade_result_test.py::UpgradeRegionProtocolTests |
@@ -8347,6 +8348,16 @@
 - 业务入口: `weavescope-topolog.web-api-utils.getNodesDelta`
 - 代码路径: `www/static/www/weavescope-topolog-src/app/scripts/utils/topology-polling.js`, `www/static/www/weavescope-topolog-src/app/scripts/utils/web-api-utils.js`, `www/static/www/weavescope-topolog-src/scripts/build-polling-asset.cjs`, `www/static/www/weavescope-topolog/index.html`
 - 测试路径: `www/static/www/weavescope-topolog-src/app/scripts/utils/topology-polling.node.test.js`, `www/static/www/weavescope-topolog-src/scripts/polling-asset.node.test.cjs`
+
+### 恢复浏览器进度时核对已完成的升级记录
+
+- Capability ID: `console.upgrade.completed-record-summary`
+- 状态: `active`
+- 测试类型: `regression`
+- 接口类型: `view_endpoint`
+- 业务入口: `GET /console/update/record`
+- 代码路径: `console/views/upgrade.py`, `console/services/online_upgrade_record.py`
+- 测试路径: `console/tests/sqlite_upgrade_safety_test.py`
 
 ### Restrict platform upgrade and status to enterprise administrators and owned regions
 

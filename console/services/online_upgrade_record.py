@@ -215,6 +215,22 @@ def merge_pre_upgrade_snapshot(
     return snapshot
 
 
+def upgrade_record_for_display(
+    record: Optional[Dict[str, Any]],
+) -> Tuple[Optional[Dict[str, Any]], Optional[Dict[str, Any]]]:
+    """Keep terminal records out of the active task API, returning only a completion identity."""
+    if not record:
+        return None, None
+    if record.get("status") in ACTIVE_RECORD_STATUSES:
+        return record, None
+    if record.get("status") != "completed":
+        return None, None
+    fields = ("record_id", "version", "expected_regions")
+    if not all(record.get(field) for field in fields):
+        return None, None
+    return None, {field: record[field] for field in fields}
+
+
 def compute_auto_recovery_policy(record: Dict[str, Any]) -> Dict[str, Any]:
     """Explicitly classify what can be auto-handled online vs requires operator DB recovery."""
     status = record.get("status")

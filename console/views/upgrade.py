@@ -17,7 +17,7 @@ from console.services.online_upgrade_plan import (PLANNING_COMPONENTS, UpgradePl
                                                   validate_planning_metadata)
 from console.services.online_upgrade_record import (UpgradeRecordPersistenceError, UpgradeSubmissionConflictError,
                                                     extract_observed_current_images, response_has_active_rollout,
-                                                    upgrade_record_store)
+                                                    upgrade_record_for_display, upgrade_record_store)
 from console.utils.jwt_issuer import issue_upgrade_probe_jwt
 from scripts.backup_sqlite_before_migrate import check_backup_disk_space
 from console.utils.offline import is_cloud_market_disabled
@@ -586,12 +586,14 @@ class UpgradeRecordView(UpgradeAdminView):
         enterprise_id = self.user.enterprise_id
         if not enterprise_id:
             raise PermissionDenied("enterprise context required")
-        record = upgrade_record_store.get_active_record(enterprise_id)
+        record = upgrade_record_store.load_latest(enterprise_id)
         if record is not None and record.get("status") == "submitting":
             record = upgrade_record_store.reconcile_submitting_record(enterprise_id, region_api)
         if record is not None and record.get("status") == "upgrading":
             record = upgrade_record_store.reconcile_upgrading_record(enterprise_id, region_api)
-        return Response(general_message(200, "success", "查询成功", bean=record, record=record), status=200)
+        active, completed = upgrade_record_for_display(record)
+        return Response(general_message(200, "success", "查询成功", bean=active, record=active,
+                                        completed_record=completed), status=200)
 
     @never_cache
     def post(self, request: Request, *args: Any, **kwargs: Any) -> Response:
