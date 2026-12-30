@@ -555,6 +555,7 @@ from console.views.service_share import (
     AppMarketRUDView,
     AppMarketBatchCView,
 )
+from console.views.component_build import ComponentBuildDetailView
 from console.views.service_version import AppVersionsView, AppVersionManageView
 from console.views.services_toplogical import (
     TopologicalGraphView,
@@ -1543,6 +1544,8 @@ urlpatterns = [
     re_path(r'^teams/(?P<tenantName>[\w\-]+)/apps/(?P<serviceAlias>[\w\-]+)/version$', AppVersionsView.as_view()),
     re_path(r'^teams/(?P<tenantName>[\w\-]+)/apps/(?P<serviceAlias>[\w\-]+)/version/(?P<version_id>[\w\-]+)$',
             AppVersionManageView.as_view()),
+    re_path(r'^teams/(?P<tenantName>[\w\-]+)/apps/(?P<serviceAlias>[\w\-]+)/builds/(?P<event_id>[\w\-]+)$',
+            ComponentBuildDetailView.as_view(), perms.APP_OVERVIEW_PERMS),
     # 获取当前团队所有的申请者
     re_path(r'^teams/(?P<team_name>[\w\-]+)/applicants$', ApplicantsView.as_view()),
     # enterprise configuration

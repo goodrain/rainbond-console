@@ -316,13 +316,19 @@ class DeployAppView(AppBaseCloudEnterpriseCenterView):
                 trigger="manual_deploy",
                 attempt_id=enterprise_first_deploy_service.get_attempt_id_from_request(request),
                 app_context=enterprise_first_deploy_service.build_service_app_context(self.app))
-            code, msg, event_id = app_deploy_service.deploy(
-                self.tenant, self.service, self.user, version=group_version, oauth_instance=self.oauth_instance)
+            from console.services.build_feedback import (
+                build_deploy_response_bean,
+                capture_deploy_submission,
+            )
+            with capture_deploy_submission() as submission:
+                code, msg, event_id = app_deploy_service.deploy(
+                    self.tenant, self.service, self.user, version=group_version, oauth_instance=self.oauth_instance)
             bean: dict = {}
             if code != 200:
                 enterprise_first_deploy_service.safe_mark_failure(tracker, reason=msg)
                 return Response(general_message(code, "deploy app error", msg, bean=bean), status=code)
             enterprise_first_deploy_service.safe_bind_events(tracker, [event_id])
+            bean = build_deploy_response_bean(self.service, event_id, submission=submission, group_version=group_version)
             result = general_message(code, "success", "操作成功", bean=bean)
             comment = operation_log_service.generate_component_comment(
                 operation=Operation.DEPLOY,
