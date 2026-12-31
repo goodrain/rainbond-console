@@ -186,6 +186,43 @@ class BuildDiagnosisRulesTests(TestCase):
         self.assertEqual(diag["next_action"], "check_source")
         self.assertNotIn("过期", diag["summary"])
 
+    def test_source_image_pull_failed_identifies_arch_mismatch_before_generic_or_not_found(self):
+        # Raw containerd error contains both "no match for platform" and "not found".
+        raw_logs = [
+            {"time": "2026-12-31T17:31:09+08:00", "message": "start get image:m.daocloud.io/docker.io/arm64v8/nginx:alpine"},
+            {
+                "time": "2026-12-31T17:31:09+08:00",
+                "step": "pullimage",
+                "message": "no match for platform in manifest sha256:504518cc: not found",
+            },
+        ]
+        stage, _, diag = diagnose_failed_build_logs(raw_logs)
+        self.assertEqual(stage, "pull_image")
+        self.assertEqual(diag["kind"], "source_image_pull_failed")
+        self.assertIn("架构", diag["summary"])
+        self.assertNotIn("未找到对应镜像或标签", diag["summary"])
+
+        # Enhanced Chinese arch mismatch line must win even if a generic pull-failed line precedes it.
+        reordered_logs = [
+            {"time": "2026-12-31T17:31:09+08:00", "message": "start get image:m.daocloud.io/docker.io/arm64v8/nginx:alpine"},
+            {
+                "time": "2026-12-31T17:31:09+08:00",
+                "step": "builder-exector",
+                "message": "拉取镜像失败，请排查镜像是否可以访问: m.daocloud.io/docker.io/arm64v8/nginx:alpine",
+            },
+            {
+                "time": "2026-12-31T17:31:09+08:00",
+                "step": "pullimage",
+                "message": "镜像架构不匹配（当前构建节点架构为 amd64）: 请更换支持 amd64 的镜像（或多架构镜像），或在对应架构节点上构建部署",
+            },
+        ]
+        stage2, _, diag2 = diagnose_failed_build_logs(reordered_logs)
+        self.assertEqual(stage2, "pull_image")
+        self.assertEqual(diag2["kind"], "source_image_pull_failed")
+        self.assertEqual(diag2["summary"], "拉取源镜像失败，镜像架构与当前构建环境不匹配")
+        self.assertIn("当前架构", diag2["first_responder"])
+        self.assertEqual(diag2["next_action"], "check_source")
+
     def test_dependency_timeout_requires_dependency_action_and_distinguishes_dockerfile_and_whole_build_timeout(self):
         maven_logs = [
             {

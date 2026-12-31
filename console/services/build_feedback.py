@@ -670,8 +670,20 @@ _PULL_ACTION_MARKERS = (
     "拉取镜像",
     "镜像拉取",
     "镜像不存在",
+    "镜像架构不匹配",
+)
+_PULL_ARCH_MISMATCH_MARKERS = (
+    "镜像架构不匹配",
+    "no match for platform in manifest",
+    "no match for platform",
+    "no matching manifest",
+    "no manifest found for platform",
+    "does not match the specified platform",
+    "does not match the detected host platform",
+    "image might be filtered out",
 )
 _PULL_FAILURE_MARKERS = (
+    *_PULL_ARCH_MISMATCH_MARKERS,
     "unauthorized",
     "authentication failed",
     "pull access denied",
@@ -1084,6 +1096,20 @@ def diagnose_failed_build_logs(
         for e in pull_window
     )
     if pull_action_seen and stage not in ("push_image", "dependencies", "fetch_source"):
+        for idx, entry in enumerate(pull_window):
+            lower = (entry.get("clean") or "").lower()
+            if _is_generic_boilerplate(lower):
+                continue
+            if any(m in lower for m in _PULL_ARCH_MISMATCH_MARKERS):
+                evidence = _build_evidence_slice(pull_window, idx, count_scope=attempt_entries)
+                return "pull_image", last_output_at, _diagnosis_payload(
+                    kind="source_image_pull_failed",
+                    summary="拉取源镜像失败，镜像架构与当前构建环境不匹配",
+                    first_responder="源镜像不包含当前构建环境架构对应的镜像版本，请更换支持当前架构的镜像（或多架构镜像），或在对应架构的集群节点上构建部署。",
+                    handoff="",
+                    evidence=evidence,
+                    next_action="check_source",
+                )
         for idx, entry in enumerate(pull_window):
             lower = (entry.get("clean") or "").lower()
             if _is_generic_boilerplate(lower):
