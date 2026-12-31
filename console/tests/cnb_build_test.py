@@ -248,7 +248,7 @@ class RuntimeInfoExtractTestCase(TestCase):
             "language": "nodejs",
             "language_version": "20.20.0",
             "framework": {"name": "nextjs"},
-            "build_config": {"output_dir": ".next", "build_command": "build"},
+            "build_config": {"output_dir": ".next", "build_command": "build", "start_command": "start"},
             "package_manager": {"name": "pnpm"},
             "config_files": {"has_npmrc": True, "has_yarnrc": False}
         }
@@ -257,6 +257,7 @@ class RuntimeInfoExtractTestCase(TestCase):
         self.assertEqual(cnb_envs["CNB_NODE_VERSION"], "20.20.0")
         self.assertEqual(cnb_envs["CNB_OUTPUT_DIR"], ".next")
         self.assertEqual(cnb_envs["CNB_BUILD_SCRIPT"], "build")
+        self.assertEqual(cnb_envs["CNB_START_SCRIPT"], "start")
         self.assertEqual(cnb_envs["CNB_PACKAGE_TOOL"], "pnpm")
         self.assertEqual(cnb_envs["BUILD_HAS_NPMRC"], "true")
         self.assertEqual(cnb_envs["CNB_MIRROR_SOURCE"], "project")

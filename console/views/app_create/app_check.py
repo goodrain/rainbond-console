@@ -18,6 +18,7 @@ from console.utils.oauth.oauth_types import support_oauth_type
 from console.utils.source_build_state import is_java_maven_language, pick_preferred_language
 from console.views.app_config.base import AppBaseView
 from console.utils.cache_decorators import never_cache
+from django.db import transaction
 from rest_framework.request import Request
 from rest_framework.response import Response
 from www.utils.return_message import general_message
@@ -31,29 +32,59 @@ class LangUpdate(AppBaseView):
         lang = request.GET.get('lang', None)
         dockerfile_path = request.data.get('dockerfile_path', '')
         if lang:
-            source_build_state_service.save_user_snapshot(self.service, self.service.language)  # type: ignore[arg-type]
-            restored = source_build_state_service.restore_language(self.service, lang)
-            self.service.language = lang
-            self.service.build_strategy = restored.get("build_strategy") or resolve_lang_update_build_strategy(
-                lang, getattr(self.service, "build_strategy", ""))
-            if not supports_cnb_build_strategy(lang):
-                app_check_service.cleanup_cnb_build_envs(self.tenant, self.service, remove_build_type=True)
-            if lang == 'dockerfile':
-                self.service.cmd = ''
-                # 保存 dockerfile_path 到 service 的 dockerfile 字段
-                if dockerfile_path:
-                    self.service.dockerfile = dockerfile_path
-                env_var_service.delete_service_build_env(self.tenant, self.service)
-            else:
-                self.service.cmd = restored.get("cmd", self.service.cmd) or self.service.cmd
-                app_check_service.cleanup_cnb_build_envs(self.tenant, self.service, remove_build_type=True)
-                env_var_service.delete_service_build_env(self.tenant, self.service)
-                for key, value in restored.get("build_env_dict", {}).items():
-                    if value in (None, ""):
-                        continue
-                    env_var_service.add_service_build_env_var(
-                        self.tenant, self.service, 0, key, key, value, True)
-            self.service.save()
+            prev_lang = (self.service.language or "").strip()
+            prev_dockerfile = (getattr(self.service, "dockerfile", "") or "").strip()
+            target_lang = lang.strip()
+            target_dockerfile = (dockerfile_path or "").strip()
+            lang_changed = prev_lang.lower() != target_lang.lower()
+            dockerfile_changed = (
+                target_lang.lower() == 'dockerfile'
+                and bool(target_dockerfile)
+                and target_dockerfile != prev_dockerfile
+            )
+            if not lang_changed and not dockerfile_changed:
+                return Response(general_message(200, "更新检测语言成功", "更新检测语言成功"), status=200)
+
+            with transaction.atomic():
+                source_build_state_service.save_user_snapshot(self.service, self.service.language)  # type: ignore[arg-type]
+                restored = source_build_state_service.restore_language(self.service, target_lang)
+                self.service.language = target_lang
+                self.service.build_strategy = restored.get("build_strategy") or resolve_lang_update_build_strategy(
+                    target_lang, getattr(self.service, "build_strategy", ""))
+                if not supports_cnb_build_strategy(target_lang):
+                    app_check_service.cleanup_cnb_build_envs(self.tenant, self.service, remove_build_type=True)
+                if target_lang.lower() == 'dockerfile':
+                    self.service.cmd = ''
+                    # 保存 dockerfile_path 到 service 的 dockerfile 字段
+                    if target_dockerfile:
+                        self.service.dockerfile = target_dockerfile
+                    env_var_service.delete_service_build_env(self.tenant, self.service)
+                else:
+                    self.service.cmd = restored.get("cmd", self.service.cmd) or self.service.cmd
+                    app_check_service.cleanup_cnb_build_envs(self.tenant, self.service, remove_build_type=True)
+                    env_var_service.delete_service_build_env(self.tenant, self.service)
+                    for key, value in restored.get("build_env_dict", {}).items():
+                        if value in (None, ""):
+                            continue
+                        env_var_service.add_service_build_env_var(
+                            self.tenant, self.service, 0, key, key, value, True)
+                self.service.save()
+                if getattr(self.service, "create_status", "") != "complete":
+                    target_ports = None
+                    if target_lang.lower() == 'dockerfile':
+                        dockerfile_ports = restored.get("dockerfile_ports")
+                        if isinstance(dockerfile_ports, dict):
+                            selected_df = target_dockerfile or getattr(self.service, "dockerfile", "") or ""
+                            if selected_df in dockerfile_ports:
+                                target_ports = dockerfile_ports[selected_df]
+                            elif not selected_df and len(dockerfile_ports) == 1:
+                                target_ports = next(iter(dockerfile_ports.values()))
+                        elif "ports" in restored:
+                            target_ports = restored.get("ports")
+                    elif "ports" in restored:
+                        target_ports = restored.get("ports")
+                    if target_ports is not None:
+                        app_check_service.replace_service_check_ports(self.tenant, self.service, target_ports)
             return Response(general_message(200, "更新检测语言成功", "更新检测语言成功"), status=200)
         else:
             return Response(general_message(400, "params error", "参数错误，请求参数应该包含请求的lang"), status=400)
@@ -90,6 +121,10 @@ class AppCheck(AppBaseView):
         app_check_service.reconcile_service_check_runtime(self.tenant, self.service, data)
         logger.debug("check resp! {0}".format(data))
         if data.get("check_status") == "failure":
+            if getattr(self.service, "create_status", "") == "checking":
+                self.service.create_status = "check_failed"
+                if hasattr(self.service, "save"):
+                    self.service.save(update_fields=["create_status"])
             self._report_source_check_failure(check_uuid, data)
         # 如果已创建完成
         if self.service.create_status == "complete":
@@ -113,6 +148,13 @@ class AppCheck(AppBaseView):
             if self.service.language != detected_language:
                 self.service.language = detected_language
                 self.service.save(update_fields=["language"])
+            if service_info_list[0].get("dockerfile_ports"):
+                source_build_state_service.save_detected_defaults(
+                    self.service,
+                    service_info_list[0].get("language"),
+                    detected_ports=service_info_list[0].get("ports"),
+                    dockerfile_ports=service_info_list[0].get("dockerfile_ports"),
+                    auto_ports=[])
         check_brief_info = app_check_service.wrap_service_check_info(self.service, data)
         code_from = self.service.code_from
         if code_from in list(support_oauth_type.keys()):

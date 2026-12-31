@@ -126,10 +126,14 @@ class AppBuild(AppBaseView, CloudEnterpriseCenterView):
                 result = general_message(10407, "no cloud permission", get_exception_message(e))
                 status = e.status
             elif e.status == 400:
-                if "is exist" in get_exception_message(e).get("body", ""):
+                exc_msg = get_exception_message(e)
+                body_text = str(exc_msg.get("body", "") if isinstance(exc_msg, dict) else exc_msg)
+                if "k8s component name exists" in body_text or '"code":10106' in body_text or '"code": 10106' in body_text:
+                    result = general_message(20802, "k8s component name exists", "组件英文名已存在，请修改组件英文名后重试")
+                elif "is exist" in body_text:
                     result = general_message(400, "the service is exist in region", "该组件在数据中心已存在，你可能重复创建？")
                 else:
-                    result = general_message(400, "call cloud api failure", get_exception_message(e))
+                    result = general_message(400, "call cloud api failure", exc_msg)
                 status = e.status
             else:
                 result = general_message(400, "call cloud api failure", get_exception_message(e))

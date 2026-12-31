@@ -530,6 +530,10 @@ def extract_cnb_envs_from_runtime_info(runtime_info):
     if not is_nodejs_cnb_language(language):
         return cnb_envs
 
+    start_command = build_config.get("start_command", "")
+    if start_command:
+        cnb_envs["CNB_START_SCRIPT"] = start_command
+
     language_version = runtime_info.get("language_version", "")
     if language_version:
         cnb_envs["CNB_NODE_VERSION"] = language_version

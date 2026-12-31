@@ -13,7 +13,7 @@ from console.enum.component_enum import ComponentType
 from console.exception.bcode import ErrComponentPortExists
 from console.exception.main import ErrVolumePath, ServiceHandleException
 from console.repositories.app import service_source_repo
-from console.repositories.app_config import service_endpoints_repo
+from console.repositories.app_config import domain_repo, env_var_repo, port_repo, service_endpoints_repo, tcp_domain
 from console.repositories.group import group_repo
 from console.repositories.k8s_attribute import k8s_attribute_repo
 from console.repositories.oauth_repo import oauth_repo, oauth_user_repo
@@ -318,7 +318,12 @@ class AppCheckService(object):
                 service,
                 language=lang,
                 compile_env_payload=compile_env_service.get_service_default_env_by_language(lang))
-            source_build_state_service.save_detected_defaults(service, raw_language, primary_snapshot=primary_snapshot)
+            source_build_state_service.save_detected_defaults(
+                service,
+                raw_language,
+                primary_snapshot=primary_snapshot,
+                detected_ports=data["service_info"][0].get("ports"),
+                dockerfile_ports=data["service_info"][0].get("dockerfile_ports"))
             transaction.savepoint_commit(sid)
         except Exception as e:
             logger.exception(e)
@@ -361,7 +366,7 @@ class AppCheckService(object):
         # save the detection properties but does not throw any exception.
         logger.info("[compose-debug] save_service_check_info called, check_status={0}, create_status={1}".format(
             data.get("check_status"), service.create_status))
-        if data["check_status"] == "success" and service.create_status == "checking":
+        if data["check_status"] == "success" and service.create_status in ("checking", "check_failed"):
             logger.debug("checking service info install,save info into database")
             service_info_list = data["service_info"]
             logger.info("[compose-debug] service_info_list length={0}, keys={1}".format(
@@ -470,10 +475,14 @@ class AppCheckService(object):
         # save env
         self.__save_env(tenant, service, envs)
         self.sync_cnb_build_envs(tenant, service, service_info)
+        effective_auto_ports = self._effective_check_ports(service, ports)
         source_build_state_service.save_detected_defaults(
             service,
             raw_language,
-            primary_snapshot=source_build_state_service.build_snapshot(service, language=service.language))
+            primary_snapshot=source_build_state_service.build_snapshot(service, language=service.language),
+            detected_ports=ports,
+            dockerfile_ports=service_info.get("dockerfile_ports"),
+            auto_ports=effective_auto_ports)
         self.__save_port(tenant, service, ports)
         self.__save_volume(tenant, service, volumes)
         # save compose entrypoint as K8s command via ComponentK8sAttribute
@@ -534,14 +543,112 @@ class AppCheckService(object):
                     if code != 200:
                         logger.error("save service check info env error {0}".format(msg))
 
+    @staticmethod
+    def _effective_check_ports(service: TenantServiceInfo, ports: Optional[list]) -> list:
+        normalized = []
+        if ports:
+            for port in ports:
+                protocol = port.get("protocol", "tcp")
+                if protocol not in ["tcp", "udp", "http"]:
+                    protocol = "tcp"
+                normalized.append({
+                    "container_port": int(port["container_port"]),
+                    "protocol": protocol,
+                })
+        elif service.service_source in [AppConstants.SOURCE_CODE, AppConstants.PACKAGE_BUILD]:
+            normalized.append({"container_port": 5000, "protocol": "http"})
+        return normalized
+
+    @staticmethod
+    def _cleanup_draft_port_artifacts(tenant: Tenants, service: TenantServiceInfo) -> None:
+        if getattr(service, "create_status", "") == "complete":
+            return
+        existing_ports = list(port_repo.get_service_ports(tenant.tenant_id, service.service_id) or [])
+        for existing_port in existing_ports:
+            env_var_repo.delete_service_env_by_port(tenant.tenant_id, service.service_id, existing_port.container_port)
+        domain_repo.delete_service_domain(service.service_id)
+        tcp_domain.delete_service_tcp_domain(service.service_id)
+        port_service.delete_service_port(tenant, service)
+
+    @staticmethod
+    def _port_signature(ports: list) -> set:
+        sig = set()
+        for item in ports or []:
+            if isinstance(item, dict):
+                port_num = int(item["container_port"])
+                proto = str(item.get("protocol") or "tcp").strip().lower() or "tcp"
+            else:
+                port_num = int(item.container_port)
+                proto = str(getattr(item, "protocol", "") or "tcp").strip().lower() or "tcp"
+            sig.add((port_num, proto))
+        return sig
+
+    def replace_service_check_ports(self, tenant: Tenants, service: TenantServiceInfo,
+                                    ports: Optional[list]) -> Optional[Tuple[int, str]]:
+        if not tenant or not service:
+            return None
+        if getattr(service, "create_status", "") == "complete":
+            return 200, "skipped"
+
+        recorded_auto = source_build_state_service.get_auto_ports(service)
+        current_ports = list(port_repo.get_service_ports(tenant.tenant_id, service.service_id) or [])
+        if recorded_auto is not None:
+            if self._port_signature(current_ports) != self._port_signature(recorded_auto):
+                logger.info("skip auto port replacement because user customized draft ports for service %s", service.service_id)
+                return 200, "preserved"
+
+        effective_ports = self._effective_check_ports(service, ports)
+        app = group_repo.get_by_service_id(tenant.tenant_id, service.service_id)
+        region_info = region_services.get_enterprise_region_by_region_name(
+            tenant.enterprise_id, service.service_region)  # type: ignore[arg-type]
+
+        with transaction.atomic():
+            self._cleanup_draft_port_artifacts(tenant, service)
+            for port in effective_ports:
+                container_port = int(port["container_port"])
+                protocol = port["protocol"]
+                k8s_name = service.k8s_component_name if getattr(service, "k8s_component_name", None) else None
+                code, msg, port_data = port_service.add_service_port(
+                    tenant, service, container_port, protocol,
+                    service.service_alias.upper() + str(container_port), True, True,
+                    k8s_service_name=k8s_name)
+                if code != 200 or port_data is None:
+                    status_code = code if isinstance(code, int) and 400 <= code < 600 else 500
+                    raise ServiceHandleException(
+                        msg="replace draft port failed: {0}".format(msg),
+                        msg_show=msg or "更新组件端口失败",
+                        status_code=status_code)
+                if not ports and container_port == 5000 and (service.language or "").strip().lower() == "php":
+                    env_code, env_msg, _ = env_var_service.add_service_env_var(
+                        tenant, service, 5000, "端口", "PORT", 5000, False, scope="outer")
+                    if env_code not in (200, 412):
+                        raise ServiceHandleException(
+                            msg="save php default PORT env failed: {0}".format(env_msg),
+                            msg_show=env_msg or "更新组件端口环境变量失败",
+                            status_code=500)
+                if region_info:
+                    open_result = port_service.defalut_open_outer(tenant, service, region_info, port_data, app)
+                    if isinstance(open_result, tuple) and len(open_result) >= 2 and open_result[0] != 200:
+                        err_code, err_msg = open_result[0], open_result[1]
+                        status_code = err_code if isinstance(err_code, int) and 400 <= err_code < 600 else 500
+                        raise ServiceHandleException(
+                            msg="open default outer port failed: {0}".format(err_msg),
+                            msg_show=str(err_msg) or "创建默认访问地址失败",
+                            status_code=status_code)
+            source_build_state_service.save_auto_ports(service, effective_ports)
+        return 200, "success"
+
     def __save_port(self, tenant: Tenants, service: TenantServiceInfo,
                     ports: Optional[list]) -> Optional[Tuple[int, str]]:
         app = group_repo.get_by_service_id(tenant.tenant_id, service.service_id)
         if not tenant or not service:
             return None
         if ports:
-            # delete ports before add
-            port_service.delete_service_port(tenant, service)
+            # delete ports (and stale draft domains/port envs) before add
+            if getattr(service, "create_status", "") != "complete":
+                self._cleanup_draft_port_artifacts(tenant, service)
+            else:
+                port_service.delete_service_port(tenant, service)
             # NOTE: enterprise_id is a null=True CharField (str | None); callee expects
             # str. Runtime value defaults to "" (set on tenant creation).
             region_info = region_services.get_enterprise_region_by_region_name(
@@ -561,7 +668,10 @@ class AppCheckService(object):
                     logger.error("defalut_open_outer failed: {0}".format(e))
         else:
             if service.service_source in [AppConstants.SOURCE_CODE, AppConstants.PACKAGE_BUILD]:
-                port_service.delete_service_port(tenant, service)
+                if getattr(service, "create_status", "") != "complete":
+                    self._cleanup_draft_port_artifacts(tenant, service)
+                else:
+                    port_service.delete_service_port(tenant, service)
                 _, _, t_port = port_service.add_service_port(tenant, service, 5000, "http",
                                                              service.service_alias.upper() + str(5000), True, True)
                 if (service.language or "").strip().lower() == "php":

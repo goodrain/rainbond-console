@@ -433,8 +433,10 @@ class BaseService(object):
             if bean.get("build_strategy") == "cnb":
                 cnb_version_policy, cnb_unavailable_reason = self._get_cnb_version_policy_optional(tenant, service)
                 if not cnb_unavailable_reason:
+                    # Reading build info must not silently mutate saved component
+                    # build envs; saving and building persist reconciled values.
                     build_env_dict = self.reconcile_cnb_build_envs(
-                        tenant, service, build_env_dict, cnb_version_policy, validate=False, persist=True)
+                        tenant, service, build_env_dict, cnb_version_policy, validate=False, persist=False)
                     bean["build_env_dict"] = build_env_dict
             if cnb_version_policy:
                 bean["cnb_version_policy"] = cnb_version_policy

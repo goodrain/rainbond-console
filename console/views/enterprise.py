@@ -1119,6 +1119,15 @@ class EnterpriseRegionLangVersion(JWTAuthApiView):  # type: ignore[no-redef]  # 
         result = general_message(200, "success", "获取成功", list=data["list"])
         return Response(result, status=status.HTTP_200_OK)
 
+    @staticmethod
+    def _is_explicit_cnb_strategy(build_strategy: Any) -> bool:
+        return str(build_strategy or "").strip().lower() == "cnb"
+
+    @staticmethod
+    def _cnb_read_only_response() -> Response:
+        data = general_message(400, "cnb lang version read only", "CNB 构建语言版本由当前构建环境自动管理，为只读目录，不支持手动修改")
+        return Response(data, status=status.HTTP_400_BAD_REQUEST)
+
     def post(self, request: Request, enterprise_id: str, region_id: str, *args: Any, **kwargs: Any) -> Response:
         language = request.data.get(LANGUAGE, "")
         version = request.data.get(VERSION, "")
@@ -1126,6 +1135,8 @@ class EnterpriseRegionLangVersion(JWTAuthApiView):  # type: ignore[no-redef]  # 
         file_name = request.data.get(FILE_NAME, "")
         build_strategy = request.data.get("build_strategy", "slug")
         is_allowed = request.data.get("is_allowed", True)
+        if self._is_explicit_cnb_strategy(build_strategy):
+            return self._cnb_read_only_response()
         # 检查版本号格式是否正确
         if not region_lang_version.is_valid_version(version):
             data = general_message(400, "version format mistake", "版本号格式不正确")
@@ -1155,6 +1166,8 @@ class EnterpriseRegionLangVersion(JWTAuthApiView):  # type: ignore[no-redef]  # 
         show = request.data.get("show", True)
         build_strategy = request.data.get("build_strategy", None)
         is_allowed = request.data.get("is_allowed", None)
+        if self._is_explicit_cnb_strategy(build_strategy):
+            return self._cnb_read_only_response()
         region_lang_version.update_long_version(enterprise_id, region_id, language, version, show, first_choice, build_strategy,
                                                 is_allowed)
         result = general_message(200, "success", "更新成功")
@@ -1164,6 +1177,8 @@ class EnterpriseRegionLangVersion(JWTAuthApiView):  # type: ignore[no-redef]  # 
         language = request.data.get(LANGUAGE, "")
         version = request.data.get(VERSION, "")
         build_strategy = request.data.get("build_strategy", None)
+        if self._is_explicit_cnb_strategy(build_strategy):
+            return self._cnb_read_only_response()
         use_components = region_lang_version.delete_long_version(enterprise_id, region_id, language, version, build_strategy)
         if use_components:
             data = general_message(405, "version in use", "该版本在使用中，无法删除")

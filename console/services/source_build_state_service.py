@@ -7,7 +7,7 @@ from console.utils import cnb_build as cnb_build_utils
 from console.utils.source_build_state import (build_compile_env_payload, normalize_detected_languages,
                                               pick_preferred_language, read_compile_env_state,
                                               restore_language_snapshot, split_detected_languages,
-                                              update_language_snapshot)
+                                              update_auto_ports, update_language_snapshot)
 from www.models.main import TenantServiceEnv
 
 
@@ -105,11 +105,25 @@ class SourceBuildStateService(object):
         state = update_language_snapshot(state, "user_saved", effective_language, snapshot)
         self._write(service, current_compile_env, state, language=effective_language)
 
+    def get_auto_ports(self, service: Any) -> Optional[List[Dict[str, Any]]]:
+        _, _, state = self._read(service)
+        if "auto_ports" in state:
+            return list(state["auto_ports"])
+        return None
+
+    def save_auto_ports(self, service: Any, ports: List[Dict[str, Any]]) -> None:
+        _, current_compile_env, state = self._read(service)
+        state = update_auto_ports(state, ports)
+        self._write(service, current_compile_env, state, language=getattr(service, "language", "") or "")
+
     def save_detected_defaults(
         self,
         service: Any,
         detected_languages: Any,
         primary_snapshot: Optional[Dict[str, Any]] = None,
+        detected_ports: Optional[List[Dict[str, Any]]] = None,
+        dockerfile_ports: Optional[Dict[str, List[Dict[str, Any]]]] = None,
+        auto_ports: Optional[List[Dict[str, Any]]] = None,
     ) -> None:
         ordered_languages: List[str] = split_detected_languages(normalize_detected_languages(detected_languages))
         preferred_language: str = pick_preferred_language(detected_languages)
@@ -125,26 +139,41 @@ class SourceBuildStateService(object):
             current_compile_env["language"] = preferred_language
 
         if preferred_language:
+            preferred_snapshot = dict(
+                primary_snapshot or self.build_snapshot(
+                    service, preferred_language, compile_env_payload=current_compile_env))
+            if detected_ports is not None:
+                preferred_snapshot["ports"] = list(detected_ports)
+            if preferred_language.lower() == "dockerfile" and isinstance(dockerfile_ports, dict):
+                preferred_snapshot["dockerfile_ports"] = dict(dockerfile_ports)
             state = update_language_snapshot(
                 state,
                 "detected_defaults",
                 preferred_language,
-                primary_snapshot or self.build_snapshot(
-                    service, preferred_language, compile_env_payload=current_compile_env))
+                preferred_snapshot)
 
         for language in ordered_languages:
             if language == preferred_language:
                 continue
+            candidate_snapshot: Dict[str, Any] = {
+                "compile_env": self._default_compile_env(language),
+                "build_env_dict": {},
+                "build_strategy": self._resolve_lang_update_build_strategy(language, ""),
+                "cmd": "" if language.lower() == "dockerfile" else "start web",
+            }
+            if language.lower() == "dockerfile" and isinstance(dockerfile_ports, dict):
+                candidate_snapshot["dockerfile_ports"] = dict(dockerfile_ports)
+                if len(dockerfile_ports) == 1:
+                    first_key = next(iter(dockerfile_ports))
+                    candidate_snapshot["ports"] = list(dockerfile_ports[first_key])
             state = update_language_snapshot(
                 state,
                 "detected_defaults",
                 language,
-                {
-                    "compile_env": self._default_compile_env(language),
-                    "build_env_dict": {},
-                    "build_strategy": self._resolve_lang_update_build_strategy(language, ""),
-                    "cmd": "" if language.lower() == "dockerfile" else "start web",
-                })
+                candidate_snapshot)
+
+        if auto_ports is not None:
+            state = update_auto_ports(state, auto_ports)
 
         self._write(service, current_compile_env, state, language=preferred_language or ordered_languages[0])
 
