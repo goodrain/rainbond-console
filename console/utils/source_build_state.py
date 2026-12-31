@@ -55,6 +55,37 @@ def _clone_dict(value):
     return copy.deepcopy(value)
 
 
+def _normalize_port_list(ports):
+    if not isinstance(ports, (list, tuple)):
+        return []
+    normalized = []
+    for item in ports:
+        if not isinstance(item, dict):
+            continue
+        raw_port = item.get("container_port")
+        try:
+            port_num = int(raw_port)
+        except (TypeError, ValueError):
+            continue
+        if port_num <= 0:
+            continue
+        protocol = str(item.get("protocol") or "tcp").strip().lower() or "tcp"
+        normalized.append({"container_port": port_num, "protocol": protocol})
+    return normalized
+
+
+def _normalize_dockerfile_ports(dockerfile_ports):
+    if not isinstance(dockerfile_ports, dict):
+        return {}
+    normalized = {}
+    for df_path, ports in dockerfile_ports.items():
+        key = str(df_path or "").strip()
+        if not key or not isinstance(ports, (list, tuple)):
+            continue
+        normalized[key] = _normalize_port_list(ports)
+    return normalized
+
+
 def _normalize_language_snapshot(snapshot):
     snapshot = _clone_dict(snapshot)
     compile_env = _clone_dict(snapshot.get("compile_env"))
@@ -67,6 +98,10 @@ def _normalize_language_snapshot(snapshot):
         normalized["build_strategy"] = snapshot.get("build_strategy", "") or ""
     if "cmd" in snapshot:
         normalized["cmd"] = snapshot.get("cmd", "") or ""
+    if "ports" in snapshot and isinstance(snapshot.get("ports"), (list, tuple)):
+        normalized["ports"] = _normalize_port_list(snapshot.get("ports"))
+    if "dockerfile_ports" in snapshot and isinstance(snapshot.get("dockerfile_ports"), dict):
+        normalized["dockerfile_ports"] = _normalize_dockerfile_ports(snapshot.get("dockerfile_ports"))
     return normalized
 
 
@@ -85,6 +120,8 @@ def _normalize_state(state):
             if not key:
                 continue
             normalized[bucket][key] = _normalize_language_snapshot(snapshot)
+    if "auto_ports" in state and isinstance(state.get("auto_ports"), (list, tuple)):
+        normalized["auto_ports"] = _normalize_port_list(state.get("auto_ports"))
     return normalized
 
 
@@ -114,9 +151,15 @@ def build_compile_env_payload(compile_env, state):
             payload[key] = copy.deepcopy(compile_env[key])
 
     normalized_state = _normalize_state(state)
-    if normalized_state["detected_defaults"] or normalized_state["user_saved"]:
+    if normalized_state["detected_defaults"] or normalized_state["user_saved"] or "auto_ports" in normalized_state:
         payload[STATE_KEY] = normalized_state
     return payload
+
+
+def update_auto_ports(state, ports):
+    normalized = _normalize_state(state)
+    normalized["auto_ports"] = _normalize_port_list(ports)
+    return normalized
 
 
 def update_language_snapshot(state, bucket, language, snapshot):
@@ -153,9 +196,18 @@ def restore_language_snapshot(state, target_language, fallback_compile_env=None)
     else:
         cmd = detected.get("cmd", "") or ""
 
-    return {
+    result = {
         "compile_env": compile_env,
         "build_env_dict": build_env_dict,
         "build_strategy": build_strategy,
         "cmd": cmd,
     }
+    if "ports" in user_saved:
+        result["ports"] = copy.deepcopy(user_saved.get("ports", []))
+    elif "ports" in detected:
+        result["ports"] = copy.deepcopy(detected.get("ports", []))
+    if "dockerfile_ports" in user_saved:
+        result["dockerfile_ports"] = copy.deepcopy(user_saved.get("dockerfile_ports", {}))
+    elif "dockerfile_ports" in detected:
+        result["dockerfile_ports"] = copy.deepcopy(detected.get("dockerfile_ports", {}))
+    return result

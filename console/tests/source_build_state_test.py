@@ -2,7 +2,8 @@ from unittest import TestCase
 
 from console.utils.source_build_state import (build_compile_env_payload, is_java_maven_language,
                                               normalize_detected_languages, pick_preferred_language,
-                                              read_compile_env_state, restore_language_snapshot)
+                                              read_compile_env_state, restore_language_snapshot,
+                                              update_auto_ports)
 
 
 class SourceBuildStateTests(TestCase):
@@ -95,3 +96,47 @@ class SourceBuildStateTests(TestCase):
         self.assertEqual(parsed_compile_env["language"], "Java-maven")
         self.assertEqual(parsed_compile_env["runtimes"], "17")
         self.assertIn("Java-maven", parsed_state["detected_defaults"])
+
+    def test_restore_language_snapshot_preserves_detected_ports_and_dockerfile_ports(self):
+        state = {
+            "detected_defaults": {
+                "static": {
+                    "compile_env": {"language": "static"},
+                    "build_env_dict": {},
+                    "build_strategy": "cnb",
+                    "cmd": "",
+                    "ports": [{"container_port": 8080, "protocol": "http"}],
+                },
+                "dockerfile": {
+                    "compile_env": {"language": "dockerfile"},
+                    "build_env_dict": {},
+                    "build_strategy": "",
+                    "cmd": "",
+                    "ports": [{"container_port": 80, "protocol": "http"}],
+                    "dockerfile_ports": {
+                        "Dockerfile": [{"container_port": 80, "protocol": "http"}],
+                        "docker/Dockerfile.alt": [{"container_port": 9000, "protocol": "http"}],
+                    },
+                },
+            }
+        }
+        payload = build_compile_env_payload({"language": "static"}, state)
+        _, parsed_state = read_compile_env_state(payload)
+
+        restored_df = restore_language_snapshot(parsed_state, "dockerfile", fallback_compile_env={"language": "dockerfile"})
+        self.assertEqual(restored_df["ports"], [{"container_port": 80, "protocol": "http"}])
+        self.assertEqual(restored_df["dockerfile_ports"]["docker/Dockerfile.alt"], [{"container_port": 9000, "protocol": "http"}])
+
+        restored_static = restore_language_snapshot(parsed_state, "static", fallback_compile_env={"language": "static"})
+        self.assertEqual(restored_static["ports"], [{"container_port": 8080, "protocol": "http"}])
+
+    def test_auto_ports_round_trip_in_compile_env_state(self):
+        state = update_auto_ports({}, [{"container_port": 8080, "protocol": "http"}])
+        payload = build_compile_env_payload({"language": "static"}, state)
+        _, parsed_state = read_compile_env_state(payload)
+        self.assertEqual(parsed_state["auto_ports"], [{"container_port": 8080, "protocol": "http"}])
+
+        cleared = update_auto_ports(parsed_state, [])
+        payload_cleared = build_compile_env_payload({"language": "dockerfile"}, cleared)
+        _, parsed_cleared = read_compile_env_state(payload_cleared)
+        self.assertEqual(parsed_cleared["auto_ports"], [])

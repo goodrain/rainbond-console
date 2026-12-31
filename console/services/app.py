@@ -93,14 +93,58 @@ class AppService(object):
         },
     }
 
-    def is_k8s_component_name_duplicate(self, app_id: str, k8s_component_name: str, component_id: str = "") -> bool:
+    INCOMPLETE_DRAFT_EXPIRE_SECONDS = 1800
+
+    @classmethod
+    def _is_reclaimable_draft(cls, component: Any) -> bool:
+        create_status = getattr(component, "create_status", None)
+        if not isinstance(create_status, str) or not create_status or create_status == "complete":
+            return False
+        if create_status == "check_failed":
+            return True
+        create_time = getattr(component, "create_time", None)
+        if isinstance(create_time, datetime.datetime):
+            now = datetime.datetime.now(create_time.tzinfo) if create_time.tzinfo else datetime.datetime.now()
+            return (now - create_time).total_seconds() >= cls.INCOMPLETE_DRAFT_EXPIRE_SECONDS
+        return False
+
+    @staticmethod
+    def _cleanup_reclaimable_draft_resources(component: Any) -> None:
+        tenant_id = getattr(component, "tenant_id", "")
+        service_id = getattr(component, "service_id", "")
+        if not service_id:
+            return
+        try:
+            if tenant_id:
+                existing_ports = list(port_repo.get_service_ports(tenant_id, service_id) or [])
+                for existing_port in existing_ports:
+                    env_var_repo.delete_service_env_by_port(tenant_id, service_id, existing_port.container_port)
+                port_repo.delete_service_port(tenant_id, service_id)
+            http_rule_repo.delete_service_domain(service_id)
+            tcp_domain.delete_service_tcp_domain(service_id)
+        except Exception as e:
+            logger.warning("cleanup reclaimable draft resources for %s failed: %s", service_id, e)
+
+    def is_k8s_component_name_duplicate(self,
+                                        app_id: str,
+                                        k8s_component_name: str,
+                                        component_id: str = "",
+                                        include_active_drafts: bool = True) -> bool:
         components: Any = []
         component_ids = service_group_relation_repo.get_components_by_app_id(app_id).values_list("service_id")
         if len(component_ids) > 0:
             components = service_repo.list_by_ids(component_ids)
         for component in components:
-            if component.k8s_component_name == k8s_component_name and component.service_id != component_id:
-                return True
+            if component.k8s_component_name != k8s_component_name or component.service_id == component_id:
+                continue
+            create_status = getattr(component, "create_status", None)
+            if isinstance(create_status, str) and create_status and create_status != "complete":
+                if self._is_reclaimable_draft(component):
+                    self._cleanup_reclaimable_draft_resources(component)
+                    continue
+                if not include_active_drafts:
+                    continue
+            return True
         return False
 
     def check_service_cname(self, tenant: Tenants, service_cname: str, region: str) -> Tuple[bool, str]:
@@ -1016,6 +1060,13 @@ class AppService(object):
             )
             region_api.update_service(service.service_region, tenant.tenant_name, service.service_alias, data)
         else:
+            if app_id and service.k8s_component_name and self.is_k8s_component_name_duplicate(
+                    app_id, service.k8s_component_name, service.service_id, include_active_drafts=False):
+                raise ServiceHandleException(
+                    msg="k8s component name exists",
+                    msg_show="组件英文名已存在，请修改组件英文名后重试",
+                    status_code=400,
+                    error_code=20802)
             # Create in region and let region persist the current k8s attrs in the same request.
             region_api.create_service(service.service_region, tenant.tenant_name, data)
         # Legacy fallback: if the payload had no attrs, keep the old sync path.
