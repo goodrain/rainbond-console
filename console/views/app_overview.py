@@ -779,7 +779,8 @@ class BuildSourceinfo(AppBaseView):
         """
         try:
             image = request.data.get("image", None)
-            cmd = request.data.get("cmd", None)
+            has_cmd = "cmd" in request.data
+            cmd = request.data.get("cmd", None) if has_cmd else self.service.cmd
             service_source = request.data.get("service_source")
             git_url = request.data.get("git_url", None)
             code_version = request.data.get("code_version", None)
@@ -873,7 +874,8 @@ class BuildSourceinfo(AppBaseView):
                         image = image + ":" + version
                     self.service.image = image
                     self.service.version = version
-                self.service.cmd = cmd
+                if has_cmd:
+                    self.service.cmd = cmd or ""
                 self.server_type = server_type
                 self.service.git_url = ""
                 self.service.code_from = "image_manual"
