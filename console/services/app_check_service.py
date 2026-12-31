@@ -4,6 +4,7 @@
 """
 import json
 import logging
+import shlex
 from typing import Any, Dict, Optional, Tuple
 
 import yaml
@@ -438,6 +439,25 @@ class AppCheckService(object):
                     if code != 200:
                         logger.error("save service check info env error {0}".format(msg))
 
+    @staticmethod
+    def _is_image_command_source(service: TenantServiceInfo) -> bool:
+        return getattr(service, "service_source", "") in (
+            AppConstants.DOCKER_RUN,
+            AppConstants.DOCKER_IMAGE,
+            AppConstants.DOCKER_COMPOSE,
+        )
+
+    @staticmethod
+    def _format_shell_tokens(tokens: Any) -> str:
+        if isinstance(tokens, str):
+            return tokens.strip()
+        if not isinstance(tokens, (list, tuple)):
+            return ""
+        parts = [str(item) for item in tokens if item is not None and str(item) != ""]
+        if not parts:
+            return ""
+        return " ".join(shlex.quote(part) for part in parts)
+
     def save_service_info(self, tenant: Tenants, service: TenantServiceInfo, check_service_info: dict) -> None:
         service_info = check_service_info
         logger.info("[compose-debug] save_service_info called for service={0}, all keys={1}".format(
@@ -453,11 +473,19 @@ class AppCheckService(object):
         logger.debug("save svc extend_method {0}".format(
             service_info.get("service_type", ComponentType.stateless_multiple.value)))
         service.extend_method = service_info.get("service_type", ComponentType.stateless_multiple.value)
+        is_image_source = self._is_image_command_source(service)
         args = service_info.get("args", None)
         logger.info("[compose-debug] service={0}, args={1}".format(service.service_cname, args))
-        if args:
+        if is_image_source:
+            # Image-based components use K8s attributes (cmd/args/workingDir) as
+            # the single source of truth; never dual-write legacy service.cmd.
+            service.cmd = ""
+            if args:
+                self.__save_k8s_attribute(tenant, service, "args", args, save_type="yaml")
+            else:
+                self.__delete_k8s_attribute(service, "args")
+        elif args:
             service.cmd = " ".join(args)
-            self.__save_k8s_attribute(tenant, service, "args", args, save_type="yaml")
         else:
             service.cmd = ""
         image = service_info.get("image", None)
@@ -485,16 +513,20 @@ class AppCheckService(object):
             auto_ports=effective_auto_ports)
         self.__save_port(tenant, service, ports)
         self.__save_volume(tenant, service, volumes)
-        # save compose entrypoint as K8s command via ComponentK8sAttribute
+        # save entrypoint as K8s command via ComponentK8sAttribute
         command = service_info.get("command", None)
         logger.info("[compose-debug] service={0}, command={1}".format(service.service_cname, command))
         if command:
             self.__save_k8s_command(tenant, service, command)
+        elif is_image_source:
+            self.__delete_k8s_attribute(service, "cmd")
         # save working_dir as K8s workingDir via ComponentK8sAttribute
         working_dir = service_info.get("working_dir", "")
         logger.info("[compose-debug] service={0}, working_dir={1}".format(service.service_cname, working_dir))
         if working_dir:
             self.__save_k8s_attribute(tenant, service, "workingDir", working_dir, save_type="string")
+        elif is_image_source:
+            self.__delete_k8s_attribute(service, "workingDir")
 
     def __save_compile_env(self, tenant: Tenants, service: TenantServiceInfo, language: str) -> None:
         # 删除原有 compile env
@@ -712,8 +744,21 @@ class AppCheckService(object):
                         logger.warning("Volume Path {0} error".format(volume["volume_path"]))
 
     def __save_k8s_command(self, tenant: Tenants, service: TenantServiceInfo, command: Any) -> None:
-        """Save compose entrypoint as K8s command via ComponentK8sAttribute."""
+        """Save entrypoint as K8s command via ComponentK8sAttribute."""
         self.__save_k8s_attribute(tenant, service, "cmd", command, save_type="yaml")
+
+    def __delete_k8s_attribute(self, service: TenantServiceInfo, name: str) -> None:
+        """Remove a stale K8s attribute from console DB when re-detection omits it."""
+        reject_private_vm_attribute(name)
+        try:
+            existing = k8s_attribute_repo.get_by_component_id_name(service.service_id, name)
+            if existing.exists():
+                k8s_attribute_repo.delete(service.service_id, name)
+                logger.info("[compose-debug] deleted stale k8s attribute {0} for service {1}".format(
+                    name, service.service_id))
+        except Exception as e:
+            logger.error("[compose-debug] delete K8s attribute {0} for service {1} FAILED: {2}".format(
+                name, service.service_id, e))
 
     def __serialize_k8s_sequence_attribute(self, value: Any) -> str:
         if isinstance(value, str):
@@ -819,8 +864,17 @@ class AppCheckService(object):
             }
         elif service.service_source == AppConstants.DOCKER_RUN or service.service_source == AppConstants.DOCKER_IMAGE:
             service_code_from = {"type": "source_from", "key": "镜像名称", "value": service.image}
-            if service.cmd:
+            command_text = self._format_shell_tokens(service_info.get("command"))
+            args_text = self._format_shell_tokens(service_info.get("args"))
+            working_dir = (service_info.get("working_dir") or "").strip()
+            if command_text:
+                service_attr_list.append({"type": "source_from", "key": "镜像入口命令", "value": command_text})
+            if args_text:
+                service_attr_list.append({"type": "source_from", "key": "镜像启动命令", "value": args_text})
+            elif not command_text and service.cmd:
                 service_attr_list.append({"type": "source_from", "key": "镜像启动命令", "value": service.cmd})
+            if working_dir:
+                service_attr_list.append({"type": "source_from", "key": "工作目录", "value": working_dir})
         elif service.service_source == AppConstants.PACKAGE_BUILD:
             service_code_from = {"type": "source_from", "key": "源码信息", "value": "本地文件"}
             service_language = {

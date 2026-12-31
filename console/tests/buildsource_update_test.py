@@ -144,3 +144,10 @@ class BuildSourceUpdateTests(TestCase):
         self.assertEqual(result.service.server_type, "svn")
         self.assertEqual(result.view.server_type, " \t ")
         result.scope["get_oauth_instance"].assert_not_called()
+
+
+    def test_docker_run_update_without_cmd_does_not_overwrite_existing_cmd_with_none(self):
+        result = self.update_source(requested=MISSING, existing="", service_source="docker_run")
+        self.assertEqual(result.response.status_code, 200)
+        self.assertEqual(result.service.service_source, "docker_image")
+        self.assertEqual(result.service.cmd, "")
