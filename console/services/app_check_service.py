@@ -227,6 +227,9 @@ class AppCheckService(object):
         body["password"] = password
         body["source_body"] = source_body
         body["namespace"] = tenant.namespace
+        service_arch = (getattr(service, "arch", "") or "").strip()
+        if service_arch:
+            body["arch"] = service_arch
         res, body = region_api.service_source_check(service.service_region, tenant.tenant_name, body)
         # NOTE: service_source_check returns Optional[dict]; success path always
         # yields a body. Invariant assumed (region returns 200 -> non-None body).

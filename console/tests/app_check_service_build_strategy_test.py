@@ -370,6 +370,34 @@ class AppCheckServiceBuildStrategyTests(TestCase):
         source_body = args[2]["source_body"]
         self.assertIn('"build_strategy": ""', source_body)
 
+    @patch.object(app_check_service_module, "service_source_repo")
+    @patch.object(app_check_service_module, "region_api")
+    def test_check_service_forwards_component_arch_for_docker_image(self, region_api, service_source_repo):
+        service = DummyService()
+        service.service_source = "docker_image"
+        service.docker_cmd = "m.daocloud.io/docker.io/arm64v8/nginx:alpine"
+        service.arch = "amd64"
+        region_api.service_source_check.return_value = (
+            None,
+            {
+                "bean": {
+                    "check_uuid": "chk-arch",
+                    "event_id": "evt-arch"
+                }
+            },
+        )
+        service_source_repo.get_service_source.return_value = None
+
+        code, msg, _ = self.service_helper.check_service(self.tenant, service, False, "evt-arch", user=Mock(user_id="u-1"))
+
+        self.assertEqual(code, 200)
+        self.assertEqual(msg, "success")
+        args, _ = region_api.service_source_check.call_args
+        request_body = args[2]
+        self.assertEqual(request_body.get("arch"), "amd64")
+        self.assertEqual(request_body.get("source_type"), "docker-run")
+        self.assertEqual(request_body.get("source_body"), "m.daocloud.io/docker.io/arm64v8/nginx:alpine")
+
     @patch.object(app_check_service_module, "env_var_service")
     @patch.object(app_check_service_module, "domain_service", create=True)
     @patch.object(app_check_service_module, "region_services")
