@@ -129,3 +129,60 @@ class UploadLongVersionProxyViewTests(TestCase):
         response = enterprise.UploadLongVersion.as_view()(request)
 
         self.assertEqual(response.status_code, 200)
+
+
+class EnterpriseRegionLangVersionReadOnlyCNBTests(TestCase):
+    def setUp(self):
+        self.factory = APIRequestFactory()
+        self.view = enterprise.EnterpriseRegionLangVersion()
+
+    def test_explicit_cnb_writes_are_rejected_as_read_only(self):
+        cases = [
+            ("post", self.factory.post, {
+                "language": "golang",
+                "version": "1.26",
+                "event_id": "evt-1",
+                "file_name": "go1.26.tar.gz",
+                "build_strategy": "cnb",
+            }),
+            ("put", self.factory.put, {
+                "language": "golang",
+                "version": "1.26",
+                "show": False,
+                "first_choice": False,
+                "build_strategy": "cnb",
+                "is_allowed": False,
+            }),
+            ("delete", self.factory.delete, {
+                "language": "golang",
+                "version": "1.26",
+                "build_strategy": "cnb",
+            }),
+        ]
+        with (
+                mock.patch.object(enterprise.region_lang_version, "create_long_version") as create_mock,
+                mock.patch.object(enterprise.region_lang_version, "update_long_version") as update_mock,
+                mock.patch.object(enterprise.region_lang_version, "delete_long_version") as delete_mock,
+        ):
+            for method_name, builder, payload in cases:
+                with self.subTest(method=method_name):
+                    req = self.view.initialize_request(
+                        builder("/console/enterprise/eid-1/regions/reg-1/lang_version", payload, format="json"))
+                    resp = getattr(self.view, method_name)(req, "eid-1", "reg-1")
+                    self.assertEqual(resp.status_code, 400)
+                    self.assertIn("只读", resp.data["msg_show"])
+            create_mock.assert_not_called()
+            update_mock.assert_not_called()
+            delete_mock.assert_not_called()
+
+    def test_default_slug_update_still_delegates_to_region(self):
+        with mock.patch.object(enterprise.region_lang_version, "update_long_version") as update_mock:
+            req = self.view.initialize_request(
+                self.factory.put(
+                    "/console/enterprise/eid-1/regions/reg-1/lang_version",
+                    {"language": "python", "version": "python-3.6.15", "show": True, "first_choice": True},
+                    format="json",
+                ))
+            resp = self.view.put(req, "eid-1", "reg-1")
+            self.assertEqual(resp.status_code, 200)
+            update_mock.assert_called_once_with("eid-1", "reg-1", "python", "python-3.6.15", True, True, None, None)
