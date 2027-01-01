@@ -1753,9 +1753,11 @@ urlpatterns = [
     # 修改部署密钥
     re_path(r"^teams/(?P<tenantName>[\w\-]+)/apps/(?P<serviceAlias>[\w\-]+)/webhooks/updatekey$", UpdateSecretKey.as_view()),
     # 修改镜像源
-    re_path(r'^teams/(?P<tenantName>[\w\-]+)/apps/(?P<serviceAlias>[\w\-]+)/image', ImageAppView.as_view()),
+    re_path(r'^teams/(?P<tenantName>[\w\-]+)/apps/(?P<serviceAlias>[\w\-]+)/image',
+            ImageAppView.as_view(), perms.APP_OVERVIEW_BUILD_SOURCE),
     # 查询构建源
-    re_path(r'^teams/(?P<tenantName>[\w\-]+)/apps/(?P<serviceAlias>[\w\-]+)/buildsource$', BuildSourceinfo.as_view()),
+    re_path(r'^teams/(?P<tenantName>[\w\-]+)/apps/(?P<serviceAlias>[\w\-]+)/buildsource$',
+            BuildSourceinfo.as_view(), perms.APP_OVERVIEW_BUILD_SOURCE),
     # job、cronjob策略配置
     re_path(r'^teams/(?P<tenantName>[\w\-]+)/apps/(?P<serviceAlias>[\w\-]+)/job_strategy$', JobStrategy.as_view()),
     # 文件上传下载

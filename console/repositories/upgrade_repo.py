@@ -28,7 +28,19 @@ class UpgradeRepo(object):
             q &= Q(upgrade_group_id=upgrade_group_id)
         if record_type:
             q &= Q(record_type=record_type)
-        return AppUpgradeRecord.objects.filter(q).order_by("-update_time").first()
+        return AppUpgradeRecord.objects.filter(q).order_by("-update_time", "-ID").first()
+
+    @staticmethod
+    def get_active_upgrade_record(tenant_id: str, app_id: Any,
+                                  upgrade_group_id: Optional[Any] = None) -> Optional[AppUpgradeRecord]:
+        q = Q(
+            tenant_id=tenant_id,
+            group_id=app_id,
+            status__in=[UpgradeStatus.UPGRADING.value, UpgradeStatus.ROLLING.value],
+        )
+        if upgrade_group_id:
+            q &= Q(upgrade_group_id=upgrade_group_id)
+        return AppUpgradeRecord.objects.filter(q).order_by("-ID").first()
 
     def create_service_upgrade_record(self,
                                       app_upgrade_record: AppUpgradeRecord,

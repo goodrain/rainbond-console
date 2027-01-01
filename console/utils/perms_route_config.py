@@ -294,6 +294,22 @@ APP_OVERVIEW_SOURCE = {
         }
     }
 }
+APP_OVERVIEW_BUILD_SOURCE = {
+    "__message": {
+        "get": {
+            "perms": [300002]
+        },
+        "post": {
+            "perms": [300021]
+        },
+        "put": {
+            "perms": [300021]
+        },
+        "delete": {
+            "perms": [300021]
+        }
+    }
+}
 APP_OVERVIEW_OTHER_SETTING = {
     "__message": {
         "get": {

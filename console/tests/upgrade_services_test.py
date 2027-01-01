@@ -275,6 +275,7 @@ class RBDPluginLifecycleReconciliationTests(TestCase):
 
         with patch.object(upgrade_services_module.tenant_service_group_repo, "get_component_group",
                           return_value=self.component_group), \
+                patch.object(self.service, "_ensure_no_active_operation"), \
                 patch.object(self.service, "_app_template_source", return_value=self.source), \
                 patch.object(self.service, "_app_template", return_value=self.target_template), \
                 patch.object(upgrade_services_module, "AppUpgrade", return_value=app_upgrade), \
@@ -300,6 +301,7 @@ class RBDPluginLifecycleReconciliationTests(TestCase):
 
         with patch.object(upgrade_services_module.tenant_service_group_repo, "get_component_group",
                           return_value=self.component_group), \
+                patch.object(self.service, "_ensure_no_active_operation"), \
                 patch.object(self.service, "_app_template_source", return_value=self.source), \
                 patch.object(self.service, "_app_template", return_value=self.target_template), \
                 patch.object(upgrade_services_module, "AppUpgrade", return_value=app_upgrade), \
@@ -325,6 +327,7 @@ class RBDPluginLifecycleReconciliationTests(TestCase):
 
         with patch.object(upgrade_services_module.tenant_service_group_repo, "get_component_group",
                           return_value=self.component_group), \
+                patch.object(self.service, "_ensure_no_active_operation"), \
                 patch.object(self.service, "_app_template_source", return_value=self.source), \
                 patch.object(self.service, "_app_template", return_value=self.target_template), \
                 patch.object(upgrade_services_module, "AppUpgrade", return_value=app_upgrade), \
@@ -403,6 +406,7 @@ class RBDPluginLifecycleReconciliationTests(TestCase):
 
         with patch.object(upgrade_services_module.tenant_service_group_repo, "get_component_group",
                           return_value=self.component_group), \
+                patch.object(self.service, "_ensure_no_active_operation"), \
                 patch.object(self.service, "_app_template_source", return_value=self.source) as template_source, \
                 patch.object(self.service, "_app_template", return_value=self.target_template) as load_template, \
                 patch.object(upgrade_services_module, "AppRestore", return_value=app_restore), \
@@ -435,6 +439,7 @@ class RBDPluginLifecycleReconciliationTests(TestCase):
 
         with patch.object(upgrade_services_module.tenant_service_group_repo, "get_component_group",
                           return_value=self.component_group), \
+                patch.object(self.service, "_ensure_no_active_operation"), \
                 patch.object(self.service, "_app_template_source", return_value=self.source), \
                 patch.object(self.service, "_app_template", return_value=self.target_template), \
                 patch.object(upgrade_services_module, "AppRestore", return_value=app_restore), \
@@ -444,3 +449,55 @@ class RBDPluginLifecycleReconciliationTests(TestCase):
                     self.tenant, self.region, self.user, self.app, record)
 
         reconcile.assert_not_called()
+
+
+class UpgradeRollbackConcurrencyGuardTests(TestCase):
+    def setUp(self):
+        self.service = UpgradeService()
+        self.tenant = SimpleNamespace(tenant_id="tenant-1", tenant_name="team-a")
+        self.app = SimpleNamespace(ID=232, app_id=232, app_name="demo", region_name="rainbond")
+
+    def test_active_rollback_blocks_new_upgrade_record_with_409(self):
+        rolling_record = SimpleNamespace(
+            ID=80,
+            status=UpgradeStatus.ROLLING.value,
+            record_type=AppUpgradeRecordType.ROLLBACK.value,
+            is_finished=lambda: False,
+        )
+        with patch.object(upgrade_services_module.upgrade_repo, "get_active_upgrade_record", return_value=rolling_record), \
+                patch.object(self.service, "sync_record"):
+            with self.assertRaises(ServiceHandleException) as ctx:
+                self.service._ensure_no_active_operation(self.tenant, self.app, 81, allow_draft_record=False)
+        self.assertEqual(ctx.exception.status_code, 409)
+
+    def test_completed_rollback_event_with_pending_runtime_rollout_still_blocks_upgrade(self):
+        finished_rollback = SimpleNamespace(
+            ID=80,
+            status=UpgradeStatus.ROLLBACK.value,
+            record_type=AppUpgradeRecordType.ROLLBACK.value,
+            is_finished=lambda: True,
+        )
+        with patch.object(upgrade_services_module.upgrade_repo, "get_active_upgrade_record", return_value=None), \
+                patch.object(upgrade_services_module.upgrade_repo, "get_last_upgrade_record", return_value=finished_rollback), \
+                patch.object(self.service, "_record_runtime_state", return_value={"status": "pending", "components": []}):
+            with self.assertRaises(ServiceHandleException) as ctx:
+                self.service._ensure_no_active_operation(self.tenant, self.app, 81, allow_draft_record=False)
+        self.assertEqual(ctx.exception.status_code, 409)
+
+    def test_ready_runtime_rollout_allows_new_upgrade_record(self):
+        finished_rollback = SimpleNamespace(
+            ID=80,
+            status=UpgradeStatus.ROLLBACK.value,
+            record_type=AppUpgradeRecordType.ROLLBACK.value,
+            is_finished=lambda: True,
+        )
+        with patch.object(upgrade_services_module.upgrade_repo, "get_active_upgrade_record", return_value=None), \
+                patch.object(upgrade_services_module.upgrade_repo, "get_last_upgrade_record", return_value=finished_rollback), \
+                patch.object(self.service, "_record_runtime_state", return_value={"status": "ready", "components": []}):
+            self.service._ensure_no_active_operation(self.tenant, self.app, 81, allow_draft_record=False)
+
+    def test_sync_unfinished_records_calls_is_finished_method(self):
+        unfinished = SimpleNamespace(ID=80, is_finished=lambda: False)
+        with patch.object(self.service, "sync_record") as sync_record:
+            self.service.sync_unfinished_records("team-a", "rainbond", [unfinished])
+        sync_record.assert_called_once_with("team-a", "rainbond", unfinished)

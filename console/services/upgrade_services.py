@@ -82,6 +82,7 @@ class UpgradeService(object):
         """
         if not record.can_upgrade():
             raise ErrAppUpgradeWrongStatus
+        self._ensure_no_active_operation(tenant, app, record.upgrade_group_id, exclude_record_id=record.ID)
         # NOTE: upgrade_group_id is an int FK column passed to a str-typed repo
         # param (runtime-safe; repo coerces to lookup value).
         component_group = tenant_service_group_repo.get_component_group(
@@ -155,6 +156,7 @@ class UpgradeService(object):
                 record: AppUpgradeRecord) -> Tuple[dict, str]:
         if not record.can_rollback():
             raise ErrAppUpgradeRecordCanNotRollback
+        self._ensure_no_active_operation(tenant, app, record.upgrade_group_id)
 
         # NOTE: upgrade_group_id is an int FK column passed to a str-typed repo
         # param (runtime-safe).
@@ -250,8 +252,79 @@ class UpgradeService(object):
 
         return app_upgrade.app_property_changes, app_upgrade.changes()
 
-    @staticmethod
-    def get_latest_upgrade_record(tenant: Tenants,
+    def _record_runtime_state(self, tenant_name: str, region_name: str, record: AppUpgradeRecord) -> dict:
+        component_records = [item.to_dict() for item in component_upgrade_record_repo.list_by_app_record_id(record.ID)]
+        return self.get_upgrade_runtime_state(tenant_name, region_name, record, component_records)
+
+    def _is_runtime_rollout_pending(self, tenant_name: str, region_name: Optional[str], record: AppUpgradeRecord) -> bool:
+        if not region_name:
+            return False
+        if record.status not in (UpgradeStatus.UPGRADED.value, UpgradeStatus.ROLLBACK.value):
+            return False
+        try:
+            runtime = self._record_runtime_state(tenant_name, region_name, record)
+        except Exception:
+            return False
+        return runtime.get("status") == "pending"
+
+    def _ensure_no_active_operation(self,
+                                    tenant: Tenants,
+                                    app: ServiceGroup,
+                                    upgrade_group_id: Any,
+                                    exclude_record_id: Optional[int] = None,
+                                    allow_draft_record: bool = True) -> None:
+        region_name: Optional[str] = getattr(app, "region_name", None)
+        active_record = upgrade_repo.get_active_upgrade_record(tenant.tenant_id, app.ID, upgrade_group_id)
+        if active_record and active_record.ID != exclude_record_id:
+            if region_name:
+                try:
+                    self.sync_record(tenant.tenant_name, region_name, active_record)
+                except Exception:
+                    pass
+            if not active_record.is_finished():
+                raise ServiceHandleException(
+                    msg="upgrade or rollback is in progress",
+                    msg_show="当前应用正在升级或回滚中，请等待完成后再操作",
+                    status_code=409,
+                    error_code=20905,
+                )
+            if self._is_runtime_rollout_pending(tenant.tenant_name, region_name, active_record):
+                raise ServiceHandleException(
+                    msg="upgrade or rollback rollout in progress",
+                    msg_show="当前应用正在升级或回滚中，请等待实例就绪后再操作",
+                    status_code=409,
+                    error_code=20905,
+                )
+
+        last_record = upgrade_repo.get_last_upgrade_record(
+            tenant.tenant_id, app.ID, upgrade_group_id)  # type: ignore[arg-type]
+        if last_record and last_record.ID != exclude_record_id:
+            if not last_record.is_finished():
+                if last_record.status in (UpgradeStatus.UPGRADING.value, UpgradeStatus.ROLLING.value):
+                    if region_name:
+                        try:
+                            self.sync_record(tenant.tenant_name, region_name, last_record)
+                        except Exception:
+                            pass
+                    if not last_record.is_finished():
+                        raise ServiceHandleException(
+                            msg="upgrade or rollback is in progress",
+                            msg_show="当前应用正在升级或回滚中，请等待完成后再操作",
+                            status_code=409,
+                            error_code=20905,
+                        )
+                elif not allow_draft_record:
+                    raise ErrLastRecordUnfinished
+            if self._is_runtime_rollout_pending(tenant.tenant_name, region_name, last_record):
+                raise ServiceHandleException(
+                    msg="upgrade or rollback rollout in progress",
+                    msg_show="当前应用正在升级或回滚中，请等待实例就绪后再操作",
+                    status_code=409,
+                    error_code=20905,
+                )
+
+    def get_latest_upgrade_record(self,
+                                  tenant: Tenants,
                                   app: ServiceGroup,
                                   upgrade_group_id: Optional[str] = None,
                                   record_type: Optional[str] = None) -> Optional[dict]:
@@ -262,19 +335,34 @@ class UpgradeService(object):
         # param (runtime-safe; ORM coerces the lookup value).
         record = upgrade_repo.get_last_upgrade_record(
             tenant.tenant_id, app.app_id, upgrade_group_id, record_type)  # type: ignore[arg-type]
-        return record.to_dict() if record else None
+        if not record:
+            return None
+        region_name: Optional[str] = getattr(app, "region_name", None)
+        if region_name and record.status in (UpgradeStatus.UPGRADING.value, UpgradeStatus.ROLLING.value):
+            try:
+                self.sync_record(tenant.tenant_name, region_name, record)
+            except Exception:
+                pass
+        data = record.to_dict()
+        if region_name and record.status in (
+            UpgradeStatus.UPGRADING.value,
+            UpgradeStatus.UPGRADED.value,
+            UpgradeStatus.ROLLING.value,
+            UpgradeStatus.ROLLBACK.value,
+        ):
+            try:
+                data["runtime_state"] = self._record_runtime_state(tenant.tenant_name, region_name, record)
+            except Exception:
+                pass
+        return data
 
     @transaction.atomic
     def create_upgrade_record(self, enterprise_id: str, tenant: Tenants, app: ServiceGroup,
                               upgrade_group_id: str) -> dict:
         component_group = tenant_service_group_repo.get_component_group(upgrade_group_id)
 
-        # If there are unfinished record, it is not allowed to create new record
-        # NOTE: .ID is an int AutoField used as a str identifier (runtime-safe).
-        last_record = upgrade_repo.get_last_upgrade_record(
-            tenant.tenant_id, app.ID, upgrade_group_id)  # type: ignore[arg-type]
-        if last_record and not last_record.is_finished():
-            raise ErrLastRecordUnfinished
+        # If there is an unfinished upgrade/rollback or pending runtime rollout, do not allow creating a new record.
+        self._ensure_no_active_operation(tenant, app, upgrade_group_id, allow_draft_record=False)
 
         component_group = ComponentGroup(enterprise_id, component_group)
         app_template_source = component_group.app_template_source()
@@ -314,7 +402,7 @@ class UpgradeService(object):
 
     def sync_unfinished_records(self, tenant_name: str, region_name: str, records: Any) -> None:
         for record in records:
-            if record.is_finished:
+            if record.is_finished():
                 continue
             # synchronize the last unfinished record
             self.sync_record(tenant_name, region_name, record)

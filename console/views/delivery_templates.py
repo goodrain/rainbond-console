@@ -1,5 +1,5 @@
 """Authenticated real delivery APIs, independently scoped from application snapshots."""
-from django.db import IntegrityError
+from django.db import IntegrityError, OperationalError
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.http import HttpResponseRedirect
 from typing import Any
@@ -29,6 +29,8 @@ class DeliveryAPI(JWTAuthApiView):
             return Response(general_message(400, "failed", "请求参数无效"), status=400)
         if isinstance(exc, IntegrityError):
             return Response(general_message(409, "failed", "记录已存在或状态已变化，请刷新后重试"), status=409)
+        if isinstance(exc, OperationalError):
+            return Response(general_message(503, "database busy", "当前存在并发交付任务，请稍后重试"), status=503)
         return super().handle_exception(exc)
 
     def reply(self, bean: Any, status: int = 200) -> Response:
