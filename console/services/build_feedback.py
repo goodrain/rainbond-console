@@ -13,7 +13,7 @@ import logging
 import re
 import threading
 import time
-from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Sequence, Set, Tuple
 from urllib.parse import urlsplit, urlunsplit
 
 logger = logging.getLogger("default")
@@ -846,6 +846,30 @@ _DOCKERFILE_CONTEXT_MARKERS = (
 )
 
 
+_BENIGN_BUILDKIT_WARNING_MARKERS = (
+    "failed check for fsverity support",
+    "enable fsverity failed",
+    "local cache import at ",
+)
+_BUILDKIT_LOAD_META_RE = re.compile(r"^#(\d+)\s+\[internal\]\s+load metadata for\b", re.IGNORECASE)
+_BUILDKIT_FROM_STEP_RE = re.compile(r"^#(\d+)\s+\[[^\]]+\]\s+from\b", re.IGNORECASE)
+_BUILDKIT_STEP_DONE_RE = re.compile(r"^#(\d+)\s+done\b", re.IGNORECASE)
+_BUILDKIT_BUILD_STEP_RE = re.compile(
+    r"^#\d+\s+\[[^\]]+\]\s+(?:run|copy|add|workdir|env|cmd|entrypoint)\b",
+    re.IGNORECASE,
+)
+_BUILDKIT_PROCESS_ERROR_RE = re.compile(
+    r"^#\d+\s+error:\s+process\s+\".*\"\s+did not complete successfully:\s+exit code:\s+\d+",
+    re.IGNORECASE,
+)
+
+
+def _is_benign_buildkit_warning(lower: str) -> bool:
+    if any(marker in lower for marker in _BENIGN_BUILDKIT_WARNING_MARKERS):
+        return True
+    return "level=warning" in lower and ("fsverity" in lower or "cache import" in lower)
+
+
 def _is_generic_boilerplate(lower: str) -> bool:
     stripped = lower.strip()
     if stripped in ("exit status 1", "exit code: 1", "error") or re.fullmatch(
@@ -854,6 +878,38 @@ def _is_generic_boilerplate(lower: str) -> bool:
     ):
         return True
     return any(marker in stripped for marker in _GENERIC_BOILERPLATE_MARKERS)
+
+
+def _slice_pull_window(entries: List[Dict[str, Optional[str]]]) -> List[Dict[str, Optional[str]]]:
+    """Slice after recovered pull steps, including BuildKit metadata/FROM steps followed by DONE or RUN."""
+    window = _slice_after_recovery(entries, ("success pull image", "成功拉取镜像"))
+    if not window:
+        return []
+    buildkit_pull_steps: Set[str] = set()
+    completed_pull_steps: Set[str] = set()
+    last_pull_done_idx = -1
+    first_build_step_after_pull = -1
+    for idx, entry in enumerate(window):
+        clean = (entry.get("clean") or "").strip()
+        meta_match = _BUILDKIT_LOAD_META_RE.match(clean)
+        if meta_match:
+            buildkit_pull_steps.add(meta_match.group(1))
+            continue
+        from_match = _BUILDKIT_FROM_STEP_RE.match(clean)
+        if from_match:
+            buildkit_pull_steps.add(from_match.group(1))
+            continue
+        done_match = _BUILDKIT_STEP_DONE_RE.match(clean)
+        if done_match and done_match.group(1) in buildkit_pull_steps:
+            completed_pull_steps.add(done_match.group(1))
+            last_pull_done_idx = idx
+            continue
+        if buildkit_pull_steps and first_build_step_after_pull < 0 and _BUILDKIT_BUILD_STEP_RE.match(clean):
+            first_build_step_after_pull = idx
+    if buildkit_pull_steps and (buildkit_pull_steps <= completed_pull_steps or first_build_step_after_pull >= 0):
+        cut = max(last_pull_done_idx + 1, first_build_step_after_pull)
+        return window[cut:] if cut < len(window) else []
+    return window
 
 
 def _slice_after_recovery(
@@ -885,7 +941,7 @@ def _find_concrete_error_index(entries: List[Dict[str, Optional[str]]]) -> int:
     error_tokens = ("error", "err!", "fatal", "exception", "failed", "unauthorized", "denied", "timed out", "失败", "超时")
     for idx, entry in enumerate(entries):
         lower = (entry.get("clean") or "").lower()
-        if not lower or lower.startswith("[build status]") or _is_generic_boilerplate(lower):
+        if not lower or lower.startswith("[build status]") or _is_generic_boilerplate(lower) or _is_benign_buildkit_warning(lower):
             continue
         if any(tok in lower for tok in error_tokens):
             return idx
@@ -1089,19 +1145,23 @@ def diagnose_failed_build_logs(
                 )
 
     # Rule 6: source_image_pull_failed (pull action + failure in same unrecovered pull window).
-    pull_window = _slice_after_recovery(final_window, ("success pull image", "成功拉取镜像"))
-    pull_action_seen = any(
-        (e.get("step") in ("pullimage", "pull_image", "pull-image"))
-        or any(m in (e.get("clean") or "").lower() for m in _PULL_ACTION_MARKERS)
-        for e in pull_window
-    )
+    pull_window = _slice_pull_window(final_window)
+    pull_action_idx = -1
+    for idx, entry in enumerate(pull_window):
+        if (entry.get("step") in ("pullimage", "pull_image", "pull-image")) or any(
+            m in (entry.get("clean") or "").lower() for m in _PULL_ACTION_MARKERS
+        ):
+            pull_action_idx = idx
+            break
+    pull_action_seen = pull_action_idx >= 0
     if pull_action_seen and stage not in ("push_image", "dependencies", "fetch_source"):
-        for idx, entry in enumerate(pull_window):
+        active_pull_window = pull_window[pull_action_idx:]
+        for idx, entry in enumerate(active_pull_window):
             lower = (entry.get("clean") or "").lower()
-            if _is_generic_boilerplate(lower):
+            if _is_generic_boilerplate(lower) or _is_benign_buildkit_warning(lower):
                 continue
             if any(m in lower for m in _PULL_ARCH_MISMATCH_MARKERS):
-                evidence = _build_evidence_slice(pull_window, idx, count_scope=attempt_entries)
+                evidence = _build_evidence_slice(active_pull_window, idx, count_scope=attempt_entries)
                 return "pull_image", last_output_at, _diagnosis_payload(
                     kind="source_image_pull_failed",
                     summary="拉取源镜像失败，镜像架构与当前构建环境不匹配",
@@ -1110,16 +1170,20 @@ def diagnose_failed_build_logs(
                     evidence=evidence,
                     next_action="check_source",
                 )
-        for idx, entry in enumerate(pull_window):
+        for idx, entry in enumerate(active_pull_window):
             lower = (entry.get("clean") or "").lower()
-            if _is_generic_boilerplate(lower):
+            if (
+                _is_generic_boilerplate(lower)
+                or _is_benign_buildkit_warning(lower)
+                or _BUILDKIT_PROCESS_ERROR_RE.match(lower.strip())
+            ):
                 continue
             if (
                 any(m in lower for m in _PULL_FAILURE_MARKERS)
                 or _HTTP_401_403_RE.search(lower)
                 or _HTTP_404_RE.search(lower)
             ):
-                evidence = _build_evidence_slice(pull_window, idx, count_scope=attempt_entries)
+                evidence = _build_evidence_slice(active_pull_window, idx, count_scope=attempt_entries)
                 if _HTTP_401_403_RE.search(lower) or "unauthorized" in lower or "身份验证失败" in lower:
                     summary = "拉取源镜像失败，源仓库未通过认证或授权"
                 elif _HTTP_404_RE.search(lower) or "not found" in lower or "manifest unknown" in lower or "不存在" in lower:

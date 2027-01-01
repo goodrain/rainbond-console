@@ -690,12 +690,20 @@ def custom_exception_handler(exc: Exception, context: Any) -> Optional[Response]
 
         set_rollback()
         # 处理数据为标准返回格式
+        msg_show = "{0}".format(exc.detail)
+        if isinstance(exc, exceptions.PermissionDenied):
+            detail_text = "{0}".format(exc.detail)
+            if detail_text == "enterprise administrator access required":
+                msg_show = "仅平台管理员可执行该操作"
+            elif detail_text == "enterprise context required":
+                msg_show = "缺少企业上下文，无法执行该操作"
+            else:
+                msg_show = "您无权限执行此操作"
         data.update({
             "code": exc.status_code,
             "msg": "{0}".format(exc.detail),
-            "msg_show": "{0}".format(exc.detail),
+            "msg_show": msg_show,
             "error_type": exc.__class__.__name__,
-            "error_trace": traceback.format_exc()
         })
         return Response(data, status=exc.status_code, headers=headers)
     elif isinstance(exc, AuthenticationInfoHasExpiredError):
@@ -736,14 +744,8 @@ def custom_exception_handler(exc: Exception, context: Any) -> Optional[Response]
         logger.exception(exc)
         error_info = {
             "code": 10401,
-            "msg": str(exc),
-            "msg_show": traceback.format_exc(),
+            "msg": "internal server error",
+            "msg_show": "服务器内部错误，请稍后重试",
             "error_type": exc.__class__.__name__,
-            "error_trace": traceback.format_exc(),
-            "error_details": {
-                "args": getattr(exc, 'args', None),
-                "message": get_exception_message(exc) if hasattr(exc, 'message') else str(exc),
-                "module": exc.__class__.__module__
-            }
         }
         return Response(error_info, status=status.HTTP_500_INTERNAL_SERVER_ERROR)

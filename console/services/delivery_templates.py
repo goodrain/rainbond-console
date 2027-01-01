@@ -167,7 +167,9 @@ class DeliveryService:
             hint = self.m.DeliveryTask.objects.filter(id=task_id).first()
             if hint and hint.kind == "catalog_publish" and hint.version_id:
                 self.m.DeliveryTemplateVersion.objects.select_for_update().get(id=hint.version_id)
-            task = self.m.DeliveryTask.objects.select_for_update().select_related("template", "version").get(id=task_id)
+            # Lock only the DeliveryTask row so slow remote RPCs never hold an InnoDB lock
+            # on DeliveryTemplate and block concurrent version creation.
+            task = self.m.DeliveryTask.objects.select_for_update().get(id=task_id)
             if task.status not in ("queued", "running"):
                 return
             try:

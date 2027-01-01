@@ -698,3 +698,94 @@ class ComponentBuildFeedbackServiceTests(TestCase):
             with self.assertRaises(BuildFeedbackError) as ctx:
                 self.svc.get_build_detail(self.user, self.tenant, self.service, "evt-log-err", diagnose=True)
             self.assertEqual(ctx.exception.status_code, 503)
+
+    def test_buildkit_fsverity_warning_does_not_hijack_compile_error_or_exit_137(self):
+        compile_logs = [
+            {"message": "Start parse Dockerfile", "time": "2026-12-31T17:55:15+08:00"},
+            {
+                "message": (
+                    'time="2026-12-31T09:55:27Z" level=warning msg="failed check for fsverity support" '
+                    'error="enable fsverity failed: operation not supported" path=/cache/buildkit/abc'
+                ),
+                "time": "2026-12-31T17:55:27+08:00",
+            },
+            {
+                "message": "#2 [internal] load metadata for registry.cn-hangzhou.aliyuncs.com/goodrain/nginx:alpine",
+                "time": "2026-12-31T17:55:27+08:00",
+            },
+            {"message": "#2 DONE 0.6s", "time": "2026-12-31T17:55:27+08:00"},
+            {
+                "message": "#4 [1/2] FROM registry.cn-hangzhou.aliyuncs.com/goodrain/nginx:alpine@sha256:abc",
+                "time": "2026-12-31T17:55:27+08:00",
+            },
+            {"message": "#4 DONE 1.6s", "time": "2026-12-31T17:55:29+08:00"},
+            {"message": '#5 [2/2] RUN echo "INFO: https://example.invalid/check?case=qa-log-38" && exit 1', "time": "2026-12-31T17:55:29+08:00"},
+            {"message": "#5 0.104 ERROR: Demo.java:42: error: cannot find symbol", "time": "2026-12-31T17:55:29+08:00"},
+            {"message": "#5 0.104 INFO: sample URL https://example.invalid/check?case=qa-log-38", "time": "2026-12-31T17:55:29+08:00"},
+            {"message": "#5 0.105 ERROR: Demo.java:42: error: cannot find symbol", "time": "2026-12-31T17:55:29+08:00"},
+            {
+                "message": '#5 ERROR: process "/bin/sh -c exit 1" did not complete successfully: exit code: 1',
+                "time": "2026-12-31T17:55:29+08:00",
+            },
+        ]
+        stage, _, diag = diagnose_failed_build_logs(compile_logs)
+        self.assertEqual(stage, "compile")
+        self.assertEqual(diag["kind"], "compile_error")
+        primary = next((e for e in diag["evidence"] if e.get("is_primary")), {})
+        self.assertIn("Demo.java:42: error: cannot find symbol", primary.get("message", ""))
+        self.assertNotIn("fsverity", str(diag["evidence"]))
+        self.assertNotIn("case=qa-log-38", str(diag["evidence"]))
+
+        exit_137_logs = [
+            {"message": "Start parse Dockerfile", "time": "2026-12-31T17:55:15+08:00"},
+            {
+                "message": (
+                    'time="2026-12-31T09:55:27Z" level=warning msg="failed check for fsverity support" '
+                    'error="enable fsverity failed: operation not supported" path=/cache/buildkit/abc'
+                ),
+                "time": "2026-12-31T17:55:27+08:00",
+            },
+            {
+                "message": "#2 [internal] load metadata for registry.cn-hangzhou.aliyuncs.com/goodrain/nginx:alpine",
+                "time": "2026-12-31T17:55:27+08:00",
+            },
+            {"message": "#2 DONE 0.6s", "time": "2026-12-31T17:55:27+08:00"},
+            {
+                "message": "#4 [1/2] FROM registry.cn-hangzhou.aliyuncs.com/goodrain/nginx:alpine@sha256:abc",
+                "time": "2026-12-31T17:55:27+08:00",
+            },
+            {"message": "#4 DONE 1.0s", "time": "2026-12-31T17:55:28+08:00"},
+            {"message": '#5 [2/2] RUN echo "intentional exit 137" && exit 137', "time": "2026-12-31T17:55:28+08:00"},
+            {"message": "#5 0.101 intentional exit 137", "time": "2026-12-31T17:55:28+08:00"},
+            {
+                "message": '#5 ERROR: process "/bin/sh -c exit 137" did not complete successfully: exit code: 137',
+                "time": "2026-12-31T17:55:28+08:00",
+            },
+        ]
+        stage_137, _, diag_137 = diagnose_failed_build_logs(exit_137_logs)
+        self.assertEqual(stage_137, "compile")
+        self.assertEqual(diag_137["kind"], "unknown")
+        self.assertNotIn("fsverity", str(diag_137["evidence"]))
+
+        real_pull_fail_logs = [
+            {"message": "Start parse Dockerfile", "time": "2026-12-31T17:55:15+08:00"},
+            {
+                "message": (
+                    'time="2026-12-31T09:55:27Z" level=warning msg="failed check for fsverity support" '
+                    'error="enable fsverity failed: operation not supported" path=/cache/buildkit/abc'
+                ),
+                "time": "2026-12-31T17:55:27+08:00",
+            },
+            {
+                "message": "#2 [internal] load metadata for docker.io/private/missing:no-such-tag",
+                "time": "2026-12-31T17:55:27+08:00",
+            },
+            {
+                "message": "#2 ERROR: docker.io/private/missing:no-such-tag: not found (manifest unknown)",
+                "time": "2026-12-31T17:55:28+08:00",
+            },
+        ]
+        stage_pull, _, diag_pull = diagnose_failed_build_logs(real_pull_fail_logs)
+        self.assertEqual(stage_pull, "pull_image")
+        self.assertEqual(diag_pull["kind"], "source_image_pull_failed")
+        self.assertNotIn("fsverity", str(diag_pull["evidence"]))
