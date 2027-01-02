@@ -62,6 +62,10 @@ class BuildSourceInfoServiceTests(TestCase):
             "console.exception.main",
             "console.repositories.app",
             "console.repositories.service_repo",
+            "console.services.app",
+            "console.services.delivery_catalog",
+            "console.services.delivery_upgrade_source",
+            "console.services.market_app_service",
             "console.services.region_lang_version",
             "console.services.service_services",
             "console.utils.oauth.oauth_types",
@@ -300,3 +304,88 @@ class BuildSourceInfoServiceTests(TestCase):
         with self.assertRaises(DummyServiceHandleException) as ctx:
             service_module.base_service._get_cnb_version_policy(DummyTenant(), service)
         self.assertEqual(ctx.exception.status_code, 503)
+
+    def _market_service_fixture(self, group_key, source_version, market_app=None, market_raises=False,
+                                delivery_app=None, catalog_available=True):
+        service = DummyService()
+        service.service_source = "market"
+        service.version = "latest-amd64"
+        service.language = None
+        service.build_strategy = ""
+        service_module = self.import_service_module_with_service(service)
+        service_source = types.SimpleNamespace(
+            service_id=service.service_id,
+            group_key=group_key,
+            version=source_version,
+            user_name=None,
+            password=None,
+            extend_info="{}",
+        )
+        service_module.service_source_repo.get_service_sources.return_value = [service_source]
+        market_service = types.SimpleNamespace(get_rainbond_app=MagicMock())
+        if market_raises:
+            market_service.get_rainbond_app.side_effect = sys.modules["console.exception.main"].RbdAppNotFound("not found")
+        else:
+            market_service.get_rainbond_app.return_value = market_app
+        install_stub("console.services.app", app_market_service=MagicMock())
+        install_stub("console.services.market_app_service", market_app_service=market_service)
+        install_stub("console.services.delivery_catalog", catalog_version_available=MagicMock(return_value=catalog_available))
+        install_stub(
+            "console.services.delivery_upgrade_source",
+            delivery_upgrade_source=types.SimpleNamespace(model=MagicMock(return_value=delivery_app)),
+        )
+        return service_module
+
+    def test_market_build_infos_fall_back_to_private_delivery_template(self):
+        template_key = "b4e92779b10245d5b18ba15a8c1525a1"
+        delivery_app = types.SimpleNamespace(
+            app_name="交付测试模板",
+            app_id=template_key,
+            details="模板说明",
+            is_delivery_source=True,
+        )
+        service_module = self._market_service_fixture(
+            template_key, "1.0.0", market_raises=True, delivery_app=delivery_app
+        )
+
+        bean = service_module.base_service.get_build_infos(DummyTenant(), ["svc-1"])["svc-1"]
+
+        self.assertEqual(bean["rain_app_name"], "交付测试模板")
+        self.assertEqual(bean["group_key"], template_key)
+        self.assertEqual(bean["details"], "模板说明")
+        self.assertEqual(bean["version"], "1.0.0")
+        self.assertEqual(bean["app_version"], "1.0.0")
+        self.assertTrue(bean["is_delivery_source"])
+
+    def test_market_build_infos_mark_unpublished_delivery_version_when_earlier_version_was_listed(self):
+        template_key = "b4e92779b10245d5b18ba15a8c1525a1"
+        market_app = types.SimpleNamespace(app_name="旧市场名", app_id=template_key, details="")
+        delivery_app = types.SimpleNamespace(
+            app_name="交付测试模板",
+            app_id=template_key,
+            details="新版说明",
+            is_delivery_source=True,
+        )
+        service_module = self._market_service_fixture(
+            template_key, "1.0.3", market_app=market_app, delivery_app=delivery_app, catalog_available=False
+        )
+
+        bean = service_module.base_service.get_build_infos(DummyTenant(), ["svc-1"])["svc-1"]
+
+        self.assertEqual(bean["rain_app_name"], "交付测试模板")
+        self.assertEqual(bean["group_key"], template_key)
+        self.assertEqual(bean["version"], "1.0.3")
+        self.assertTrue(bean["is_delivery_source"])
+
+    def test_market_build_infos_keep_source_version_when_template_is_deleted(self):
+        template_key = "b4e92779b10245d5b18ba15a8c1525a1"
+        service_module = self._market_service_fixture(
+            template_key, "1.0.0", market_app=None, delivery_app=None
+        )
+
+        bean = service_module.base_service.get_build_infos(DummyTenant(), ["svc-1"])["svc-1"]
+
+        self.assertNotIn("group_key", bean)
+        self.assertNotIn("rain_app_name", bean)
+        self.assertEqual(bean["version"], "1.0.0")
+        self.assertEqual(bean["app_version"], "1.0.0")

@@ -1498,13 +1498,24 @@ class MarketAppService(object):
             logger.info("app has been delete on market:{0}".format(service.service_cname))
             raise app_not_found
         extend_info_str = service_source.extend_info
-        extend_info = json.loads(extend_info_str)  # type: ignore[arg-type]
+        extend_info = json.loads(extend_info_str) if extend_info_str else {}
         if not extend_info.get("install_from_cloud", False):
-            rainbond_app, rainbond_app_version = market_app_service.get_rainbond_app_and_version(
-                tenant.enterprise_id, service_source.group_key, service_source.version)  # type: ignore[arg-type]
+            rainbond_app, rainbond_app_version = None, None
+            try:
+                rainbond_app, rainbond_app_version = market_app_service.get_rainbond_app_and_version(
+                    tenant.enterprise_id, service_source.group_key, service_source.version)  # type: ignore[arg-type]
+            except RbdAppNotFound:
+                pass
             if not rainbond_app or not rainbond_app_version:
-                logger.info("app has been delete on market:{0}".format(service.service_cname))
-                raise app_not_found
+                template = delivery_upgrade_source.template(
+                    str(tenant.enterprise_id or ""), service_source.group_key or "")
+                has_delivery_version = bool(
+                    template and template.versions.filter(
+                        version=service_source.version or "", deleted_at__isnull=True).exists()
+                )
+                if not has_delivery_version:
+                    logger.info("app has been delete on market:{0}".format(service.service_cname))
+                    raise app_not_found
         else:
             # get from cloud
             try:

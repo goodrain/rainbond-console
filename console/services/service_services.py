@@ -420,12 +420,27 @@ class BaseService(object):
                         app = market_app_service.get_rainbond_app(tenant.enterprise_id,  # type: ignore[arg-type]
                                                                   service_source.group_key)  # type: ignore[arg-type]
                     except RbdAppNotFound:
+                        app = None
+                    if not bean.get("install_from_cloud"):
+                        from console.services.delivery_catalog import catalog_version_available
+                        from console.services.delivery_upgrade_source import delivery_upgrade_source
+                        group_key = service_source.group_key or ""
+                        source_version = service_source.version or ""
+                        if not app or not catalog_version_available(group_key, source_version):
+                            delivery_app = delivery_upgrade_source.model(
+                                str(tenant.enterprise_id or ""), group_key)
+                            if delivery_app:
+                                app = delivery_app
+                    if not app:
                         logger.warning("not found app {0} version {1} in local market".format(
                             service_source.group_key, service_source.version))
                 if app:
                     bean["rain_app_name"] = app.app_name
                     bean["details"] = app.details
                     bean["group_key"] = app.app_id
+                    if getattr(app, "is_delivery_source", False):
+                        bean["is_delivery_source"] = True
+                if service_source.version:
                     bean["app_version"] = service_source.version
                     bean["version"] = service_source.version
             cnb_version_policy: dict = {}
