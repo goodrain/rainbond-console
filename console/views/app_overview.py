@@ -136,7 +136,11 @@ class AppDetailView(AppBaseView):
                 self.tenant.enterprise_id, service_source.group_key,  # type: ignore[arg-type]
                 service_source.version)  # type: ignore[arg-type]
             if not rainbond_app:
-                result = general_message(200, "success", "当前组件安装源模版已删除", bean=bean)
+                from console.services.delivery_upgrade_source import delivery_upgrade_source
+                rainbond_app = delivery_upgrade_source.model(
+                    str(self.tenant.enterprise_id or ""), service_source.group_key or "")
+            if not rainbond_app:
+                result = general_message(200, "success", "当前组件安装源模板已删除", bean=bean)
                 return Response(result, status=result["code"])
 
             bean.update({"rain_app_name": rainbond_app.app_name})

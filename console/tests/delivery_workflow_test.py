@@ -413,3 +413,62 @@ class DeliveryWorkflowTest(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         market.create_rainbond_app.assert_called_once()
         delivery.assert_not_called()
+
+    def test_private_delivery_component_detail_and_brief_resolve_without_market_copy(self):
+        from types import SimpleNamespace
+        from unittest import mock
+        from console.exception.main import MarketAppLost, RbdAppNotFound
+        from console.services import market_app_service as market_module
+        from console.views import app_overview as overview_module
+
+        key = "b4e92779b10245d5b18ba15a8c1525a1"
+        tenant = SimpleNamespace(enterprise_id="enterprise", tenant_id="tenant-1", namespace="ns-1")
+        service = SimpleNamespace(
+            service_id="svc-1",
+            service_cname="baba",
+            service_region="rainbond",
+            service_source="market",
+            extend_method="stateless_multiple",
+            tenant_id="tenant-1",
+            to_dict=lambda: {"service_id": "svc-1", "service_source": "market"},
+        )
+        source = SimpleNamespace(group_key=key, version="1.0.0", extend_info="{}")
+        delivery_model = SimpleNamespace(app_name="交付测试模板", app_id=key, details="", is_delivery_source=True)
+
+        view = overview_module.AppDetailView()
+        view.tenant = tenant
+        view.service = service
+        view.request = SimpleNamespace(GET={}, META={})
+
+        with mock.patch.object(overview_module.group_service, "get_services_group_name",
+                               return_value={"svc-1": {"group_name": "交付应用", "k8s_app": "app-1", "group_id": 245}}), \
+                mock.patch.object(overview_module.volume_repo, "get_service_volumes_with_config_file", return_value=[]), \
+                mock.patch.object(overview_module.ws_service, "get_event_log_ws", return_value="ws://event"), \
+                mock.patch.object(overview_module.service_source_repo, "get_service_source", return_value=source), \
+                mock.patch.object(
+                    overview_module.rainbond_app_repo, "get_rainbond_app_and_version", return_value=(None, None)), \
+                mock.patch("console.services.delivery_upgrade_source.delivery_upgrade_source.model",
+                           return_value=delivery_model):
+            response = view.get(view.request)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["msg_show"], "查询成功")
+        self.assertEqual(response.data["data"]["bean"]["rain_app_name"], "交付测试模板")
+        self.assertFalse(response.data["data"]["bean"]["is_third"])
+
+        template_with_version = mock.Mock()
+        template_with_version.versions.filter.return_value.exists.return_value = True
+        with mock.patch.object(market_module.service_source_repo, "get_service_source", return_value=source), \
+                mock.patch.object(market_module.market_app_service, "get_rainbond_app_and_version",
+                                  side_effect=RbdAppNotFound("missing")), \
+                mock.patch.object(market_module.delivery_upgrade_source, "template", return_value=template_with_version):
+            market_module.market_app_service.check_market_service_info(tenant, service)
+
+        template_deleted = mock.Mock()
+        template_deleted.versions.filter.return_value.exists.return_value = False
+        with mock.patch.object(market_module.service_source_repo, "get_service_source", return_value=source), \
+                mock.patch.object(market_module.market_app_service, "get_rainbond_app_and_version",
+                                  side_effect=RbdAppNotFound("missing")), \
+                mock.patch.object(market_module.delivery_upgrade_source, "template", return_value=template_deleted):
+            with self.assertRaises(MarketAppLost):
+                market_module.market_app_service.check_market_service_info(tenant, service)
